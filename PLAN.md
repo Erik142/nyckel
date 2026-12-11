@@ -353,3 +353,335 @@ Scenario coverage (all 90 numbered scenarios): SC-01 T-07; SC-02 T-11; SC-03 T-0
 - 2026-12-11: Final audits: code-reviewer 0 blocker/0 major/7 minor; code-quality 90% (all >=4); test-quality 87% est. (all >=4); security 0 crit/0 high/3 medium. Spec synced to v1.4 (80c1d9a). cargo-deny CI merged (ac0acae): advisories/bans/licenses/sources ok; 3 unmaintained zbus 5.x split-crate notices (RUSTSEC-2026-0370/0371/0372) ignored with reasons until zbus 6 (blocked by MSRV 1.85). OPEN: project license (Cargo.toml has none; deny.toml clarify workaround). Cleanup round 1 (security/correctness) in progress; round 2 (quality) after.
 - 2026-12-11: Final rounds done. Cleanup 1 (security), cleanup 2 (quality), gap round, final code round (E-45 abort, BR-21 display in abort, signal blocking during abort FR-93, SIGTERM to ssh on release-state signal FR-94/A-21). Spec synced v1.4->v1.8; final audit 33/40 (5,4,3,4,4,4,4,5), READY, P3 Atomic=3 (14 compound FRs) accepted for v0.1. Final qa-verifier (b713744): CONDITIONAL, 0 high/medium; after final round 500 tests x2 green. Ready for Gate C.
 - 2026-12-11: Gate C approved by user: local main created from feat/ssh-pass-v0.1 (nothing pushed; no remote).
+
+
+---
+
+## Plan: ssh-pass v0.2 host mapping and binding          spec: REQS.md (v2.0, ready, Gate A 2026-12-11, commit 6905712)   planned: 2026-12-11   status: planned
+
+Scope: the v0.2 delta of spec 2.0 on top of the finished v0.1 code (v0.1 plan above is kept unchanged; its 12 tasks are done). Delta = FR-103..FR-185, BR-04 g, BR-09, BR-11, BR-12, BR-14, BR-19, BR-21 h, BR-24..BR-38, E-49..E-67, NFR-16..NFR-18, SC-109..SC-157 (and SC-04 row removal), and the 10 contract changes of the Problem Statement (the request named 1-9; change 10, the record check before the host check, is included).
+
+### Assumptions / open risks
+Assumptions
+- V2-A1. Same crate and branch family as v0.1 (edition 2024, MSRV 1.85). New work lands on a new branch from `main`, one worktree per parallel task (`git worktree add --no-track`), orchestrator merges.
+- V2-A2. Module layout (fixes file ownership; V2-01 creates every new file as a compiling stub, as T-01 did in v0.1):
+  `src/cli.rs` (BR-26 forms, `Options{verbose,dry_run}`, new `Mode::{Mapping, Explain}`), `src/config.rs` + `src/config/{load,schema,pattern,binding_data}.rs` (BR-25, BR-28, BR-29, BR-30, BR-31, DN-12), `src/destination.rs` (BR-27, DN-13), `src/preflight.rs` + `preflight/probe.rs` (returns a `Plan`: ssh path, entry, rule, destination, binding rules, command words), `src/wrapper.rs`, `src/explain.rs`, `src/report.rs` (BR-36), `src/debug.rs` (BR-35 writer), `src/display.rs` (BR-21 display form, moved out of `delegate.rs`), `src/procinfo/args.rs` + `procinfo/{linux,macos}.rs` (DN-11), `src/records.rs` (adds `lookup`), `src/askpass.rs`, `src/binding.rs`, `testbins/{fake_ssh,ssh_runner}.rs`.
+- V2-A3. Dependencies: V2-01 alone edits `Cargo.toml` (one TOML crate chosen by spike S1, `[[bin]] ssh-runner` with `required-features = ["test-backend"]`), `Cargo.lock` and `deny.toml`. Any later task that needs another dependency stops and reports (orchestrator decides). No new dependency may open a network socket (NFR-10).
+- V2-A4. Backend label for the `backend:` report line (BR-36 item 7) is a free function `backend::label()` (`macOS Keychain`, `Secret Service`, `test`), not a change of the `Backend` trait (A3 of v0.1 stays fixed).
+- V2-A5. Split FRs FR-103..FR-119, FR-174..FR-183 are mostly covered by existing v0.1 tests (checked by grep of scenario ids and test names on 2026-12-11): FR-103 SC-22 (`tests/wrapper_preflight.rs`); FR-104 SC-09/SC-10 (`tests/wrapper_args.rs`); FR-105 SC-30/SC-72 (`tests/release_records.rs`, `src/abort/tests.rs`); FR-106 SC-69 (`tests/release_delivery.rs`); FR-107 SC-31/SC-32 (`tests/abort_*.rs`); FR-108 SC-100/SC-105 (`src/askpass/tests.rs`, `src/delegate.rs`); FR-109 SC-41 (`tests/prompt_routing.rs`); FR-110 SC-52, FR-112 SC-60 (`tests/mgmt_basic.rs`); FR-111/177/178 SC-57 (`tests/mgmt_input.rs`); FR-116 SC-92 (`src/backend/linux.rs`, Linux CI); FR-117 SC-66 (`tests/canary_sweep.rs`); FR-118/FR-182 SC-106 (unit tests in `src/mgmt.rs`, unlabelled); FR-119 SC-102 (`tests/prompt_delegation.rs`); FR-183 SC-39; FR-179 SC-67. No new production code for these. Gaps found: (a) SC-109 / FR-113..FR-115 have only a unit test in `src/cli.rs`, no integration test with "no backend access, no prompt, no input" -> V2-01; (b) SC-104, SC-105, SC-106 exist as unlabelled unit tests -> relabel in the test names/comments only when a task touches that file (not a task of its own); (c) the `-v` row of SC-66 (canary sweep with `-v`) is new -> V2-08; (d) FR-174..FR-176 (no secret length, terminal answer or original-askpass output in a debug line) are new -> V2-08.
+- V2-A6. The E2E scenarios of v0.2 are SC-142, SC-143, SC-154 and SC-155 (spec NFR-11/NFR-14 list all four; the request named three; SC-154 is included). They are `#[ignore]` + `SSH_PASS_E2E=1` tests like SC-78..SC-85, run on CI only.
+- V2-A7. NFR-16..NFR-18 are `Should` targets measured by the operator with the native Keychain on the macOS development machine; `scripts/bench.sh` is extended and checked statically; no agent executes it.
+- V2-A8. Where the spec leaves a harness knob unnamed (environment variable names of the new fake-ssh `-G` options, `ssh-runner` flags beyond the spec's list), V2-02 chooses and documents them in the header comment of `testbins/fake_ssh.rs` (the existing style); later tasks use them as documented.
+- V2-A9. Linux-only checks (live `/proc/<pid>/cmdline` read, SC-97 etc. already existing) are CONDITIONAL on Linux CI because the dev box is macOS; every such acceptance line says so.
+
+Open risks
+- V2-R1 (high) TOML crate: must build at MSRV 1.85, pass `cargo deny` (licences, bans, no network crate), give TOML 1.0 validation and a line number for "unknown key", "wrong type", `[[host]]` header and the 1001st rule (BR-28 g). Spike S1 first, inside V2-01. Fallback: parse with the crate and recover line numbers from byte offsets.
+- V2-R2 (high) The host check (V2-08) is the security core: it must run before the record creation and the backend read, never run `ssh -G` for a second prompt (record check first, BR-32 g), fail closed, and keep E-14 aborts intact. Review focus for `code-reviewer`/`security-auditor` afterwards (not tasks).
+- V2-R3 (medium) macOS `KERN_PROCARGS2` parser (DN-11) is only verified by the spec; V2-04 checks it live against a spawned fake-ssh on the dev box (read-only sysctl, safe) and against synthetic buffers.
+- V2-R4 (medium) E2E SC-143 depends on `ssh -G` canonicalisation and a resolver entry for `target.e2e.test` that exists only on CI; SC-142/154/155 depend on the real OpenSSH reading its own arguments (C-19, C-20). None can be run locally, so the first CI run may need one fix round (budgeted in V2-10/V2-11).
+- V2-R5 (medium) Performance (NFR-16..18): mapping mode adds a second child process (`ssh -G`) and the host check adds argument read + `ssh -G` per prompt. Measured only by the operator on the dev machine; a miss is a FINDING (Should).
+- V2-R6 (medium) V2-08 is the largest task. If it exceeds one agent context, the agent reports and the orchestrator decides; the natural cut is (record lookup + host check core) vs (debug lines, docs/security-inspection.md). The plan is at the 12-task budget.
+- V2-R7 (low) Migration of the v0.1 generic-mode tests (contract change 2) touches about 8 test files; done once in V2-02, before the product enforces E-58 (V2-07), so the suite stays green at every merge.
+
+### Definition of Done (all tasks)
+- code formatted (`cargo fmt --check`) and linted (`cargo clippy --all-targets --features test-backend -- -D warnings`), also `cargo clippy -- -D warnings` for default features; builds; task acceptance criteria verified by qa-verifier; unit tests for new logic to the test-quality tier; no skipped or weakened tests (a test that needs a gate is `#[ignore]` with the gate named, never deleted); no new warnings; docs/config updated; no secrets committed; every stderr diagnostic that ssh-pass determines itself starts with `ssh-pass: ` (BR-09, BR-21 h); no task prints, logs or records a secret, its length, a terminal answer or original-askpass output (FR-43..FR-46, FR-163, FR-174..FR-176); no value from the config file appears in a diagnostic (BR-28 g).
+- SAFETY (binding for every engineer, verifier and orchestrator step; repeated in each agent prompt):
+  1. Never touch the real keychain or Secret Service. Only a build with `--features test-backend` may be executed, and the binary must contain `SSH_PASS_TEST_BACKEND` (`strings <bin> | grep -c SSH_PASS_TEST_BACKEND` non-zero) before it runs.
+  2. Every manual run and every test run uses a separate target directory: `CARGO_TARGET_DIR=target/tb cargo test --features test-backend` (never plain `cargo test`, which would leave a binary without the fake backend in `target/debug`). `cargo build --release` (default features) is allowed only as a build; the release binary is never executed.
+  3. Never run native or E2E or strace tests locally: no `--ignored`, no `--include-ignored`, no `tests/native_*.rs`, no `--test e2e`, no `scripts/bench.sh`, no `scripts/e2e-local.sh`, no `e2e/*.sh` that starts containers. These run on CI or by the operator.
+  4. Engineers do not commit, push, tag or change git config. The orchestrator commits after verification.
+  5. Test code only creates files under its own temporary directory; `HOME`, `XDG_*`, `TMPDIR` are always set to sandbox paths (the `Sandbox` helper does this); no test reads or writes the operator's `~/.config/ssh-pass`.
+
+### Execution order
+Walking skeleton: V2-01 (spike S1 for the TOML crate, CLI forms of BR-26, mapping mode end to end for one exact rule through fake-ssh `-V`/`-G`).
+Parallel groups (file sets disjoint inside a group; recommend at most 4 concurrent worktrees):
+- G0 {V2-01, V2-05}: V2-05 is README only.
+- G1 {V2-02, V2-03, V2-04} after V2-01 (V2-02 also after V2-05 because it adds the README check test). Disjoint: V2-02 = `testbins/**`, `tests/**` support and migrated tests; V2-03 = `src/config*`; V2-04 = `src/procinfo/**`.
+- G2 {V2-06} after V2-02, V2-03 (alone: owns `preflight.rs`, `wrapper.rs`, `destination.rs`). V2-04 may still be running.
+- G3 {V2-07} after V2-06 (same files).
+- G4 {V2-08, V2-09} after V2-07 (V2-08 also after V2-04). Disjoint: V2-08 = `askpass.rs`, `binding.rs`, `records.rs`, `docs/security-inspection.md`; V2-09 = `explain.rs`, `report.rs`, `backend/**`.
+- G5 {V2-10, V2-11, V2-12} after V2-08 and V2-09. Disjoint: tests/e2e*, `.github/** e2e/**`, `scripts/bench.sh`.
+Critical path: V2-01 -> V2-02 -> V2-06 -> V2-07 -> V2-08 -> V2-10 (V2-03 joins at V2-06, V2-04 at V2-08, V2-09 at V2-10).
+Sequential-only chain on `src/preflight.rs` and `src/wrapper.rs`: V2-01 -> V2-06 -> V2-07 (-> V2-09 for the dry-run hook already left by V2-07). On `src/askpass.rs`: V2-08 only (v0.1 owners are done).
+Spikes (output is a decision record, no production code): S1 inside V2-01 (`docs/decisions/toml-parser.md`).
+
+### Tasks
+
+#### V2-01 — Walking skeleton: spike S1 (TOML crate), BR-26 argument forms, mapping mode end to end for one exact rule          [ ] todo
+- Type: skeleton (includes spike S1)
+- Requirements: FR-01, FR-02, FR-03, FR-04, FR-120..FR-124, FR-113..FR-115, FR-125 (success path), FR-126 (exact rule), BR-12, BR-26, BR-38, BR-09 (codes 9, 10, 11), E-01 (narrowed), E-49, E-50, E-51; scenarios SC-04 (rows `foo`, `get router` removed), SC-05, SC-103, SC-109, SC-111, SC-112, SC-110 row 1; contract changes 1, 7
+- Agent: rust-engineer    Priority: P0    Size: M    Parallel group: G0
+- Depends on: none
+- Files owned (may modify): `Cargo.toml`, `Cargo.lock`, `deny.toml`, `docs/decisions/toml-parser.md`, `src/cli.rs`, `src/main.rs`, `src/error.rs`, `src/wrapper.rs` (mapping branch only), creates compiling stubs of every new file in V2-A2 (`src/config.rs`, `src/config/*.rs`, `src/destination.rs`, `src/explain.rs`, `src/report.rs`, `src/debug.rs`, `src/display.rs`, `src/procinfo/args.rs`, `testbins/ssh_runner.rs`) and thin real versions of `src/config.rs` (location BR-25, read, parse, schema keys, first exact match) and `src/destination.rs` (success path of BR-27 c), `testbins/fake_ssh.rs` (only `-G` with the default resolution), `tests/common/mod.rs` (`Sandbox::write_config`, `Sandbox::catch_all_config(entry)`, `XDG_CONFIG_HOME` set to a sandbox directory), `tests/wrapper_args.rs` (SC-04 rows removed; its generic-mode test gets the catch-all config), `tests/mapping_basic.rs` (new).    Must not touch: `.github/**`, `REQS.md`, `README.md`, `scripts/**`, `src/askpass.rs`, `src/binding.rs`, `src/records.rs`
+- Context: Proves toolchain (new dependency, MSRV, deny), the new dispatch and the whole mapping path (`ssh -V`, config, `ssh -G`, exec) before any variant work. Spec: Primary flow mapping mode steps 1-4, BR-14 mapping column, BR-26, BR-38. Later tasks own the complete config, destination and pre-flight code.
+- Acceptance criteria (verifiable):
+  - [ ] S1: `docs/decisions/toml-parser.md` names the crate and exact version, shows `cargo +1.85.0 check` result (or "not run: toolchain missing"), `cargo deny check` result, `cargo tree` with no networking crate, and the method for line numbers of keys and `[[host]]` headers (BR-28 g)
+  - [ ] Given SSH_PASS_ENTRY unset, when `ssh-pass <args>` runs for the SC-111 table (11 rows), the SC-04 rows (`--pass`, none, `--help extra`), then exit 2, stderr starts with `ssh-pass: <reason>\nUsage:` with the BR-38 reason, fake-ssh records no invocation (not even -V), backend operation count 0
+  - [ ] Given `ssh-pass add`, `set`, `rm` (no entry name) with SSH_PASS_ENTRY unset, then exit 2 with reason `<command> takes exactly one entry name`, no backend access, no prompt written, no input read; with SSH_PASS_ENTRY=router and orig-askpass, `ssh-pass add` is a prompt (SC-103, SC-109)
+  - [ ] SC-112: `SSH_PASS_ENTRY=router`, `ssh-pass myhost` runs askpass mode and delegates; fake-ssh records no invocation
+  - [ ] Unit table of every argument form of BR-26 (a to e and the usage-error list) including `-vv admin@h` and `-v admin@h -v` (ssh-pass option only in leading position); `-h`/`-V` followed by an argument is E-01
+  - [ ] SC-110 row 1: config with rule `match = "admin@h"`, `entry = "router"` (mode 0600), `ssh-pass admin@h` makes fake-ssh record `-V`, then `-G admin@h`, then a connecting run with argv[1..] = `-o NumberOfPasswordPrompts=1 admin@h` and `SSH_PASS_ENTRY=router`; with no `-v` no stderr line starts with `ssh-pass: debug: `
+  - [ ] `ssh-pass --help` usage text lists mapping mode, `explain`, `-v`, `--dry-run`, `--pass`, `add` (SC-05, FR-04); exit codes 9, 10, 11 exist in `error.rs` (BR-09)
+  - [ ] `cargo build --release` produces only `ssh-pass`; the existing suite still passes
+- Verification: `CARGO_TARGET_DIR=target/tb cargo fmt --check && CARGO_TARGET_DIR=target/tb cargo clippy --all-targets --features test-backend -- -D warnings && CARGO_TARGET_DIR=target/tb cargo test --features test-backend && cargo deny check` (cargo-deny if installed, else reported as not run) and `cargo +1.85.0 check` when the toolchain is installed
+- Gate: host    Risk/notes: V2-R1. The thin config and destination code is replaced inside their files by V2-03 and V2-06, not duplicated. If the CLI part pushes this task beyond one context, split CLI forms out (orchestrator decision, would be a 13th task). The wrapper keeps the BR-14 order (version, config, `-G`, existence) from the start so later tasks only fill steps.
+
+#### V2-02 — Test infrastructure: fake-ssh `-G` knobs, ssh-runner, config fixture, migration of the v0.1 generic-mode tests, README check          [ ] todo
+- Type: enabling (supplies every fixture of the spec's "Test fixtures" section for v0.2; verified by fixture self-tests; migration keeps the v0.1 suite green)
+- Requirements: none directly (enables SC-110..SC-157, NFR-04); contract change 2 (tests); scenario SC-153 (test written here, passes once V2-05 has landed); fixtures of the Acceptance Criteria section "fake-ssh with -G", "ssh-runner", "Config file"
+- Agent: rust-engineer    Priority: P0    Size: M    Parallel group: G1
+- Depends on: V2-01, V2-05
+- Files owned (may modify): `testbins/fake_ssh.rs`, `testbins/ssh_runner.rs`, `testbins/support.rs`, `testbins/fake_scp.rs`, `testbins/fake_git.rs`, `tests/common/**`, `tests/fixtures_selftest.rs`, `tests/fixtures_selftest/**`, `tests/skeleton.rs`, `tests/wrapper_preflight.rs`, `tests/release/support.rs`, `tests/release_*.rs`, `tests/canary_sweep.rs`, `tests/prompt_*.rs`, `tests/abort/**`, `tests/abort_*.rs`, `tests/e2e_common/world.rs` (config file for generic mode only), `tests/readme_binding.rs` (new).    Must not touch: `src/**`, `Cargo.toml`, `tests/wrapper_args.rs` and `tests/mapping_basic.rs` (V2-01 owns them), `.github/**`, `README.md`
+- Context: Every v0.2 scenario needs the harness knobs, and contract change 2 turns every v0.1 generic-mode scenario into a config-dependent one; doing both once, before the product enforces E-58, keeps every merge green. Spec: Acceptance Criteria preamble (fake-ssh with -G, ssh-runner, Config file).
+- Acceptance criteria (verifiable):
+  - [ ] fake-ssh with `-G` (and without `-V`) records argv, executable path, working directory and whether stdin is the null device, writes `host`, `user`, `hostname`, `port 22` lines and exits 0; default resolution exactly as specified (first non-option argument, value-taking options `-B -b -c -D -E -e -F -I -i -J -L -l -m -O -o -P -p -Q -R -S -W -w`, user from `-l` or before the last `@` or `$USER`, hostname after the last `@` ASCII-lowercased); fixture self-tests cover each of these
+  - [ ] each option works and has a self-test: destination table (argument -> user, hostname); exit status and stderr text; sleep before output; missing `user` or `hostname` line; empty value; 2 MiB stdout; kill itself with SIGKILL; extra line `MARKER-G`; second `user` line; hostname with CR; second table or exit 255 from the second `-G` invocation on; the count of `-G` invocations is observable by tests
+  - [ ] fake-ssh records the file type of its descriptors 0, 1, 2 (SC-150 needs "null device") and keeps the existing v0.1 options unchanged
+  - [ ] `ssh-runner [--wait <file>] [--chdir <dir>] [--unset <VAR>] [--set <VAR>=<value>] [--exe <path>] <args> [--next <args>]...` starts `ssh` through `PATH` (or `--exe`) once per argument group, one after another, waits for each, `--wait` blocks until the file exists; self-tests for every flag
+  - [ ] `Sandbox` helpers: `write_config(text)` (mode 0600, `XDG_CONFIG_HOME` = sandbox dir), `write_config_mode(text, mode)`, `catch_all_config(entry)`; `canary_findings` scan also covers the config directory
+  - [ ] every v0.1 test that runs generic mode (`tests/skeleton.rs`, `tests/wrapper_preflight.rs` generic rows, `tests/release/support.rs::generic` and its users in `release_binding.rs`, `release_records.rs`, `canary_sweep.rs`, `tests/e2e_common/world.rs::generic`) runs with the catch-all config of its `--pass` entry (SC-11, SC-24, SC-25, SC-34, SC-46, SC-48, SC-66, SC-74, SC-81); the suite passes unchanged in outcome; no test asserts anything weaker than before
+  - [ ] `tests/readme_binding.rs` (SC-153): README.md contains the text of BR-37 exactly (LF normalised; the expected text is a committed constant copied from REQS.md BR-37) and no heading "Generic mode (`--`): trusted commands only"
+- Verification: `CARGO_TARGET_DIR=target/tb cargo fmt --check && CARGO_TARGET_DIR=target/tb cargo clippy --all-targets --features test-backend -- -D warnings && CARGO_TARGET_DIR=target/tb cargo test --features test-backend` (Linux-only fixture options: CONDITIONAL on CI, as in v0.1)
+- Gate: host (Linux runtime CONDITIONAL)    Risk/notes: V2-R7. The fixtures must not use `src/` (v0.1 rule). Keep each knob a documented environment variable in the `fake_ssh.rs` header. `-G` invocations must never run askpass or start children.
+
+#### V2-03 — Config file: location, checks, schema, patterns, first-match selection, binding data encoding, warning predicate          [ ] todo
+- Type: slice (library plus end-to-end through the mapping path of V2-01)
+- Requirements: FR-132 (config part), FR-134..FR-139, BR-25, BR-28, BR-29, BR-30, BR-31, BR-34 (encoding), DN-12, FR-171 (predicate only), E-55, E-56, E-57; scenarios SC-115, SC-116, SC-117, SC-120, SC-141
+- Agent: rust-engineer    Priority: P0    Size: M    Parallel group: G1
+- Depends on: V2-01
+- Files owned (may modify): `src/config.rs`, `src/config/**`, `tests/config_file.rs` (new; SC-115, SC-116, SC-120 integration)    Must not touch: `src/preflight*`, `src/wrapper.rs`, `src/askpass.rs`, `testbins/**`, `tests/common/**` (uses V2-01/V2-02 helpers; a missing helper is reported, not added)
+- Context: The config is the data model for mapping, binding and reports; its checks are security-relevant (A-38 c). Spec: BR-25, BR-28, BR-30, BR-31, DN-12, DN-15.
+- Acceptance criteria (verifiable):
+  - [ ] BR-25 location: SC-120 four rows (XDG set, XDG unset with HOME, relative XDG ignored, nothing set -> exit 9 with "no config file location")
+  - [ ] SC-115: missing file and symbolic link to a missing file are "no config file" (exit 9 with "(file not found)", then `--pass router` run works)
+  - [ ] SC-116: all 17 rows as written (modes 0620/0602/0000/0400, directory, FIFO without writer returns within the test timeout with "not a regular file", 65537-byte file, byte 0xFF, TOML error at `<P>:3: not valid TOML`, unknown key with neither key name nor value in stderr, empty/invalid `match`, bad entry name, `default = 5`, 1001 rules, symlink to 0600 file accepted, empty file -> exit 9); exit-10 rows show fake-ssh recorded no `-G`, no connecting run, backend operation count 0, stderr never contains `canary-7f3a9c`
+  - [ ] SC-117 unit rows (501/0600 accepted, 0/0444 accepted, 502/0644 "not owned by you or root", 0/0664 "writable by group or others") through an injected file status; open uses `O_RDONLY|O_NONBLOCK|O_CLOEXEC`, checks `fstat` of the opened descriptor (DN-15), reads at most 65537 bytes
+  - [ ] BR-28 g diagnostic table: every `<reason>` text of the table, `ssh-pass: <path>:<line>: <reason>` where a line exists; the line of the first invalid UTF-8 byte; the line of the 1001st `[[host]]` header
+  - [ ] SC-141 unit: all 13 rows of BR-30 including `caf?` vs `café`, user bytes 0xFF, `admin@10.0.0.*` vs `admin@10.0.0.1.attacker.example` (match); `alice@corp@h` splits at the last `@`; case rules (user case-sensitive, host ASCII-folded only)
+  - [ ] BR-29 selection (first match, then `default`, else none) and BR-31 `is_bound(binding_rules, entry, destination)` (first matching rule decides) as pure functions with unit tests, including the catch-all rule and "an earlier rule names another entry"
+  - [ ] DN-12 encode/decode round trip; rejection of a value not starting with `1`, a record without TAB, an entry name violating BR-02, a pattern violating BR-28 f; maximum size bound test
+  - [ ] FR-171 predicate `needs_wildcard_warning(pattern)` unit-tested on the SC-148 table (`10.0.0.*`, `admin@10.0.0.*`, `*corp.example` true; `admin@10.0.0.7`, `*.corp.example`, `db*.corp.example`, `admin@*` false)
+  - [ ] no value from the file appears in any diagnostic (canary strings in key and value positions)
+- Verification: `CARGO_TARGET_DIR=target/tb cargo clippy --all-targets --features test-backend -- -D warnings && CARGO_TARGET_DIR=target/tb cargo test --features test-backend config`; the SC-116 mode-0000 row runs as a non-root user
+- Gate: host    Risk/notes: V2-R1. The file-status injection seam is required by SC-117 (unit (design)). Tests that run as root (CI container) must skip the mode-0000 row loudly, not silently.
+
+#### V2-04 — Process argument readers for Linux (`/proc/<pid>/cmdline`) and macOS (`KERN_PROCARGS2`)          [ ] todo
+- Type: slice (platform library with unit seams and one live check per platform)
+- Requirements: BR-33, DN-11, E-60 (cause strings only); scenario SC-140
+- Agent: rust-engineer    Priority: P1    Size: S    Parallel group: G1
+- Depends on: V2-01
+- Files owned (may modify): `src/procinfo/args.rs`, `src/procinfo/linux.rs`, `src/procinfo/macos.rs`, `src/procinfo/mod.rs`, `src/procinfo/tests.rs` (new if needed), `tests/procinfo_args.rs` (new)    Must not touch: everything else
+- Context: The host check (V2-08) needs R's argument list from the operating system (A-29, C-20); this isolates the only platform-specific code and its parsers. Spec: BR-33, DN-11, SC-140.
+- Acceptance criteria (verifiable):
+  - [ ] SC-140 all 7 rows through injected query results: Linux `ssh\0-p\0` `2222\0h\0` -> `["ssh","-p","2222","h"]`; `ssh\0\0h\0` -> `["ssh","","h"]`; empty cmdline -> unreadable; macOS argc 3 buffer with executable path, NUL padding, argv, environment -> `["ssh","","h"]`; macOS with only 2 of 3 strings -> unreadable; query error EINVAL -> unreadable; parent PID after the read is 1 instead of R -> unreadable with cause `ssh process is gone`
+  - [ ] causes are the strings the host check prints: `cannot read the arguments: <OS error>` and `ssh process is gone` (BR-32 d)
+  - [ ] the macOS parser compiles and is unit-tested on Linux and macOS (`cfg(any(target_os = "macos", test))`, as `procinfo/linux.rs` already is); `getppid()` is compared with R after the read on both platforms
+  - [ ] live check, no mocks: a test spawns the compiled fake-ssh (sleeping, with arguments `-p 2222 admin@h`) as a child of the test and reads its argument list through the real query, expects argv[1..] equal; also an argument that is the empty string and one with a space. macOS: runs on the dev box (read-only `sysctl`); Linux: CONDITIONAL on CI
+  - [ ] argument bytes that are not valid UTF-8 are preserved as `OsString`
+- Verification: `CARGO_TARGET_DIR=target/tb cargo test --features test-backend procinfo` plus the full suite
+- Gate: host (Linux live read CONDITIONAL on CI)    Risk/notes: V2-R3. The read must tolerate argument areas larger than `KERN_ARGMAX` failing with an error rather than panicking. No `unsafe` outside the single syscall wrapper per platform, with a SAFETY comment.
+
+#### V2-05 — README: generic-mode section of BR-37          [ ] todo
+- Type: docs
+- Requirements: FR-165, BR-37; scenario SC-153 (checked by the test of V2-02)
+- Agent: docs-writer    Priority: P1    Size: S    Parallel group: G0
+- Depends on: none
+- Files owned (may modify): `README.md`    Must not touch: everything else
+- Context: Contract change 2 and A-05 replace the v0.1 "trusted commands only" text. The README text is normative: BR-37 gives it verbatim.
+- Acceptance criteria (verifiable):
+  - [ ] README.md contains the BR-37 section exactly as in REQS.md (heading, all three paragraphs, line breaks as shown) in the place of "Generic mode (`--`): trusted commands only"; no heading with the old title remains
+  - [ ] the sentence "Binding the entry to a host is planned for v0.2" and the old paragraph are gone; the rest of the README (build and test notes, developer note on the fake backend, licence) is unchanged
+  - [ ] no other new claim about behaviour is added (additional usage docs are out of this task)
+- Verification: byte comparison of the README section with the fenced `markdown` block of BR-37 in REQS.md (for example with `diff` on the two extracted line ranges); once V2-02 has landed, `CARGO_TARGET_DIR=target/tb cargo test --features test-backend --test readme_binding`
+- Gate: host    Risk/notes: none. The `known_hosts` advice stays exactly as written (A-38 e).
+
+#### V2-06 — Mapping mode: `ssh -G` destination, entry selection, pre-flight, debug lines          [ ] todo
+- Type: slice
+- Requirements: FR-07 (unchanged), FR-08, FR-09, FR-13, FR-56, FR-125..FR-133, FR-136, FR-139, FR-140, FR-158, FR-162, FR-164, FR-172, BR-11, BR-14 (mapping column), BR-21 h, BR-27, BR-29, BR-35 a, E-09 (rule or default entry), E-52, E-53, E-54, E-63 (debug writer unit); scenarios SC-110, SC-113, SC-114, SC-118, SC-119, SC-121, SC-122, SC-123 (wrapper part), SC-128, SC-148 (`-v` row)
+- Agent: rust-engineer    Priority: P0    Size: M    Parallel group: G2
+- Depends on: V2-02, V2-03
+- Files owned (may modify): `src/destination.rs`, `src/preflight.rs`, `src/preflight/**`, `src/wrapper.rs`, `src/debug.rs`, `src/display.rs`, `src/delegate.rs` (only: move `display_safe`/`display_one_line` to `display.rs`, re-export), `tests/mapping_*.rs`, `tests/destination.rs`    Must not touch: `src/config*` (reads its API), `src/askpass.rs`, `src/explain.rs`, `src/report.rs`, `testbins/**`, `tests/common/**`
+- Context: Completes the mapping path: destination through `ssh -G` with its timeout and failure causes, entry selection, existence check, and the BR-35 a debug lines. Spec: BR-14, BR-27, BR-29, DN-13.
+- Acceptance criteria (verifiable):
+  - [ ] SC-110 four rows: `-G` argv[1..] = `-G` + ssh args; connecting argv = `-o NumberOfPasswordPrompts=1` + ssh args unchanged (`-p 2222 admin@h uptime`, `-vv admin@h`, `-v admin@h -v`); `SSH_PASS_ENTRY=router`; debug lines only in the `-v admin@h -v` row (the third `-v` is ssh's)
+  - [ ] SC-113 seven rows (the first-match order, case rules, `alice@corp`, default, counter-example `10.0.0.7.attacker.example`): connecting fake-ssh records the entry; backend exists count for that entry is 1 and read count 0 for every entry
+  - [ ] SC-114: three rows (`admin@h`, `foo`, `get router`) exit 9, stderr contains `ssh-pass: no entry for <destination> in `, backend operation count 0, no connecting fake-ssh; missing file adds ` (file not found)`; no location gives `: no config file location`
+  - [ ] SC-121 eight rows: exit 11 with `ssh-pass: cannot resolve the destination with ssh -G: ` + the cause of BR-27 d in its priority order; the timeout row exits within 7 s and the child no longer runs; backend operation count 0, no connecting run
+  - [ ] SC-122: `-G` child's stdin is the null device; `MARKER-G` never reaches ssh-pass stdout
+  - [ ] SC-118, SC-119: `--pass` never reads the config (syntax error, mode 0666) and runs no `-G`, also with `--dry-run` wiring prepared by V2-07 (this task covers the non-dry-run run); explicit entry wins over rule and default
+  - [ ] SC-123 wrapper part: default entry is used, no `SSH_PASS_BINDING` in the connecting environment, exactly one `-G` invocation; E-09: a matched rule whose entry does not exist exits 3 naming the entry, target not started
+  - [ ] SC-128: `-v admin@h` stderr lines in the order `ssh:`, `config: <P>: 1 rules, no default`, `destination: admin@h`, `rule: <P>:1 admin@h`, `entry: router`, `host check: each password prompt`, `exec: `, all prefixed `ssh-pass: debug: `; only the debug lines are checked here (the `SSH_PASS_VERBOSE=1` variable is V2-07); the `warning:` debug line directly after `rule:` for SC-148's `-v` row
+  - [ ] unit: debug writer ignores write errors (FR-164) and writes only to stderr (FR-162); display form applied to path, pattern, user, hostname, cause (BR-21 h) with a control-character case
+  - [ ] a failure at one pre-flight step prevents all later steps (config error before `-G`; `-G` error before the existence check)
+- Verification: `CARGO_TARGET_DIR=target/tb cargo fmt --check && CARGO_TARGET_DIR=target/tb cargo clippy --all-targets --features test-backend -- -D warnings && CARGO_TARGET_DIR=target/tb cargo test --features test-backend`
+- Gate: host    Risk/notes: `ssh -G` child: stdin `/dev/null`, stdout and stderr on pipes read concurrently, 1 MiB + 1 and 4 KiB caps, SIGKILL and reap at 5 s (DN-13). The `Plan` struct is the single source for exec, dry-run and explain (V2-07, V2-09).
+
+#### V2-07 — Generic mode: binding data, refusals, verbose and descriptor contract, dry-run hook          [ ] todo
+- Type: slice
+- Requirements: FR-10 (dry-run exception hook), FR-18, FR-141, FR-142, FR-143, FR-159, FR-160, FR-168 (wrapper side), FR-169, BR-14 (generic column), BR-34 (writer), BR-35 a (generic lines `binding:`), FR-172 (binding lines), E-58, E-65, E-66; scenarios SC-17 (updated variable list), SC-130 (wrapper side), SC-132, SC-133, SC-150, SC-151, SC-152 (rows 1 and 2); contract changes 2, 4, 8, 9
+- Agent: rust-engineer    Priority: P0    Size: M    Parallel group: G3
+- Depends on: V2-06
+- Files owned (may modify): `src/preflight.rs`, `src/preflight/**`, `src/wrapper.rs`, `src/main.rs` (only a contingency call for FR-169), `src/fds.rs` (new, only if SC-150 fails with the std runtime alone), `tests/generic_*.rs` (new), `tests/wrapper_env.rs`    Must not touch: `src/config*`, `src/askpass.rs`, `src/explain.rs`, `src/report.rs`, `testbins/**`, `tests/common/**`
+- Context: Generic mode must refuse to start when no rule names its entry, and every wrapper invocation with a matched rule or generic mode hands the binding data and the verbose marker to the target. Spec: FR-141..FR-143, FR-168, BR-34, FR-159, FR-160.
+- Acceptance criteria (verifiable):
+  - [ ] SC-132 two rows (only rule names `other`; no config file): exit 9, stderr contains `ssh-pass: entry 'router' is bound to no host in <P>` (no-location form per E-58), fake-scp not started, backend operation count 0
+  - [ ] SC-152 rows 1 and 2 (`--pass other` with a rule for `router`; config holding only `default = "router"`): exit 9 and ssh-runner not started (row 3, the release to a catch-all destination, is verified by V2-08)
+  - [ ] SC-133 four rows with `SSH_PASS_BINDING=stale` in the operator environment: generic and mapping-with-rule give a non-empty value different from `stale` (mapping: the rules from the first up to and including the matched rule, FR-168); default entry and `--pass` plain mode have the variable removed
+  - [ ] SC-17 updated: every variable except those of FR-11..FR-17, FR-67, FR-142, FR-143, FR-159, FR-160, FR-168 passes unchanged (FR-18); `SSH_PASS_VERBOSE=1` set with `-v` and removed without it, also when inherited (SC-130 wrapper side, with `--pass`)
+  - [ ] SC-150: started with descriptors 0, 1, 2 closed, the connecting fake-ssh records them as the null device and the config file is unchanged; if the std runtime alone does not guarantee it on a platform, `src/fds.rs` does it before any file is opened
+  - [ ] SC-151 unit: exec failure E2BIG maps to exit 1 and message `scp: ` + the OS description; ENOMEM likewise (E-65)
+  - [ ] `binding:` and `warning:` debug lines for generic mode (`binding: <path>:<line> <pattern>` per rule naming the entry, or `binding: none`), `exec:` line; `--dry-run` calls `report::dry_run(&plan)` (stub from V2-01) instead of exec and never starts the target (FR-155, hook only; behaviour is V2-09)
+  - [ ] generic mode still replaces the process (same PID, FR-10) and passes arguments unchanged (SC-11)
+- Verification: `CARGO_TARGET_DIR=target/tb cargo fmt --check && CARGO_TARGET_DIR=target/tb cargo clippy --all-targets --features test-backend -- -D warnings && CARGO_TARGET_DIR=target/tb cargo test --features test-backend`
+- Gate: host    Risk/notes: the value of `SSH_PASS_BINDING` is not a secret (A-11); keep the encoding in `config/binding_data.rs` (V2-03) and only call it.
+
+#### V2-08 — Askpass host check: record lookup, argument read, `ssh -G`, first-match binding, abort and delegation paths          [ ] todo
+- Type: slice (security core)
+- Requirements: FR-20, FR-23, FR-105 (kept), FR-107, FR-135, FR-144..FR-149, FR-161, FR-163, FR-166, FR-167, FR-174, FR-175, FR-176, FR-184, FR-185, BR-04 g, BR-09 (relay note), BR-11, BR-24 (steps 3 and 4), BR-32, BR-33 (use), BR-35 b, E-14, E-18, E-24, E-59, E-60, E-61, E-62 (inspection), E-64, E-67; scenarios SC-129, SC-130 (askpass side), SC-134, SC-135, SC-136, SC-137, SC-138, SC-139, SC-144, SC-145, SC-146, SC-147, SC-152 (row 3), SC-156, SC-157, SC-66 (`-v` row), SC-148 (askpass row); contract changes 3, 5, 6, 8, 10
+- Agent: rust-engineer    Priority: P0    Size: M    Parallel group: G4
+- Depends on: V2-02, V2-03, V2-04, V2-06, V2-07
+- Files owned (may modify): `src/askpass.rs`, `src/askpass/**`, `src/binding.rs`, `src/binding/**`, `src/records.rs`, `src/records/**`, `docs/security-inspection.md`, `tests/hostcheck_*.rs` (new), `tests/canary_sweep.rs` (adds `-v` rows), `tests/release_binding.rs` (only the new rows)    Must not touch: `src/preflight*`, `src/wrapper.rs`, `src/config*`, `src/explain.rs`, `src/report.rs`, `testbins/**`, `tests/common/**`
+- Context: At each password prompt of an ssh process in generic mode or in mapping mode with a matched rule, ssh-pass decides release, abort or delegation from the process's own arguments, never from the prompt. Spec: BR-32, BR-04 g, BR-24, FR-144..FR-149, FR-166, FR-167, FR-184, FR-185, A-26, A-29, A-42, A-43.
+- Acceptance criteria (verifiable):
+  - [ ] SC-134 four rows (`admin@good`, `bob@good`, `admin@SW.lan`, `admin@evil`) with the same prompt naming `admin@good`: answers `canary-7f3a9c`, `orig-answer` (with stderr `ssh-pass: entry 'router' is not bound to bob@good; prompt delegated`), `canary-7f3a9c`, `orig-answer`; read counts 1, 0, 1, 0; delegated rows leave no release record
+  - [ ] SC-135: one run, two `ssh` processes, good gets the canary, evil gets `orig-answer`, nothing recorded for evil contains the canary, read count 1
+  - [ ] SC-136 four rows (`-G` exits 255 with "bad config"; `-G` sleeps 30 s -> `timed out` within 7 s; `--unset SSH_PASS_BINDING` -> `no binding data`; `--set SSH_PASS_BINDING=garbage` -> `invalid binding data`): `orig-answer`, stderr `ssh-pass: cannot determine the destination of ssh process <R>: <cause>; prompt delegated`, read count 0
+  - [ ] SC-137: the check runs R's own executable (a copy named `ssh` outside `PATH`) with R's arguments and working directory, stdin null; the connecting run gets the canary
+  - [ ] SC-138: config rewritten after wrapper start does not change the result (binding fixed at start, E-64); askpass never reads the config (FR-135)
+  - [ ] SC-139 five rows: `-G` invocation counts 1, 1, 0, 0, 2 and the listed answers; an other prompt never runs `-G` (FR-149); plain `--pass` has no host check
+  - [ ] SC-144 three rows (mapping mode, binding data = rules up to and including the matched catch-all, second `-G` answer same / other / evil): answers canary, canary, `orig-answer` with the `not bound to admin@evil` line; 2 `-G` invocations each
+  - [ ] SC-145 two rows: the second password prompt of an ssh process that already has a record aborts with `aborting connection`, no `cannot determine the destination` line, SIGTERM arrival recorded, exactly n `-G` invocations (1 generic, 2 mapping), read count 1 (contract change 10)
+  - [ ] SC-146: nested ssh (ProxyJump) delegated without a host check or a `not bound` line; exactly one `-G` for the outer process. SC-147: invalid `SSH_PASS_ENTRY` in generic mode is delegated with the line naming `'bad name'` in display form, read count 0, ssh not signalled (E-59 beats E-18)
+  - [ ] SC-152 row 3: `match = "*"` rule releases to `admin@evil.example`
+  - [ ] SC-156 six unit rows through injected lookup and `ssh -G` stub: record directory missing or no record -> host check, stub count 1; record exists -> abort with E-14 reason, count 0; directory fails BR-10 b, permission denied, I/O error -> abort `cannot record attempt`, count 0 (E-67, FR-185, FR-184); lookup never creates, changes or deletes a record
+  - [ ] SC-129: with `-v`, other prompt: `prompt: other prompt: `, `action: delegate: original askpass`; password prompt: `prompt: password prompt: admin@h's password: `, `requester <pid>: bound`, `action: release`; neither run's stderr contains the canary or `orig-answer`. SC-157: terminal answer `pp-5d2e` absent from the debug lines (pty harness). SC-130 askpass side: no `ssh-pass: debug: ` line without `SSH_PASS_VERBOSE=1`
+  - [ ] unit (FR-163, FR-174): debug lines of a release of the 13-byte canary contain neither the canary nor `13`; SC-66 canary sweep also runs with `-v`
+  - [ ] FR-148 ordering (host check, then record creation, then backend read) and E-62 (no signal handler installed before the release state) recorded in `docs/security-inspection.md` as inspection items with the code location; existing abort/E-14/E-19 tests (SC-31, SC-32) still pass
+- Verification: `CARGO_TARGET_DIR=target/tb cargo fmt --check && CARGO_TARGET_DIR=target/tb cargo clippy --all-targets --features test-backend -- -D warnings && CARGO_TARGET_DIR=target/tb cargo test --features test-backend`
+- Gate: host (Linux `/proc` argument path CONDITIONAL on CI)    Risk/notes: V2-R2, V2-R6. `ssh -G` starts after classification and BR-04 a to f and before the release state, while no secret is in memory (FR-148, DN-13). No stored per-prompt state (BR-32 f).
+
+#### V2-09 — `explain`, `--dry-run` and the report; wildcard warning; backend label          [ ] todo
+- Type: slice
+- Requirements: FR-03 (`explain` word), FR-09, FR-10 (dry-run exceptions), FR-103, FR-122, FR-150..FR-157, FR-170, FR-171, FR-172, FR-173, BR-14 (explain and dry-run columns), BR-19, BR-36, E-09, E-10, E-11, E-12, E-13, E-52, E-53, E-57, E-63; scenarios SC-124, SC-125, SC-126, SC-127, SC-131, SC-148, SC-149, SC-118 (dry-run half), SC-22 re-check
+- Agent: rust-engineer    Priority: P0    Size: M    Parallel group: G4
+- Depends on: V2-07 (V2-03 for the warning predicate)
+- Files owned (may modify): `src/explain.rs`, `src/report.rs`, `src/backend/mod.rs`, `src/backend/fake.rs`, `src/backend/fake/**`, `src/backend/macos.rs`, `src/backend/linux.rs` (label only), `tests/explain_*.rs`, `tests/dry_run.rs` (new)    Must not touch: `src/preflight*`, `src/wrapper.rs` (calls the existing `Plan` API), `src/askpass.rs`, `src/config*`, `testbins/**`, `tests/common/**`
+- Context: The operator can see which entry and rule would be used without the secret being read, with a stable key-value report. Spec: BR-36, FR-150..FR-157, A-23, A-24.
+- Acceptance criteria (verifiable):
+  - [ ] SC-124: stdout exactly `destination: admin@h\nrule: <P>:4 admin@h\nentry: router\nhost check: each password prompt\nbackend: test\nentry status: exists\n`, exit 0, backend exists count 1, read count 0, one `-V` and one `-G` (argv[1..] = `-G -p 2222 admin@h`) and nothing else
+  - [ ] SC-125 seven rows exactly as written (default entry; no rule 9; missing entry 3 with `entry status: not found`; locked 4; unavailable 5; `-G` exit 255 -> 11 and empty stdout; TOML error -> 10 and empty stdout); a line is written only when its value was determined
+  - [ ] SC-126 three rows (`--dry-run --pass router admin@h`; `--dry-run admin@h 'echo hi'` with the quoted word `"echo hi"`; generic with a `binding:` line and `command: scp f admin@h:/tmp/`): exit 0, no connecting fake-ssh and no fake-scp started, read count 0; `<S>` is the fake-ssh path
+  - [ ] SC-127: `--dry-run --pass nosuch admin@h` exits 3 with the report up to `entry status: not found` and no `command:` line
+  - [ ] SC-149: generic dry-run of a missing command exits 127 with `ssh-pass: no-such-cmd: not found`; a mode-0644 file exits 126; neither writes a `command:` line (lookup through `PATH` without exec, FR-170)
+  - [ ] SC-148 explain, dry-run rows: `warning: host pattern '10.0.0.*' has a '*' that is not followed by '.', so it also matches hostnames in other domains; prefer an exact hostname or a suffix pattern that starts with '*.', such as '*.corp.example'` directly after the `rule:` or `binding:` line for the three wildcard rows and the dry-run generic row; no `warning:` line for the four clean rows; the warning appears nowhere else (FR-173)
+  - [ ] SC-131: `-v explain admin@h` with stderr closed, and with stderr a pipe whose read end is closed, gives the same stdout and exit status as with stderr open; config file unchanged
+  - [ ] `--dry-run` with `explain` is a usage error (E-50, covered in V2-01) and `explain` never reads a secret (FR-153): fake backend read count 0 in every test
+- Verification: `CARGO_TARGET_DIR=target/tb cargo fmt --check && CARGO_TARGET_DIR=target/tb cargo clippy --all-targets --features test-backend -- -D warnings && CARGO_TARGET_DIR=target/tb cargo test --features test-backend`
+- Gate: host    Risk/notes: Reports are predictions (BR-36): do not claim a release. Values in display form (BR-21 h). Report goes to stdout only; debug lines only on stderr.
+
+#### V2-10 — E2E scenarios SC-142, SC-143, SC-154, SC-155 (implemented, run on CI only)          [ ] todo
+- Type: slice (CI-gated)
+- Requirements: C-17..C-20 (run-time re-check), NFR-11, NFR-12, NFR-14; scenarios SC-142, SC-143, SC-154, SC-155
+- Agent: rust-engineer    Priority: P1    Size: S    Parallel group: G5
+- Depends on: V2-08, V2-09
+- Files owned (may modify): `tests/e2e.rs`, `tests/e2e_common/**`    Must not touch: `src/**`, `testbins/**`, `.github/**`, `e2e/**`, `scripts/**`
+- Context: The real OpenSSH client must agree with the sources read for spec 2.0: what `ssh -G` prints, that arguments are readable at the prompt, and that the host check releases only to the bound destination. Spec: SC-142, SC-143, SC-154, SC-155, E2E environment.
+- Acceptance criteria (verifiable):
+  - [ ] SC-142 (`#[ignore]`, `SSH_PASS_E2E=1`): config holds only `admin@localhost` -> `router`; `ssh-pass --pass router -- scp -P 2201 /etc/hostname admin@localhost:/tmp/x` exits 0, the sshd-pw log has exactly one `Accepted password for admin`, backend read count 1
+  - [ ] SC-143 four rows (`-p 2201 ADMIN@LocalHost`; alias `myalias` with `Hostname 127.0.0.1`, `User admin`, `HostKeyAlias other`; `-o CanonicalizeHostname=yes -o CanonicalDomains=e2e.test admin@target`; `-l alice@corp localhost`): `ssh-pass explain <args>` stdout starts with `destination: ADMIN@localhost`, `admin@127.0.0.1`, `admin@target.e2e.test`, `alice@corp@localhost` respectively, with a catch-all rule for `router`
+  - [ ] SC-154: config holds only `admin@localhost`, askpass prints `jump-pw-1`; `ssh-pass --pass router -- ssh -p 2203 jumpuser@localhost true` exits 0, stderr contains `not bound to jumpuser@localhost`, sshd-jump log has exactly one `Accepted password for jumpuser`, read count 0
+  - [ ] SC-155: catch-all config; `ssh-pass -p 2201 admin@localhost echo ok` prints `ok`, exit 0, one `Accepted password for admin`, read count 1
+  - [ ] the E2E world writes the ssh-pass config (`XDG_CONFIG_HOME` in the world sandbox), the existing v0.1 E2E tests run with the catch-all config (done in V2-02 for generic) and still compile; SC-143 row 3 fails with a clear message when `target.e2e.test` does not resolve (resolver is V2-11's contract)
+  - [ ] the tests compile and lint; none is executed locally
+- Verification: `CARGO_TARGET_DIR=target/tb cargo clippy --all-targets --features test-backend -- -D warnings && CARGO_TARGET_DIR=target/tb cargo test --features test-backend --test e2e --no-run` (compile only; do not run with `--ignored`)
+- Gate: host (compile) / CI (run)    Risk/notes: V2-R4. "Verified" for these four scenarios means a green CI e2e job, not the local compile.
+
+#### V2-11 — CI: E2E and nightly workflows for SC-142, SC-143, SC-154, SC-155; resolver entry; new Linux tests          [ ] todo
+- Type: enabling (CI)
+- Requirements: NFR-11, NFR-14, NFR-15 (new tests stay in the Linux job), NFR-04 (network-disabled suite still passes with the new fixtures); contract with V2-10 (resolver `target.e2e.test` -> 127.0.0.1)
+- Agent: ci-pipeline-engineer    Priority: P1    Size: S    Parallel group: G5
+- Depends on: V2-08, V2-09 (V2-10 for the scenario names)
+- Files owned (may modify): `.github/workflows/e2e.yml`, `.github/workflows/nightly.yml`, `.github/workflows/ci.yml` (only comments and step names if needed), `e2e/run.sh`, `e2e/probe.sh`, `e2e/Dockerfile`, `e2e/entrypoint.sh`    Must not touch: `src/**`, `tests/**`, `scripts/bench.sh`, `.github/workflows/native.yml`
+- Context: The E2E job is the only place where SC-142, SC-143, SC-154 and SC-155 run; the nightly job repeats them with OpenSSH 8.4p1 (which prints no `host` line, C-17). Spec: NFR-11, NFR-14, E2E environment ("resolver entry").
+- Acceptance criteria (verifiable):
+  - [ ] the e2e job gets a resolver entry mapping `target.e2e.test` to 127.0.0.1 before the tests (hosts file entry), and `e2e/probe.sh` checks that it resolves; step names and header comment list SC-78..SC-83, SC-142, SC-143, SC-154, SC-155
+  - [ ] the nightly job runs SC-78..SC-85, SC-142, SC-143, SC-154, SC-155 with the 8.4p1 client, with the same resolver entry
+  - [ ] the PR `test` matrix (macOS, Linux x86_64 and aarch64) still runs the full fake-backend suite with the network disabled and as a non-root user; the new tests need no network (confirm there is no step to change, or change it)
+  - [ ] workflows stay SHA-pinned, `permissions: contents: read`, no secrets, no cache; `actionlint` (if installed) and `bash -n e2e/*.sh` pass
+- Verification: `actionlint .github/workflows/*.yml` (if installed, else reported as not run), `bash -n e2e/run.sh e2e/probe.sh e2e/entrypoint.sh`, `git diff --stat` shows only owned files; the workflow run itself is on GitHub, never locally
+- Gate: CI    Risk/notes: V2-R4. Do not execute `e2e/run.sh` or docker locally. Local result is static review only; mark CONDITIONAL until the first green CI run.
+
+#### V2-12 — Benchmark script extension for NFR-16, NFR-17, NFR-18          [ ] todo
+- Type: slice (operator-run measurement)
+- Requirements: NFR-16, NFR-17, NFR-18 (and NFR-01/NFR-02 kept)
+- Agent: rust-engineer    Priority: P2    Size: S    Parallel group: G5
+- Depends on: V2-08, V2-09
+- Files owned (may modify): `scripts/bench.sh`    Must not touch: everything else
+- Context: The v0.2 budgets are Should targets with a fixed method: 50 consecutive runs, p95 <= 200 ms, config file of 100 rules of which only the last matches, no `Match exec`, no canonicalisation, native Keychain, no unlock dialog. Spec: NFR-16..NFR-18, A-35.
+- Acceptance criteria (verifiable):
+  - [ ] the script measures (1) mapping-mode pre-exec overhead (NFR-16: start to exec of `ssh`, including `ssh -V`, config, `ssh -G`), (2) askpass release with the host check (NFR-17: generic mode and mapping mode with a matched rule, including record lookup, argument read, `ssh -G`), (3) `explain` run time to exit 0 (NFR-18), each over `BENCH_RUNS` (default 50) runs with p95 and baseline subtraction as for NFR-01/02, budget 200 ms, a miss printed as a FINDING and not a failure
+  - [ ] the generated config has 100 `[[host]]` rules, only the last matching, mode 0600, in a temporary `XDG_CONFIG_HOME`; a stub `ssh` answers `-V` and `-G`; the existing refusal without `SSH_PASS_BENCH_NATIVE=1` and the entry cleanup (`trap`) stay; the header comment documents the three new measurements and the conditions
+  - [ ] statically checked only: `bash -n scripts/bench.sh` passes and `shellcheck` (if installed) is clean; the script is NOT executed (it uses the real login keychain)
+- Verification: `bash -n scripts/bench.sh` and `shellcheck scripts/bench.sh` (if installed); review of the diff against the method of NFR-16..NFR-18
+- Gate: host (static) / operator (measurement on the macOS dev machine, release checklist)    Risk/notes: V2-R5. "Verified" means the script is correct by review; the p95 numbers are produced by the operator.
+
+### Traceability
+| Requirement | Tasks | Verified by (test/procedure) |
+|---|---|---|
+| FR-01, FR-02, FR-03, FR-04, FR-05, BR-12 | V2-01 (V2-09 for `explain`) | SC-02, SC-03, SC-05, SC-06, SC-103, SC-112; unit table of BR-26 |
+| FR-06..FR-18, FR-56, FR-57, FR-67, FR-103, FR-104 | existing v0.1 tests; V2-06 (FR-13, FR-56 in mapping), V2-07 (FR-18) | SC-07..SC-26, SC-88, SC-17 (updated), SC-22, SC-126 |
+| FR-19, FR-21, FR-22, FR-24, FR-25..FR-29, FR-51, FR-53, FR-68, FR-101, FR-102, FR-109, FR-183 | existing v0.1 tests (unchanged wording) | SC-01, SC-27..SC-45, SC-93, SC-94 |
+| FR-20, FR-23, FR-105, FR-107 | existing + V2-08 | SC-30, SC-31, SC-32, SC-72, SC-145 |
+| FR-106, FR-66 | existing | SC-69 |
+| FR-30..FR-38, FR-42, FR-63, FR-64, FR-110..FR-112, FR-177, FR-178 | existing | SC-50..SC-63 |
+| FR-113, FR-114, FR-115 | V2-01 | SC-109, unit test of arguments |
+| FR-116, FR-74 | existing | SC-92 (Linux CI) |
+| FR-117, FR-43..FR-46 | existing + V2-08 (`-v` row) | SC-66 |
+| FR-118, FR-182, FR-92, FR-100, FR-180, FR-181, FR-179, FR-47, FR-48, FR-75..FR-77, FR-70..FR-72, FR-80, FR-81, FR-86..FR-91, FR-93..FR-99, FR-119 | existing | SC-67, SC-68, SC-89, SC-97..SC-102, SC-104..SC-108 (SC-104..106 unlabelled units) |
+| FR-120..FR-124 | V2-01 | SC-04, SC-110, SC-111, unit table |
+| FR-125..FR-129 | V2-01 (tracer), V2-06 | SC-110, SC-113, SC-114, SC-121, SC-125; E2E SC-143 |
+| FR-130, FR-131 | V2-06, V2-08 | SC-122, SC-137 |
+| FR-132, FR-133 | V2-03, V2-06 | SC-118, SC-119, SC-139 |
+| FR-134..FR-138 | V2-03 | SC-114..SC-116, SC-118, SC-120, SC-117, SC-138 |
+| FR-139, FR-140 | V2-03, V2-06 | SC-113, SC-123 |
+| FR-141, FR-142, FR-143, FR-168 | V2-07 (wrapper), V2-08 (consumption) | SC-132, SC-133, SC-135, SC-144, SC-152; E2E SC-155 |
+| FR-144..FR-149, FR-166, FR-167, FR-184, FR-185 | V2-08 | SC-134..SC-139, SC-144..SC-147, SC-156; E2E SC-142, SC-154 |
+| FR-150..FR-157, FR-170 | V2-09 (hook in V2-07) | SC-124..SC-127, SC-149 |
+| FR-158..FR-164, FR-172, FR-173, FR-174..FR-176 | V2-06 (pre-flight), V2-07 (env, generic lines), V2-08 (askpass), V2-09 (explain, dry-run) | SC-128..SC-131, SC-148, SC-157, SC-66 (`-v` row), unit test of the canary release |
+| FR-159, FR-160 | V2-07 | SC-128, SC-130 |
+| FR-165 | V2-05 (text), V2-02 (test) | SC-153 |
+| FR-169 | V2-07 | SC-131 (V2-09), SC-150 |
+| FR-171 | V2-03 (predicate), V2-09 (report), V2-06 (debug) | SC-148 |
+| BR-04 g, BR-32, BR-33, BR-24 | V2-08 (+V2-04 for BR-33) | SC-134..SC-140, SC-144..SC-147, SC-156 |
+| BR-09 | V2-01 (codes 9, 10, 11), all tasks (prefix rule) | exit-code assertions per scenario |
+| BR-11 | V2-06, V2-08 | SC-88, SC-113, SC-123 |
+| BR-14 | V2-06 (mapping), V2-07 (generic), V2-09 (explain, dry-run) | SC-110, SC-114, SC-121, SC-125, SC-126, SC-127, SC-132, SC-149 |
+| BR-19 | V2-09 | SC-124, SC-125, SC-126 |
+| BR-21 h | V2-06 (display module) and every user | unit test with control characters; SC-147 |
+| BR-25, BR-28, BR-29, BR-30, BR-31, BR-34, DN-12 | V2-03 (V2-07 writes, V2-08 reads) | SC-113, SC-115..SC-117, SC-120, SC-133, SC-141, unit round trip |
+| BR-26, BR-38 | V2-01 | SC-04, SC-109, SC-111 |
+| BR-27 | V2-06 | SC-110, SC-121, SC-122, SC-137 |
+| BR-35 | V2-06, V2-07, V2-08, V2-09 | SC-128, SC-129, SC-130, SC-131, SC-148, SC-157 |
+| BR-36 | V2-09 | SC-124..SC-127, SC-148 |
+| BR-37 | V2-05, V2-02 | SC-153 |
+| E-01 (narrowed), E-49, E-50, E-51 | V2-01 | SC-04, SC-109, SC-111 |
+| E-09 (rule/default entry), E-52, E-53, E-54 | V2-06 | SC-113, SC-114, SC-121, SC-125 |
+| E-55, E-56, E-57 | V2-03 | SC-116 |
+| E-58 | V2-07 | SC-132, SC-152 |
+| E-59, E-60, E-61, E-64, E-67 | V2-08 | SC-134..SC-138, SC-144, SC-147, SC-156, SC-140 (E-60 by unit only, spec A) |
+| E-62 | V2-08 (inspection) | docs/security-inspection.md |
+| E-63 | V2-06 (unit), V2-09 | SC-131 |
+| E-65, E-66 | V2-07 | SC-151, SC-150 |
+| NFR-04, NFR-10 | all (suite network-free, no network crate) | CI fake-backend job; cargo tree check in V2-01 |
+| NFR-11, NFR-12, NFR-14 | V2-10, V2-11 | CI e2e job; nightly job; release checklist (`scripts/e2e-local.sh`, operator) |
+| NFR-15 | V2-11 (confirm), V2-04 | CI Linux job |
+| NFR-16, NFR-17, NFR-18 | V2-12 | operator runs `scripts/bench.sh`; p95 report |
+| C-17..C-20 | V2-10 | E2E SC-142, SC-143, SC-154, SC-155 |
+| Contract changes 1..10 | 1: V2-01; 2: V2-02, V2-07; 3: V2-08; 4: V2-07; 5: V2-08; 6: V2-06, V2-08; 7: V2-01; 8: V2-07, V2-08; 9: V2-07; 10: V2-08 | the scenarios named per task |
+
+Scenario coverage (SC-109..SC-157, 49 ids, plus the SC-04 row change): SC-109, SC-111, SC-112 V2-01; SC-110, SC-113, SC-114, SC-118, SC-119, SC-121, SC-122, SC-123, SC-128 V2-06; SC-115, SC-116, SC-117, SC-120, SC-141 V2-03; SC-140 V2-04; SC-132, SC-133, SC-150, SC-151 V2-07; SC-129, SC-130, SC-134..SC-139, SC-144..SC-147, SC-152, SC-156, SC-157 V2-08; SC-124..SC-127, SC-131, SC-148, SC-149 V2-09; SC-153 V2-02 (test) + V2-05 (text); SC-142, SC-143, SC-154, SC-155 V2-10 (+V2-11 CI). No scenario is unmapped. SC-103, SC-104..SC-108 are v0.1 ids that already have tests (see V2-A5).
+
+### Task status log
+(orchestrator updates checkboxes; never delete history)
+- 2026-12-11: v0.2 plan created from spec 2.0, all V2 tasks `[ ] todo`. Awaiting plan approval (Gate B).
+- 2026-12-11: Gate B approved by user (parallel groups in worktrees, local commit per verified task on claude/angry-tereshkova-ffdd53, never pushed). Starting G0: V2-01, V2-05.
