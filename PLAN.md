@@ -98,7 +98,7 @@ Spikes (time-boxed, output is a decision record in `docs/decisions/`, no product
 - Verification: `cargo test --features test-backend procinfo selfpath` on macOS; same on Linux (container or CI)
 - Gate: host (macOS); Linux half CONDITIONAL on EG-3    Risk/notes: R1. No `ptrace`-like probing; no shelling out to `ps`.
 
-#### T-04 — macOS Keychain backend (spike first, then implementation)          [ ] todo
+#### T-04 — macOS Keychain backend (spike first, then implementation)          [x] done (CONDITIONAL: native keychain on CI macOS runner; CLI SC-64/SC-86 PENDING-T-11)
 - Type: slice (spike-first)
 - Requirements: FR-38, FR-39, FR-41, FR-42, BR-01, NFR-06 (macOS implementation), NFR-08 (macOS 14, arm64 and x86_64 build); scenarios SC-64, SC-86
 - Agent: rust-engineer    Priority: P1    Size: M    Parallel group: G1
@@ -337,3 +337,4 @@ Scenario coverage (all 90 numbered scenarios): SC-01 T-07; SC-02 T-11; SC-03 T-0
 - 2026-12-11: Gate B approved by user. Local per-task commits on feat/ssh-pass-v0.1 approved (never pushed). Starting T-01.
 - 2026-12-11: T-01 done. qa-verifier PASS (46/46 tests, AC 8/8, MSRV 1.85 check ok). Low notes carried to T-02: N1 no Drop-zeroize test (SC-67), N2 version test should assert the regex shape (SC-06). Env: Xcode license accepted by user; plain cargo links (DEVELOPER_DIR workaround no longer needed).
 - 2026-12-11: T-03 done, merged (ca4f57b, 506600e). qa-verifier CONDITIONAL: Linux runtime (/proc readers, EACCES/non-dumpable) to confirm on Linux CI (EG-3); F-1 non-UTF-8 comm fixed in 506600e and re-checked (57+12 tests, Linux clippy clean).
+- 2026-12-11: T-04 done, merged (badfa2c, cb71d26). qa-verifier CONDITIONAL: 9 native tests run only on CI macOS (SSH_PASS_NATIVE_TESTS=1); F-1 in-process default-keychain assert and F-2 no-blank-restore fixed in cb71d26 and re-checked. Residual: Security.framework CFData copies not zeroed (FR-47 scope). Cargo.lock regenerated on merge.
