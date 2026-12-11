@@ -11,6 +11,13 @@ done
 
 pids=()
 for name in pw ki jump; do
+    # sshd -E creates a missing log as root 0600, unreadable for the unprivileged test user on the
+    # bind mount. Pre-create it world-readable and -writable (throwaway test logs, no secrets):
+    # the tests read it and `run.sh reset-logs` truncates it from the host. An existing file keeps
+    # this mode when sshd appends to it.
+    log="/var/log/e2e/sshd-${name}.log"
+    touch "$log"
+    chmod 0666 "$log"
     # -D: stay in foreground, -E: append the log to a file.
     /usr/sbin/sshd -D -f "/etc/sshd-e2e/${name}.conf" -E "/var/log/e2e/sshd-${name}.log" &
     pids+=("$!")
