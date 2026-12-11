@@ -1,0 +1,103 @@
+name: nightly
+
+# Nightly, pre-release and on-demand (NFR-14): build OpenSSH 8.4p1 from source (spike S3 decision:
+# static OpenSSL 1.1.1w, see docs/decisions/openssh-84-build.md), run SC-78..SC-85 with
+# it, and SC-85 (prompt fixture recording) with the distribution's client too.
+# `workflow_call` lets a future release workflow gate on this one. No secrets are used.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+  workflow_call:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  e2e-openssh-8-4:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - name: build dependencies for OpenSSH 8.4p1
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential zlib1g-dev perl curl ca-certificates
+      - name: build OpenSSH 8.4p1 (static OpenSSL 1.1.1w)
+        run: e2e/build-openssh-8.4.sh "$RUNNER_TEMP/openssh-8.4p1"
+      - name: start the E2E sshd container
+        run: e2e/run.sh up
+      - name: container probe (placeholder until T-12)
+        run: e2e/probe.sh
+      - name: skip notice
+        if: hashFiles('tests/e2e.rs') == ''  # TODO(T-12): remove guard
+        run: echo "::notice::tests/e2e.rs does not exist yet (T-12); only the container probe ran."
+
+      # Contract proposed for T-12 (the tests may ignore what they do not need):
+      #   SSH_PASS_E2E=1                       enables the ignored E2E tests
+      #   SSH_PASS_E2E_CLIENT=openssh-8.4p1|distro   which client is on PATH (names the SC-85 fixtures)
+      #   SSH_PASS_E2E_RECORD_DIR=<dir>        SC-85 writes prompt fixtures here
+      # The 8.4p1 client is found first on PATH via E2E_OPENSSH84_BIN.
+      - name: SC-78..SC-85 with OpenSSH 8.4p1
+        if: hashFiles('tests/e2e.rs') != ''  # TODO(T-12): remove guard
+        env:
+          SSH_PASS_E2E: "1"
+          SSH_PASS_E2E_CLIENT: openssh-8.4p1
+          SSH_PASS_E2E_RECORD_DIR: ${{ runner.temp }}/fixtures
+        run: |
+          set -euo pipefail
+          mkdir -p "$SSH_PASS_E2E_RECORD_DIR"
+          PATH="$E2E_OPENSSH84_BIN:$PATH"
+          ssh -V 2>&1 | grep -q '^OpenSSH_8\.4p1'
+          cargo test --locked --features test-backend --test e2e -- --ignored --test-threads=1
+      - name: reset sshd logs
+        if: hashFiles('tests/e2e.rs') != ''  # TODO(T-12): remove guard
+        run: e2e/run.sh reset-logs
+      - name: SC-85 with the distribution client
+        if: hashFiles('tests/e2e.rs') != ''  # TODO(T-12): remove guard
+        env:
+          SSH_PASS_E2E: "1"
+          SSH_PASS_E2E_CLIENT: distro
+          SSH_PASS_E2E_RECORD_DIR: ${{ runner.temp }}/fixtures
+        run: |
+          set -euo pipefail
+          mkdir -p "$SSH_PASS_E2E_RECORD_DIR"
+          ssh -V
+          cargo test --locked --features test-backend --test e2e sc_85 -- --ignored --test-threads=1
+
+      - name: upload recorded prompt fixtures
+        if: always() && hashFiles('tests/e2e.rs') != ''  # TODO(T-12): remove guard
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prompt-fixtures
+          path: ${{ runner.temp }}/fixtures
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: upload sshd logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-sshd-logs
+          path: ${{ env.E2E_LOG_DIR }}
+          if-no-files-found: warn
+          retention-days: 7
+      - name: stop the container
+        if: always()
+        run: e2e/run.sh down
