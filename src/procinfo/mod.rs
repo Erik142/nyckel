@@ -1,10 +1,6 @@
 //! Process identity primitives: start time (BR-15), executable path and parent PID (BR-16)
 //! and boot ID (BR-18). One implementation per platform behind the same functions; a failed
 //! or unparsable query is `Unreadable`, never a guessed value.
-#![allow(
-    dead_code,
-    reason = "primitives are used by the wrapper and binding tasks that follow"
-)]
 
 // Linux parsing is pure, so it also compiles for unit tests on other hosts.
 #[cfg(any(target_os = "linux", test))]

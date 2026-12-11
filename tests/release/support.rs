@@ -1,0 +1,135 @@
+//! Helpers shared by the `release_*` test crates (each includes this file with `#[path]`).
+//! Builders for the two ways a fake ssh asks for a password (through the wrapper, or started
+//! directly and binding itself), and for watching the release-record directory.
+#![allow(dead_code, reason = "each release test crate uses a different subset")]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use crate::common::{ORIG_ASKPASS_EXE, Sandbox, ssh_pass_exe};
+
+pub const PASSWORD_PROMPT: &str = "admin@10.0.0.1's password: ";
+pub const ORIG_ANSWER: &[u8] = b"orig-answer\n";
+const POLL: Duration = Duration::from_millis(10);
+const PATIENCE: Duration = Duration::from_secs(20);
+
+pub fn stderr_of(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// Installs `orig-askpass` and returns its path.
+pub fn install_orig_askpass(sandbox: &Sandbox) -> PathBuf {
+    sandbox.install("orig-askpass", ORIG_ASKPASS_EXE);
+    sandbox.bin_dir().join("orig-askpass")
+}
+
+/// Plain wrapper mode: `ssh-pass --pass <entry> admin@10.0.0.1`; fake-ssh asks `prompts`
+/// (LF separated, see `FAKE_SSH_PROMPTS`). The operator's askpass is `orig-askpass`.
+pub fn wrapper(sandbox: &Sandbox, entry: &str, prompts: &str) -> Command {
+    let orig = install_orig_askpass(sandbox);
+    let mut cmd = sandbox.ssh_pass(&["--pass", entry, "admin@10.0.0.1"]);
+    cmd.env("FAKE_SSH_PROMPTS", prompts)
+        .env("SSH_ASKPASS", orig);
+    cmd
+}
+
+/// Generic mode: `ssh-pass --pass router -- <program> <args>` with the same environment as
+/// `wrapper`.
+pub fn generic(sandbox: &Sandbox, prompts: &str, command: &[&str]) -> Command {
+    let orig = install_orig_askpass(sandbox);
+    let mut args = vec!["--pass", "router", "--"];
+    args.extend_from_slice(command);
+    let mut cmd = sandbox.ssh_pass(&args);
+    cmd.env("FAKE_SSH_PROMPTS", prompts)
+        .env("SSH_ASKPASS", orig);
+    cmd
+}
+
+/// The environment of a fake ssh started without the wrapper: ssh-pass as `SSH_ASKPASS`,
+/// `orig-askpass` behind it, the entry, and the prompts to ask.
+pub fn askpass_env(sandbox: &Sandbox, cmd: &mut Command, prompts: &str) {
+    let orig = install_orig_askpass(sandbox);
+    cmd.env("SSH_ASKPASS", ssh_pass_exe())
+        .env("SSH_PASS_ORIG_ASKPASS", orig)
+        .env("SSH_PASS_ENTRY", "router")
+        .env("FAKE_SSH_PROMPTS", prompts);
+}
+
+/// A fake ssh named `program` (a file in `bin/`) started without the wrapper. It makes itself
+/// the wrapper (`FAKE_SSH_SELF_BIND`).
+pub fn self_bound(sandbox: &Sandbox, program: &str, prompts: &str) -> Command {
+    let mut cmd = sandbox.command(sandbox.bin_dir().join(program));
+    cmd.arg("admin@10.0.0.1").env("FAKE_SSH_SELF_BIND", "1");
+    askpass_env(sandbox, &mut cmd, prompts);
+    cmd
+}
+
+/// Names of the release records.
+pub fn record_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// Polls `condition` until it holds; fails the test after 20 s.
+pub fn wait_until(what: &str, condition: impl Fn() -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !condition() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        thread::sleep(POLL);
+    }
+}
+
+/// Runs `action` on another thread once `path` exists. For observing a process that is held
+/// at a known point while the main thread waits for it to finish.
+pub fn when_exists<T: Send + 'static>(
+    path: PathBuf,
+    action: impl FnOnce() -> T + Send + 'static,
+) -> JoinHandle<T> {
+    thread::spawn(move || {
+        wait_until(&path.display().to_string(), || path.exists());
+        action()
+    })
+}
+
+/// Waits for the first release record in `dir`, then runs `action` with its path.
+pub fn when_record_exists<T: Send + 'static>(
+    dir: PathBuf,
+    action: impl FnOnce(PathBuf) -> T + Send + 'static,
+) -> JoinHandle<T> {
+    thread::spawn(move || {
+        wait_until("a release record", || !record_names(&dir).is_empty());
+        let first = record_names(&dir).remove(0);
+        action(dir.join(first))
+    })
+}
+
+/// PID of the only child of `parent` (the askpass process of a fake ssh).
+pub fn only_child_of(parent: u32) -> u32 {
+    let out = Command::new("pgrep")
+        .args(["-P", &parent.to_string()])
+        .output()
+        .expect("run pgrep");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut pids = text.split_whitespace();
+    let pid = pids
+        .next()
+        .unwrap_or_else(|| panic!("no child of {parent}"));
+    assert!(pids.next().is_none(), "more than one child of {parent}");
+    pid.parse().expect("pgrep prints PIDs")
+}
+
+/// Contents of a text record of the fake ssh (`pid`, `start`, ...) as a trimmed string.
+pub fn text_record(sandbox: &Sandbox, name: &str) -> String {
+    String::from_utf8(sandbox.record(name)).expect("UTF-8 record")
+}

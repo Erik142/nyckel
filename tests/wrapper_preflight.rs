@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::Output;
 use std::time::{Duration, Instant};
 
-use common::{Sandbox, StoreMode};
+use common::{CANARY, Sandbox, StoreMode};
 
 fn stderr_of(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
@@ -252,32 +252,19 @@ fn sc25_target_without_execute_permission_is_exit_126() {
 #[test]
 fn sc26_target_exit_status_passes_through_after_one_askpass_run() {
     let sandbox = Sandbox::new();
-    // fake-ssh has no exit-status setting, so a script plays ssh: probe answer, one askpass
-    // call, then status 255.
-    sandbox.install_script(
-        "ssh",
-        r#"if [ "$1" = -V ]; then echo OpenSSH_9.9p1 >&2; exit 0; fi
-out=$("$SSH_ASKPASS" "admin@h's password: " 2>/dev/null)
-echo $? > "$FAKE_SSH_RECORD_DIR/askpass_status"
-printf '%s' "$out" | wc -c > "$FAKE_SSH_RECORD_DIR/askpass_bytes"
-exit 255"#,
-    );
+    let mut cmd = sandbox.ssh_pass(&["--pass", "router", "h"]);
+    cmd.env("FAKE_SSH_PROMPT", "admin@h's password: ")
+        .env("FAKE_SSH_EXIT", "255");
 
-    let output = run_wrapper(&sandbox, &["--pass", "router", "h"], None);
+    let output = sandbox.run(&mut cmd);
 
     assert_eq!(output.status.code(), Some(255), "{}", stderr_of(&output));
-    // Only the byte count of askpass's answer is recorded: the secret must stay out of records.
-    let bytes: usize = String::from_utf8(sandbox.record("askpass_bytes"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    assert_eq!(
-        bytes,
-        "canary-7f3a9c".len(),
-        "command substitution drops the LF"
+    assert_eq!(sandbox.record("askpass_status"), b"exit 0");
+    assert_eq!(sandbox.record("answer"), CANARY.as_bytes());
+    assert!(
+        !sandbox.records_dir().join("askpass_status.2").exists(),
+        "askpass ran more than once"
     );
-    assert_eq!(sandbox.record("askpass_status"), b"0\n");
     assert_eq!(sandbox.fake_store().count("read", "router"), 1);
 }
 
