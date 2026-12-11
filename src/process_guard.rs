@@ -1,5 +1,5 @@
 //! Process-level protection for secrets: core-dump limit (FR-48) and the signal guard
-//! (FR-70 to FR-72). On SIGINT, SIGTERM or SIGHUP the guard zeroes every live `ProtectedLine`,
+//! (FR-70 to FR-72). On SIGINT, SIGTERM, SIGHUP or SIGQUIT the guard zeroes every live `ProtectedLine`,
 //! restores a changed terminal echo state, writes one `ssh-pass: ` stderr line and exits with
 //! 128 plus the signal number, without writing to stdout.
 //!
@@ -20,7 +20,7 @@ const SLOTS: usize = 64;
 /// Exit status for SIGINT when a caller does not choose another one (E-29, E-38).
 pub const SIGINT_STATUS: u8 = 130;
 
-const SIGNALS: [libc::c_int; 3] = [libc::SIGHUP, libc::SIGINT, libc::SIGTERM];
+const SIGNALS: [libc::c_int; 4] = [libc::SIGHUP, libc::SIGINT, libc::SIGTERM, libc::SIGQUIT];
 
 static REGION_PTR: [AtomicPtr<u8>; SLOTS] = [const { AtomicPtr::new(std::ptr::null_mut()) }; SLOTS];
 static REGION_LEN: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS];
@@ -31,6 +31,8 @@ static ECHO_ORIGINAL: AtomicU64 = AtomicU64::new(0);
 static SIGINT_EXIT: AtomicU8 = AtomicU8::new(SIGINT_STATUS);
 
 /// Sets the soft core-dump size limit to 0 so a crash cannot write a secret to disk (FR-48).
+/// On Linux the process also becomes non-dumpable, so a same-user process cannot read its
+/// memory through ptrace or `/proc/<pid>/mem`.
 pub fn limit_core_dump() -> io::Result<()> {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
@@ -45,6 +47,24 @@ pub fn limit_core_dump() -> io::Result<()> {
     if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &limit) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    make_non_dumpable()
+}
+
+#[cfg(target_os = "linux")]
+fn make_non_dumpable() -> io::Result<()> {
+    // SAFETY: PR_SET_DUMPABLE takes one integer argument; the unused ones are zero.
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "same signature as the Linux version"
+)]
+fn make_non_dumpable() -> io::Result<()> {
     Ok(())
 }
 
@@ -78,6 +98,11 @@ impl ProtectedLine {
             })
             .ok_or_else(|| io::Error::other("too many protected buffers are live"))?;
         REGION_LEN[slot].store(LINE_CAPACITY, Ordering::SeqCst);
+        // Best effort: keep the secret out of swap. Failure (for example a low RLIMIT_MEMLOCK)
+        // is silent and not fatal. There is no munlock on drop: the lock covers whole pages,
+        // which another live line may share, and the process is short-lived.
+        // SAFETY: `ptr` points to `LINE_CAPACITY` bytes of live heap storage owned by `bytes`.
+        unsafe { libc::mlock(ptr.cast_const().cast(), LINE_CAPACITY) };
         Ok(Self {
             bytes,
             len: 0,
@@ -144,45 +169,66 @@ impl Drop for EchoWatch {
     }
 }
 
-/// Installed signal handlers for SIGINT, SIGTERM and SIGHUP; dropping restores the defaults.
-pub struct SignalGuard(());
+/// Installed signal handlers for SIGINT, SIGTERM, SIGHUP and SIGQUIT; dropping puts back what
+/// was there before.
+pub struct SignalGuard {
+    /// The disposition each signal had before `install`, `None` where nothing was changed.
+    previous: [Option<libc::sigaction>; SIGNALS.len()],
+}
 
 impl SignalGuard {
-    /// Installs the handlers. `sigint_status` is the exit status after SIGINT; SIGHUP and
-    /// SIGTERM always give 129 and 143. Askpass uses `SIGINT_STATUS` while it holds a secret
-    /// and 1 while it reads a delegated answer (E-23).
+    /// Installs the handlers. `sigint_status` is the exit status after SIGINT; SIGHUP, SIGTERM
+    /// and SIGQUIT always give 129, 143 and 131. Askpass uses `SIGINT_STATUS` while it holds a
+    /// secret and 1 while it reads a delegated answer (E-23).
+    ///
+    /// A signal that the parent set to ignore (`nohup`, a background job) stays ignored: it
+    /// cannot end the process, so no secret is exposed by it, and overriding the choice of the
+    /// caller would turn a deliberately ignored signal into a kill.
     pub fn install(sigint_status: u8) -> io::Result<Self> {
         SIGINT_EXIT.store(sigint_status, Ordering::SeqCst);
-        for signal in SIGNALS {
-            set_handler(
-                signal,
-                on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
-            )?;
+        // On an early error the guard is dropped and restores what was already replaced.
+        let mut guard = Self {
+            previous: [None; SIGNALS.len()],
+        };
+        for (slot, signal) in SIGNALS.into_iter().enumerate() {
+            guard.previous[slot] = replace_handler(signal)?;
         }
-        Ok(Self(()))
+        Ok(guard)
     }
 }
 
 impl Drop for SignalGuard {
     fn drop(&mut self) {
-        for signal in SIGNALS {
-            // Restoring the default cannot fail for a valid signal number.
-            let _ = set_handler(signal, libc::SIG_DFL);
+        for (signal, previous) in SIGNALS.into_iter().zip(&self.previous) {
+            if let Some(action) = previous {
+                // Restoring a disposition that was valid before cannot fail.
+                // SAFETY: `action` came from a successful `sigaction` call for this signal.
+                unsafe { libc::sigaction(signal, action, std::ptr::null_mut()) };
+            }
         }
     }
 }
 
-fn set_handler(signal: libc::c_int, handler: libc::sighandler_t) -> io::Result<()> {
+/// Installs `on_signal` for `signal` and returns the old action, or `None` when the signal was
+/// ignored and is left that way.
+fn replace_handler(signal: libc::c_int) -> io::Result<Option<libc::sigaction>> {
     // SAFETY: an all-zero `sigaction` is valid; the fields used are set below.
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-    action.sa_sigaction = handler;
+    action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
     // SAFETY: `sa_mask` is a valid sigset_t to initialise. Block all signals inside the handler.
     unsafe { libc::sigfillset(&mut action.sa_mask) };
-    // SAFETY: `action` is valid for the call; the previous action is not wanted.
-    if unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) } != 0 {
+    // SAFETY: all-zero is a valid `sigaction` to receive the old action.
+    let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: both pointers are valid for the call.
+    if unsafe { libc::sigaction(signal, &action, &mut old) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(())
+    if old.sa_sigaction == libc::SIG_IGN {
+        // SAFETY: `old` was just returned by the kernel for this signal.
+        unsafe { libc::sigaction(signal, &old, std::ptr::null_mut()) };
+        return Ok(None);
+    }
+    Ok(Some(old))
 }
 
 extern "C" fn on_signal(signal: libc::c_int) {
@@ -241,6 +287,7 @@ fn write_notice(signal: libc::c_int) {
     let text: &[u8] = match signal {
         libc::SIGHUP => b"ssh-pass: terminated by SIGHUP\n",
         libc::SIGINT => b"ssh-pass: interrupted by SIGINT\n",
+        libc::SIGQUIT => b"ssh-pass: terminated by SIGQUIT\n",
         _ => b"ssh-pass: terminated by SIGTERM\n",
     };
     // SAFETY: `text` is valid for `text.len()` bytes.
