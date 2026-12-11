@@ -115,7 +115,7 @@ Spikes (time-boxed, output is a decision record in `docs/decisions/`, no product
 - Verification: `SSH_PASS_NATIVE_TESTS=1 cargo test --features test-backend --test native_keychain -- --ignored` (macOS). The SC-64 and SC-86 end-to-end assertions run once T-11 has landed; until then the backend-level tests carry the verification (qa-verifier marks the SC-64/SC-86 CLI assertions PENDING-T-11, then re-verifies them after T-11).
 - Gate: simulator (native macOS keychain, environment gate EG-2): local on the dev box through the guard, else CONDITIONAL on the CI macOS runner    Risk/notes: R2, R5. NFR-01/NFR-02 performance measurement is in T-12.
 
-#### T-05 — Linux Secret Service backend (spike first, then implementation)          [ ] todo
+#### T-05 — Linux Secret Service backend (spike first, then implementation)          [x] done (CONDITIONAL: native Secret Service on Linux CI; CLI SC-65/SC-87 PENDING-T-11)
 - Type: slice (spike-first)
 - Requirements: FR-38, FR-40, FR-42, FR-65, BR-01, NFR-06 (Linux implementation), NFR-08 (Linux x86_64/aarch64, glibc 2.31), NFR-10; scenarios SC-65, SC-87
 - Agent: rust-engineer    Priority: P1    Size: M    Parallel group: G1
@@ -339,3 +339,4 @@ Scenario coverage (all 90 numbered scenarios): SC-01 T-07; SC-02 T-11; SC-03 T-0
 - 2026-12-11: T-03 done, merged (ca4f57b, 506600e). qa-verifier CONDITIONAL: Linux runtime (/proc readers, EACCES/non-dumpable) to confirm on Linux CI (EG-3); F-1 non-UTF-8 comm fixed in 506600e and re-checked (57+12 tests, Linux clippy clean).
 - 2026-12-11: T-04 done, merged (badfa2c, cb71d26). qa-verifier CONDITIONAL: 9 native tests run only on CI macOS (SSH_PASS_NATIVE_TESTS=1); F-1 in-process default-keychain assert and F-2 no-blank-restore fixed in cb71d26 and re-checked. Residual: Security.framework CFData copies not zeroed (FR-47 scope). Cargo.lock regenerated on merge.
 - 2026-12-11: T-06 done, merged (2eb5f87, 8b457e0, 7ea04b4). Verifier FAIL -> fixed B1 (1023-byte pw via perl crypt), B2 (SSH_PASS_NATIVE_TESTS=1), B3 (single keychain setup in T-04 guard), B4 (native skip guards removed; e2e/nightly guards marked TODO(T-12)); N1 broken getpwnam probe removed, 256-byte negative login added (re-checked: shellcheck/actionlint clean). CONDITIONAL: Docker build, probe, 8.4p1 Linux build and every CI job unrun (EG-1).
+- 2026-12-11: T-05 done, merged (62c5076, 1009a6c). qa-verifier CONDITIONAL: native tests + Linux unit tests run on Linux CI only; B1 panic->Unavailable via catch_unwind (requires panic=unwind; do not set panic=abort), B2 non-unix: bus addresses rejected (NFR-10), B3 FDO AccessDenied mapped; fixes self-checked. Cargo.toml/lock conflict with T-04 resolved by union + regenerate; 1.85 --locked check ok.
