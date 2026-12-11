@@ -1,10 +1,5 @@
 //! Secret-store interface (NFR-06): one trait, one native implementation per platform and a
 //! fake implementation that exists only with the `test-backend` feature (NFR-05).
-// The trait and error classes are fixed here (A3); the callers arrive in later tasks.
-#![allow(
-    dead_code,
-    reason = "backend surface is fixed in T-01, used by later tasks"
-)]
 
 #[cfg(feature = "test-backend")]
 mod fake;
