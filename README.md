@@ -21,3 +21,14 @@ every outermost `ssh` process that the command starts, one password attempt per 
 not tied to a host: if the command connects to a server other than the one you meant, that
 server receives the password too. Use generic mode only with commands you trust. Binding the
 entry to a host is planned for v0.2.
+
+## License
+
+Licensed under either of Apache License 2.0 ([LICENSE-APACHE](LICENSE-APACHE)) or MIT license
+([LICENSE-MIT](LICENSE-MIT)) at your option.
+
+### Contribution
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion
+in this work by you, as defined in the Apache-2.0 license, shall be dual licensed as above,
+without any additional terms or conditions.
