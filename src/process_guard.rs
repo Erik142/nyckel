@@ -199,12 +199,13 @@ impl SignalGuard {
 
 impl Drop for SignalGuard {
     fn drop(&mut self) {
-        for (signal, previous) in SIGNALS.into_iter().zip(&self.previous) {
-            if let Some(action) = previous {
-                // Restoring a disposition that was valid before cannot fail.
-                // SAFETY: `action` came from a successful `sigaction` call for this signal.
-                unsafe { libc::sigaction(signal, action, std::ptr::null_mut()) };
-            }
+        let changed = SIGNALS.into_iter().zip(&self.previous);
+        for (signal, action) in
+            changed.filter_map(|(signal, prev)| prev.as_ref().map(|a| (signal, a)))
+        {
+            // Restoring a disposition that was valid before cannot fail.
+            // SAFETY: `action` came from a successful `sigaction` call for this signal.
+            unsafe { libc::sigaction(signal, action, std::ptr::null_mut()) };
         }
     }
 }

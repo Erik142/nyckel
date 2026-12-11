@@ -147,8 +147,25 @@ fn write_item<'a>(c: &'a Collection<'a>, request: &WriteRequest<'_>) -> Result<(
         (ACCOUNT_ATTR, request.entry.as_str()),
     ]);
     let secret = request.secret.as_bytes();
-    c.create_item(request.label, attributes, secret, replace, CONTENT_TYPE)?;
+    let created = c.create_item(request.label, attributes, secret, replace, CONTENT_TYPE)?;
+    if replace {
+        return Ok(());
+    }
+    // Another create-only call may have passed the check above at the same time. The service
+    // does not refuse a second item, so look again: when any other item of this entry exists,
+    // withdraw the one just created. Of two racing calls both may withdraw, which fails closed
+    // (both report `Exists`, nothing is stored, a retry works); one never overwrites the other.
+    let found = find(c, Some(request.entry))?;
+    if has_other(&created.item_path, found.iter().map(|item| &item.item_path)) {
+        created.delete()?;
+        return Err(BackendError::Exists);
+    }
     Ok(())
+}
+
+/// True when `found` holds an item path other than `mine`.
+fn has_other<'p, P: PartialEq + 'p>(mine: &P, mut found: impl Iterator<Item = &'p P>) -> bool {
+    found.any(|path| path != mine)
 }
 
 fn delete_items<'a>(c: &'a Collection<'a>, entry: &EntryName) -> Result<(), BackendError> {
@@ -236,6 +253,16 @@ mod tests {
         ] {
             assert_eq!(check_bus_address(Some(bad)), refused, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_created_item_is_withdrawn_only_when_another_item_of_the_entry_exists() {
+        let (mine, other) = ("/item/1", "/item/2");
+
+        assert!(!has_other(&mine, [&mine].into_iter()));
+        assert!(!has_other(&mine, std::iter::empty()));
+        assert!(has_other(&mine, [&mine, &other].into_iter()));
+        assert!(has_other(&mine, [&other].into_iter()));
     }
 
     #[test]
