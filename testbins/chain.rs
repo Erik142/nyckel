@@ -1,6 +1,6 @@
 //! `chain N <program> [args...]`: starts itself N times nested, then replaces the innermost
-//! process with `<program>`. The program therefore has N chain processes as its nearest
-//! ancestors (parent first), then whatever started the outermost chain. Used for the
+//! process with `<program>`. The program therefore has N - 1 chain processes as its nearest
+//! ancestors (parent first), then whatever started the outermost chain: N parent steps in all. Used for the
 //! ancestor-chain rule BR-04 c. Each level waits for the next one and exits with its status
 //! (128 + signal number when it was killed).
 

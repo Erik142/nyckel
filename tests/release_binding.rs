@@ -3,8 +3,8 @@
 //! (SC-46 to SC-49, SC-74, SC-75, E-24, FR-17, FR-30).
 //!
 //! BR-04 c allows 64 parent steps from the requester to the wrapper. A `chain N` helper puts
-//! exactly N processes between them, so `chain 64` is 64 steps (binds) and `chain 65` is 65
-//! (delegated).
+//! N - 1 processes between them, i.e. N parent steps, so `chain 64` is 64 steps (binds) and
+//! `chain 65` is 65 (delegated). REQS SC-46/SC-74 labels are off by one (sync pending).
 #![cfg(feature = "test-backend")]
 
 mod common;
