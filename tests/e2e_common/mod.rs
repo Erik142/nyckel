@@ -1,0 +1,159 @@
+//! Support for the end-to-end suite: real OpenSSH client and servers (the three sshd of
+//! `e2e/run.sh`), ssh-pass with the fake backend.
+//!
+//! The suite refuses to pass without its environment (`E2eEnv::require`): CI sets the
+//! variables, so a missing one is a broken job, not a reason to skip.
+#![allow(
+    dead_code,
+    reason = "each test crate uses a different subset of the shared support"
+)]
+
+pub mod log;
+pub mod prompts;
+mod world;
+
+use std::env;
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::Duration;
+
+pub use world::World;
+
+pub const ENABLE_VAR: &str = "SSH_PASS_E2E";
+
+/// What a missing environment looks like to the person reading the failure.
+pub const HOW_TO_RUN: &str = "set SSH_PASS_E2E=1, start the servers with `e2e/run.sh up` and \
+     load their variables with `eval \"$(e2e/run.sh env)\"` (see scripts/e2e-local.sh)";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Server {
+    Pw,
+    Ki,
+    Jump,
+}
+
+impl Server {
+    pub const ALL: [Server; 3] = [Server::Pw, Server::Ki, Server::Jump];
+
+    pub fn port(self) -> u16 {
+        match self {
+            Self::Pw => 2201,
+            Self::Ki => 2202,
+            Self::Jump => 2203,
+        }
+    }
+
+    /// `sshd-pw`, `sshd-ki`, `sshd-jump`: names the log file and the recorded fixtures.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pw => "sshd-pw",
+            Self::Ki => "sshd-ki",
+            Self::Jump => "sshd-jump",
+        }
+    }
+}
+
+/// The client under test (`SSH_PASS_E2E_CLIENT`); the binary itself is found through `PATH`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Client {
+    /// The distribution's OpenSSH (every pull request).
+    Distro,
+    /// OpenSSH 8.4p1 built from source (nightly, before a release).
+    OpenSsh84,
+}
+
+impl Client {
+    fn parse(value: Option<&str>) -> Result<Self, String> {
+        match value {
+            None | Some("distro") => Ok(Self::Distro),
+            Some("openssh-8.4p1") => Ok(Self::OpenSsh84),
+            Some(other) => Err(format!(
+                "SSH_PASS_E2E_CLIENT={other:?} is not one of `distro`, `openssh-8.4p1`"
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct E2eEnv {
+    pub log_dir: PathBuf,
+    pub ssh_config: PathBuf,
+    pub client: Client,
+    /// Where SC-85 writes the recorded prompt fixtures; none: they are checked, not written.
+    pub record_dir: Option<PathBuf>,
+}
+
+impl E2eEnv {
+    /// The environment of this process. Panics, naming what is missing, when the suite is run
+    /// without it; also panics when a server is down or the client is not the one declared.
+    pub fn require() -> Self {
+        let env = Self::from_lookup(|name| env::var(name).ok()).unwrap_or_else(|why| {
+            panic!("E2E environment is not configured: {why}. To run it, {HOW_TO_RUN}")
+        });
+        for server in Server::ALL {
+            assert_listening(server);
+        }
+        env.check_client_version();
+        env
+    }
+
+    /// Reads the variables through `lookup`; the checks that touch the machine are in `require`.
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        if lookup(ENABLE_VAR).as_deref() != Some("1") {
+            return Err(format!("{ENABLE_VAR}=1 is not set"));
+        }
+        let path = |name: &str| {
+            lookup(name)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .ok_or_else(|| format!("{name} is not set"))
+        };
+        Ok(Self {
+            log_dir: path("E2E_LOG_DIR")?,
+            ssh_config: path("E2E_SSH_CONFIG")?,
+            client: Client::parse(lookup("SSH_PASS_E2E_CLIENT").as_deref())?,
+            record_dir: path("SSH_PASS_E2E_RECORD_DIR").ok(),
+        })
+    }
+
+    fn check_client_version(&self) {
+        let banner = client_banner();
+        if self.client == Client::OpenSsh84 {
+            assert!(
+                banner.starts_with("OpenSSH_8.4p1"),
+                "SSH_PASS_E2E_CLIENT=openssh-8.4p1 but `ssh -V` says {banner:?}; put the 8.4p1 \
+                 build first in PATH"
+            );
+        }
+    }
+}
+
+fn assert_listening(server: Server) {
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, server.port()));
+    TcpStream::connect_timeout(&addr, Duration::from_secs(3)).unwrap_or_else(|e| {
+        panic!(
+            "{} is not reachable on {addr}: {e}. Start it with `e2e/run.sh up`",
+            server.name()
+        )
+    });
+}
+
+/// First line of `ssh -V` (it goes to stderr), for example `OpenSSH_9.6p1 Ubuntu-3ubuntu13`.
+pub fn client_banner() -> String {
+    let output = Command::new("ssh")
+        .arg("-V")
+        .output()
+        .unwrap_or_else(|e| panic!("cannot run `ssh -V`: {e}"));
+    let text = String::from_utf8_lossy(&output.stderr).into_owned();
+    text.lines().next().unwrap_or_default().to_owned()
+}
+
+/// `8.4p1` from `OpenSSH_8.4p1, OpenSSL 1.1.1w`; none when the banner is not OpenSSH's.
+pub fn version_of(banner: &str) -> Option<String> {
+    let rest = banner.strip_prefix("OpenSSH_")?;
+    let end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+        .unwrap_or(rest.len());
+    (end > 0).then(|| rest[..end].to_owned())
+}

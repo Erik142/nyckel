@@ -126,3 +126,26 @@ fn dropping_the_harness_kills_what_the_program_left_running() {
     });
     assert!(gone, "background process {sleeper} survived the harness");
 }
+
+#[test]
+fn signals_still_trap_when_the_test_runner_started_with_them_ignored() {
+    // A runner in the background or under nohup ignores SIGINT/SIGHUP; a shell cannot trap a
+    // signal that was ignored on entry, so the harness must hand its child default dispositions.
+    let signals = [libc::SIGINT, libc::SIGHUP];
+    // SAFETY: signal takes a number and a disposition; the previous ones are restored below.
+    let previous: Vec<_> = signals
+        .iter()
+        .map(|s| unsafe { libc::signal(*s, libc::SIG_IGN) })
+        .collect();
+    let mut pty = shell("trap 'echo got-INT; exit 4' INT; echo ready; sleep 30 & wait");
+    // SAFETY: restores the dispositions saved above.
+    for (s, old) in signals.iter().zip(previous) {
+        unsafe { libc::signal(*s, old) };
+    }
+    assert!(pty.wait_for_output("ready", WAIT));
+
+    pty.signal(libc::SIGINT);
+
+    assert!(pty.wait_for_output("got-INT", WAIT), "{:?}", pty.output());
+    assert_eq!(pty.wait_exit(WAIT).and_then(|s| s.code()), Some(4));
+}

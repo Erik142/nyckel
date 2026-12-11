@@ -1,0 +1,247 @@
+//! SC-66 / NFR-03 (FR-43 to FR-46): the canary secret never leaves the process that releases it,
+//! except as the answer on the askpass pipe.
+//!
+//! Every test that uses `tests/common` already runs the canary guard when its sandbox is
+//! dropped. This file adds the two things a per-test guard cannot say:
+//! - a table of scenarios over every way ssh-pass runs (release, abort, delegation, pre-flight
+//!   failures, every management command), checked for the canary on stdout and stderr and in
+//!   the files left behind, with a positive control that the release scenarios really carry it
+//!   on the askpass pipe;
+//! - a check that no test file runs ssh-pass outside the guard.
+#![cfg(feature = "test-backend")]
+
+mod common;
+#[path = "release/support.rs"]
+mod support;
+
+use std::fs;
+use std::path::Path;
+use std::process::Output;
+
+use common::{CANARY, Sandbox, StoreMode, run_with_stdin};
+use support::{PASSWORD_PROMPT, askpass_env, generic, self_bound, wrapper};
+
+/// Runs one scenario and returns every process output it produced.
+type Scenario = fn(&Sandbox) -> Vec<Output>;
+
+/// A scenario and whether it contains a release (FR-21): the only place where the canary may
+/// appear, as the answer ssh reads from the askpass pipe.
+struct Case {
+    name: &'static str,
+    releases: bool,
+    run: Scenario,
+}
+
+fn managed(sandbox: &Sandbox, args: &[&str], stdin: &str) -> Vec<Output> {
+    vec![run_with_stdin(
+        &mut sandbox.ssh_pass(args),
+        stdin.as_bytes(),
+    )]
+}
+
+fn plain_release(sandbox: &Sandbox) -> Vec<Output> {
+    vec![sandbox.run(&mut wrapper(sandbox, "router", PASSWORD_PROMPT))]
+}
+
+fn generic_release(sandbox: &Sandbox) -> Vec<Output> {
+    let mut cmd = generic(sandbox, PASSWORD_PROMPT, &["scp", "a", "b"]);
+    vec![sandbox.run(&mut cmd)]
+}
+
+fn second_prompt_abort(sandbox: &Sandbox) -> Vec<Output> {
+    let prompts = format!("(admin@10.0.0.1) Password: \n{PASSWORD_PROMPT}");
+    vec![sandbox.run(&mut self_bound(sandbox, "ssh", &prompts))]
+}
+
+fn delegated_other_prompt(sandbox: &Sandbox) -> Vec<Output> {
+    let mut cmd = wrapper(sandbox, "router", "Enter passphrase for key '/k': ");
+    vec![sandbox.run(&mut cmd)]
+}
+
+fn unbound_requester(sandbox: &Sandbox) -> Vec<Output> {
+    let mut cmd = sandbox.ssh_pass(&[PASSWORD_PROMPT]);
+    askpass_env(sandbox, &mut cmd, "");
+    vec![sandbox.run(&mut cmd)]
+}
+
+fn entry_missing_at_prompt(sandbox: &Sandbox) -> Vec<Output> {
+    sandbox.fake_store().configure().without_router().save();
+    vec![sandbox.run(&mut self_bound(sandbox, "ssh", PASSWORD_PROMPT))]
+}
+
+fn backend_locked_and_cancelled(sandbox: &Sandbox) -> Vec<Output> {
+    let mode = StoreMode::LockedUnlockCancelled;
+    sandbox.fake_store().configure().mode(mode).save();
+    vec![sandbox.run(&mut wrapper(sandbox, "router", PASSWORD_PROMPT))]
+}
+
+fn backend_unavailable(sandbox: &Sandbox) -> Vec<Output> {
+    sandbox
+        .fake_store()
+        .configure()
+        .mode(StoreMode::Unavailable)
+        .save();
+    vec![sandbox.run(&mut wrapper(sandbox, "router", PASSWORD_PROMPT))]
+}
+
+/// The canary is the secret being stored: it passes through the management commands' input.
+fn management_commands_with_the_canary_as_input(sandbox: &Sandbox) -> Vec<Output> {
+    let secret = format!("{CANARY}\n");
+    vec![
+        managed(sandbox, &["set", "sw1"], &secret).remove(0),
+        managed(sandbox, &["add", "sw1"], &secret).remove(0),
+        managed(sandbox, &["add", "sw2"], &secret).remove(0),
+        managed(sandbox, &["ls"], "").remove(0),
+        managed(sandbox, &["rm", "sw1"], "").remove(0),
+    ]
+}
+
+fn secret_given_as_an_argument(sandbox: &Sandbox) -> Vec<Output> {
+    managed(sandbox, &["set", "sw1", CANARY], "")
+}
+
+const CASES: [Case; 10] = [
+    Case {
+        name: "plain wrapper release",
+        releases: true,
+        run: plain_release,
+    },
+    Case {
+        name: "generic mode release",
+        releases: true,
+        run: generic_release,
+    },
+    Case {
+        name: "second prompt aborts",
+        releases: true,
+        run: second_prompt_abort,
+    },
+    Case {
+        name: "other prompt delegated",
+        releases: false,
+        run: delegated_other_prompt,
+    },
+    Case {
+        name: "unbound requester delegated",
+        releases: false,
+        run: unbound_requester,
+    },
+    Case {
+        name: "entry missing at prompt time",
+        releases: false,
+        run: entry_missing_at_prompt,
+    },
+    Case {
+        name: "backend locked, unlock cancelled",
+        releases: false,
+        run: backend_locked_and_cancelled,
+    },
+    Case {
+        name: "backend unavailable",
+        releases: false,
+        run: backend_unavailable,
+    },
+    Case {
+        name: "management commands carrying the canary",
+        releases: false,
+        run: management_commands_with_the_canary_as_input,
+    },
+    Case {
+        name: "secret passed as an argument",
+        releases: false,
+        run: secret_given_as_an_argument,
+    },
+];
+
+fn contains_canary(bytes: &[u8]) -> bool {
+    bytes.windows(CANARY.len()).any(|w| w == CANARY.as_bytes())
+}
+
+/// The askpass answers that fake-ssh read: the only records allowed to hold the secret.
+fn released_secret_on_the_pipe(sandbox: &Sandbox) -> bool {
+    fs::read_dir(sandbox.records_dir())
+        .expect("record directory")
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("askpass_stdout")
+        })
+        .any(|e| fs::read(e.path()).is_ok_and(|bytes| contains_canary(&bytes)))
+}
+
+#[test]
+fn the_canary_appears_only_on_the_askpass_pipe_of_a_release() {
+    for case in &CASES {
+        let sandbox = Sandbox::new();
+
+        let outputs = (case.run)(&sandbox);
+
+        for (i, output) in outputs.iter().enumerate() {
+            assert!(
+                !contains_canary(&output.stdout),
+                "{}: stdout of run {i}",
+                case.name
+            );
+            assert!(
+                !contains_canary(&output.stderr),
+                "{}: stderr of run {i}",
+                case.name
+            );
+        }
+        assert_eq!(
+            released_secret_on_the_pipe(&sandbox),
+            case.releases,
+            "{}: canary on the askpass pipe",
+            case.name
+        );
+        let leaks = sandbox.canary_findings();
+        assert!(
+            leaks.is_empty(),
+            "{}: canary leaked into {leaks:?}",
+            case.name
+        );
+    }
+}
+
+#[test]
+fn the_scan_sees_the_state_file_and_ignores_it() {
+    // Control for the table above: the canary does rest in the store, and the guard accepts
+    // that, so a clean result is not an empty scan.
+    let sandbox = Sandbox::new();
+
+    managed(&sandbox, &["set", "sw1"], &format!("{CANARY}\n"));
+
+    let state = fs::read(sandbox.state_file()).expect("state file");
+    assert!(contains_canary(&state));
+    assert_eq!(sandbox.canary_findings(), Vec::<String>::new());
+}
+
+/// Test files that run ssh-pass against the real OS store, not the fake one: there is no
+/// canary in them to leak, and they carry their own guard (`SSH_PASS_NATIVE_TESTS`).
+const NATIVE: [&str; 2] = ["native_keychain.rs", "native_secret_service.rs"];
+
+#[test]
+fn every_test_file_that_runs_ssh_pass_is_under_the_canary_guard() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut unguarded = Vec::new();
+    for entry in fs::read_dir(&dir).expect("tests directory").flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".rs") || NATIVE.contains(&name.as_str()) {
+            continue;
+        }
+        let source = fs::read_to_string(entry.path()).expect("read test source");
+        let runs_ssh_pass =
+            source.contains("ssh_pass_exe") || source.contains("CARGO_BIN_EXE_ssh-pass");
+        let code: String = source
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let guarded = code.contains("Sandbox::new(") || code.contains("canary::assert_clean(");
+        if runs_ssh_pass && !guarded {
+            unguarded.push(name);
+        }
+    }
+    assert!(unguarded.is_empty(), "no canary guard in: {unguarded:?}");
+}
