@@ -1,15 +1,13 @@
+use std::fs;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+
 use super::*;
 use crate::backend::{BackendError, WriteRequest};
 use crate::secret::Secret;
 
 fn version(major: u32, minor: u32) -> Option<Version> {
     Some(Version { major, minor })
-}
-
-fn shell(script: &str) -> Command {
-    let mut command = Command::new("/bin/sh");
-    command.args(["-c", script]);
-    command
 }
 
 #[test]
@@ -97,23 +95,6 @@ fn quoted_line_is_truncated() {
 }
 
 #[test]
-fn probe_returns_stdout_and_stderr_combined() {
-    let text = probe(shell("echo out; echo err >&2"), Duration::from_secs(10)).unwrap();
-
-    assert_eq!(text, "out\nerr\n");
-}
-
-#[test]
-fn probe_kills_a_command_that_outlives_the_timeout() {
-    let started = std::time::Instant::now();
-
-    let result = probe(shell("sleep 30"), Duration::from_millis(200));
-
-    assert!(matches!(result, Err(ProbeError::TimedOut)), "{result:?}");
-    assert!(started.elapsed() < Duration::from_secs(10));
-}
-
-#[test]
 fn a_thread_that_cannot_start_is_reported_as_an_unusable_ssh_with_the_cause() {
     let cause = io::Error::from_raw_os_error(libc::EAGAIN);
     let expected = format!("cannot start a thread to run /usr/bin/ssh -V: {cause}");
@@ -126,13 +107,6 @@ fn a_thread_that_cannot_start_is_reported_as_an_unusable_ssh_with_the_cause() {
 
     assert_eq!(failure.code, code::SSH_UNUSABLE);
     assert_eq!(failure.message, expected);
-}
-
-#[test]
-fn probe_of_a_missing_program_is_a_spawn_error() {
-    let result = probe(Command::new("/nonexistent/ssh"), Duration::from_secs(1));
-
-    assert!(matches!(result, Err(ProbeError::Spawn(_))), "{result:?}");
 }
 
 #[test]

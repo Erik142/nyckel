@@ -33,7 +33,7 @@ fn canonical_target(value: &OsStr, path_var: Option<&OsStr>) -> Option<PathBuf> 
 
 /// Same test a shell applies to a `PATH` candidate: a regular file (after following links)
 /// with an execute bit.
-fn is_executable_file(path: &Path) -> bool {
+pub(crate) fn is_executable_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
