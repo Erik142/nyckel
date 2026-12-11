@@ -1,7 +1,7 @@
 //! Native Linux Secret Service tests (SC-65, SC-87, E-11). CI only: they need a session such as
 //! `dbus-run-session -- bash -c 'printf "" | gnome-keyring-daemon --unlock --components=secrets
 //! && cargo test --features test-backend --test native_secret_service -- --ignored'`.
-//! Backend-level only; the CLI assertions of SC-65/SC-87 are PENDING-T-11.
+//! Backend-level tests plus the CLI assertions of SC-65/SC-87 (the built `ssh-pass` binary).
 //!
 //! The collection-state scenarios run in one ordered test because the locked scenario leaves
 //! the shared collection locked and must come last.
@@ -14,13 +14,19 @@
 // The package is a binary crate, so the backend is compiled into this test crate directly.
 #[path = "../src/backend/mod.rs"]
 mod backend;
+#[allow(
+    dead_code,
+    reason = "only part of the shared runner is used by this test crate"
+)]
+#[path = "common/runner.rs"]
+mod runner;
 #[path = "../src/secret.rs"]
 mod secret;
 #[path = "common/secret_service_session.rs"]
 mod session;
 
 use std::ffi::OsStr;
-use std::process::Command;
+use std::process::{Command, Output};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -46,6 +52,15 @@ fn write(backend: &dyn Backend, name: &str, pw: &str, mode: WriteMode) -> Result
         mode,
         label: &label,
     })
+}
+
+/// Runs the built `ssh-pass` in this session, against the real provider.
+fn ssh_pass(args: &[&str], stdin: &[u8], timeout: Duration) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ssh-pass"));
+    cmd.args(args)
+        .env_remove("SSH_PASS_TEST_BACKEND")
+        .env_remove("SSH_PASS_ENTRY");
+    runner::run_for(&mut cmd, stdin, timeout).expect("ssh-pass finished within the timeout")
 }
 
 fn read_text(backend: &dyn Backend, name: &str) -> Result<Vec<u8>, BackendError> {
@@ -74,6 +89,29 @@ fn round_trip_leaves_foreign_item_alone() {
     assert_eq!(backend.exists(&entry("it-test-1")), Ok(false));
     assert!(session::foreign_item_exists("it-test-1"));
     session::delete_foreign_item("it-test-1");
+}
+
+/// SC-65 through the CLI: set, ls, rm; the foreign item with the same account stays.
+fn cli_round_trip_leaves_foreign_item_alone() {
+    let timeout = runner::TEST_TIMEOUT;
+    session::create_foreign_item("it-test-5");
+
+    let set = ssh_pass(&["set", "it-test-5"], b"pw\n", timeout);
+
+    assert_eq!(set.status.code(), Some(0), "{:?}", set.stderr);
+    assert_eq!(
+        session::ssh_pass_labels("it-test-5"),
+        ["ssh-pass: it-test-5"]
+    );
+    let ls = ssh_pass(&["ls"], b"", timeout);
+    assert_eq!(ls.status.code(), Some(0), "{:?}", ls.stderr);
+    let listing = String::from_utf8(ls.stdout).unwrap();
+    assert_eq!(listing.lines().filter(|l| *l == "it-test-5").count(), 1);
+    let rm = ssh_pass(&["rm", "it-test-5"], b"", timeout);
+    assert_eq!(rm.status.code(), Some(0), "{:?}", rm.stderr);
+    assert!(session::ssh_pass_labels("it-test-5").is_empty());
+    assert!(session::foreign_item_exists("it-test-5"));
+    session::delete_foreign_item("it-test-5");
 }
 
 /// FR-42, BR-01: an item with another service attribute is invisible to every operation.
@@ -139,15 +177,30 @@ fn locked_collection_without_prompter_is_locked() {
     );
 }
 
+/// SC-87 through the CLI, A-17 included: the collection is still locked by the previous step.
+fn locked_collection_cli_ls_exits_4() {
+    let stop = Arc::new(AtomicBool::new(false));
+    let dismisser = session::spawn_prompt_dismisser(Arc::clone(&stop));
+
+    let ls = ssh_pass(&["ls"], b"", LOCKED_CALL_TIMEOUT);
+
+    stop.store(true, Ordering::Relaxed);
+    dismisser.join().expect("dismisser thread");
+    assert_eq!(ls.status.code(), Some(4), "{:?}", ls.stderr);
+    assert!(ls.stderr.starts_with(b"ssh-pass: "), "{:?}", ls.stderr);
+}
+
 #[test]
 #[ignore = "needs a Secret Service session; CI only (SSH_PASS_NATIVE_TESTS=1)"]
 fn secret_service_backend_against_real_provider() {
     session::require_native_guard();
     round_trip_leaves_foreign_item_alone();
+    cli_round_trip_leaves_foreign_item_alone();
     foreign_item_is_invisible();
     create_only_refuses_existing_entry();
     missing_entry_is_not_found();
     locked_collection_without_prompter_is_locked();
+    locked_collection_cli_ls_exits_4();
 }
 
 /// E-11: an unreachable session bus maps to `Unavailable`. The bus address is changed in a

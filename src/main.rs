@@ -37,7 +37,7 @@ fn run(mode: Mode) -> Result<(), Failure> {
         Mode::Version => print_stdout(concat!("ssh-pass ", env!("CARGO_PKG_VERSION"), "\n")),
         Mode::Wrapper { entry, target } => Err(wrapper::exec(&entry, target)),
         Mode::Askpass { entry, prompt } => askpass::run(&entry, &prompt),
-        Mode::Management { command, args } => Err(mgmt::run(command, &args)),
+        Mode::Management(command) => mgmt::run(command),
     }
 }
 

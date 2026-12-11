@@ -203,13 +203,13 @@ fn usage_errors_exit_2_with_prefixed_diagnostic_and_start_nothing() {
 }
 
 #[test]
-fn management_command_is_dispatched_to_its_placeholder() {
+fn management_command_is_dispatched_to_the_store() {
     let sandbox = Sandbox::new();
 
     let output = run(&mut sandbox.ssh_pass(&["ls"]));
 
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(stderr_of(&output), "ssh-pass: ls is not implemented yet\n");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"router\n");
 }
 
 /// Regular executable files directly inside `dir`, by name.
