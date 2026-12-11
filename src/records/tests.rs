@@ -302,6 +302,7 @@ fn found(start: &str) -> StartLookup {
     StartLookup::Found(StartTime::new(start.to_owned()))
 }
 
+// SC-96
 #[test]
 fn purge_keeps_the_record_when_the_process_lookup_failed_for_another_reason() {
     let tmp = TempDir::new().unwrap();
@@ -355,4 +356,34 @@ fn purge_removes_a_record_of_another_boot_even_when_the_lookup_failed() {
     store.purge_with(&table(StartLookup::Unknown));
 
     assert!(names_in(&store).is_empty());
+}
+
+/// A store whose boot ID cannot be read, with the record of PID 41 (start time "100").
+fn store_without_boot_id(tmp: &TempDir) -> RecordStore {
+    let mut store = store_with_dir(tmp);
+    store.boot = None;
+    write_record(&store, "41-100", "boot-a\nrouter\n");
+    store
+}
+
+// SC-96
+#[test]
+fn purge_without_a_readable_boot_id_keeps_the_record_of_a_live_process() {
+    let tmp = TempDir::new().unwrap();
+    let store = store_without_boot_id(&tmp);
+
+    store.purge_with(&table(found("100")));
+
+    assert_eq!(names_in(&store), ["41-100"]);
+}
+
+// SC-96
+#[test]
+fn purge_without_a_readable_boot_id_keeps_the_record_when_the_lookup_failed() {
+    let tmp = TempDir::new().unwrap();
+    let store = store_without_boot_id(&tmp);
+
+    store.purge_with(&table(StartLookup::Unknown));
+
+    assert_eq!(names_in(&store), ["41-100"]);
 }

@@ -85,6 +85,10 @@ impl Pty {
             .expect("write EOF to pty");
     }
 
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     /// Sends `signal` (for example `libc::SIGINT`) to the child process.
     pub fn signal(&self, signal: i32) {
         // SAFETY: kill takes no pointers.

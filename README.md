@@ -13,6 +13,18 @@ cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
 ```
 
+### Developer note: manual runs and the fake backend
+
+Running `cargo test` without `--features test-backend` overwrites `target/debug/ssh-pass`
+with a build that has NO fake backend. Running that binary by hand afterwards reaches the
+real keychain. For manual runs, build with the feature into a separate target directory and
+check that the binary contains the fake backend before using it:
+
+```sh
+CARGO_TARGET_DIR=target/tb cargo build --features test-backend --bins
+strings target/tb/debug/ssh-pass | grep -c SSH_PASS_TEST_BACKEND   # must be non-zero
+```
+
 ## Generic mode (`--`): trusted commands only
 
 `ssh-pass --pass <entry> -- <command> ...` runs any command and hands the entry's secret to
