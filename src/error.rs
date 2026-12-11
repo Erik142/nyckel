@@ -3,10 +3,19 @@
 use std::io::Write;
 use std::process::ExitCode;
 
+use crate::backend::BackendError;
+
 /// Exit codes that ssh-pass determines itself (BR-09). Only codes with a caller are listed.
 pub mod code {
     pub const FAILURE: u8 = 1;
     pub const USAGE: u8 = 2;
+    pub const ENTRY_NOT_FOUND: u8 = 3;
+    /// Backend locked and not unlocked, or access denied (E-10).
+    pub const BACKEND_LOCKED: u8 = 4;
+    pub const BACKEND_UNAVAILABLE: u8 = 5;
+    /// `ssh` missing, version unrecognised or too old, or `ssh -V` timed out.
+    pub const SSH_UNUSABLE: u8 = 6;
+    pub const ENTRY_EXISTS: u8 = 7;
     pub const NOT_EXECUTABLE: u8 = 126;
     pub const NOT_FOUND: u8 = 127;
 }
@@ -32,5 +41,45 @@ impl Failure {
         // A closed stderr must not change the exit status, so the write result is dropped.
         let _ = writeln!(std::io::stderr(), "ssh-pass: {}", self.message);
         ExitCode::from(self.code)
+    }
+}
+
+/// Exit status per backend failure class (BR-09). The message is the error's own text, which
+/// names the backend for `Unavailable` and never holds a secret.
+impl From<&BackendError> for Failure {
+    fn from(error: &BackendError) -> Self {
+        let status = match error {
+            BackendError::NotFound => code::ENTRY_NOT_FOUND,
+            BackendError::Exists => code::ENTRY_EXISTS,
+            BackendError::Locked | BackendError::AccessDenied => code::BACKEND_LOCKED,
+            BackendError::Unavailable(_) => code::BACKEND_UNAVAILABLE,
+        };
+        Self::new(status, error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backend_errors_map_to_their_exit_codes() {
+        let cases = [
+            (BackendError::NotFound, 3),
+            (BackendError::Exists, 7),
+            (BackendError::Locked, 4),
+            (BackendError::AccessDenied, 4),
+            (BackendError::Unavailable("no bus".into()), 5),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(Failure::from(&error).code, expected, "{error}");
+        }
+    }
+
+    #[test]
+    fn unavailable_message_carries_the_cause() {
+        let failure = Failure::from(&BackendError::Unavailable("no bus".into()));
+
+        assert_eq!(failure.message, "backend unavailable: no bus");
     }
 }

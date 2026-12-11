@@ -1,5 +1,5 @@
-//! Wrapper mode: sets the askpass environment and replaces the process with the target
-//! (FR-09 to FR-14, FR-56, FR-57). Minimal: no pre-flight and no original-askpass handling yet.
+//! Wrapper mode: pre-flight, then replaces the process with the target under the askpass
+//! environment contract (FR-09 to FR-18, FR-56, FR-57, FR-67, BR-14).
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -7,17 +7,92 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 
-use crate::backend::EntryName;
+use crate::backend::{self, EntryName};
 use crate::cli::Target;
 use crate::error::{Failure, code};
+use crate::{preflight, procinfo, selfpath};
 
-/// Program and arguments to exec for `target` (FR-56, FR-57).
-fn program_and_args(target: Target) -> (OsString, Vec<OsString>) {
+const ORIG_ASKPASS_VAR: &str = "SSH_PASS_ORIG_ASKPASS";
+
+/// What the target environment gets for `SSH_PASS_ORIG_ASKPASS` (FR-15 to FR-17).
+#[derive(Debug, PartialEq, Eq)]
+enum OrigAskpass {
+    /// The operator's own askpass program.
+    Set(OsString),
+    /// No askpass to chain to: drop any stale value.
+    Remove,
+    /// The inherited `SSH_ASKPASS` is ssh-pass itself (nested wrapper): keep the value an
+    /// outer wrapper already stored.
+    Keep,
+}
+
+impl OrigAskpass {
+    fn from_inherited(
+        inherited: Option<OsString>,
+        resolves_to_self: impl Fn(&OsStr) -> bool,
+    ) -> Self {
+        match inherited.filter(|value| !value.is_empty()) {
+            None => Self::Remove,
+            Some(value) if resolves_to_self(&value) => Self::Keep,
+            Some(value) => Self::Set(value),
+        }
+    }
+}
+
+/// The variables the wrapper sets for the target (FR-11 to FR-17, FR-67). Everything else is
+/// inherited unchanged (FR-18).
+struct AskpassEnv {
+    askpass: PathBuf,
+    entry: String,
+    pid: u32,
+    start: procinfo::StartTime,
+    orig: OrigAskpass,
+}
+
+impl AskpassEnv {
+    fn of_this_process(entry: &EntryName) -> Result<Self, Failure> {
+        let internal = |what: String| Failure::new(code::FAILURE, what);
+        let askpass = std::env::current_exe()
+            .and_then(std::fs::canonicalize)
+            .map_err(|e| internal(format!("cannot resolve own executable path: {e}")))?;
+        let pid = std::process::id();
+        let start = libc::pid_t::try_from(pid)
+            .ok()
+            .and_then(|pid| procinfo::start_time(pid).ok())
+            .ok_or_else(|| internal("cannot read own process start time".to_owned()))?;
+        let inherited = std::env::var_os("SSH_ASKPASS");
+        Ok(Self {
+            askpass,
+            entry: entry.as_str().to_owned(),
+            pid,
+            start,
+            orig: OrigAskpass::from_inherited(inherited, selfpath::resolves_to_self),
+        })
+    }
+
+    fn apply(&self, command: &mut Command) {
+        command
+            .env("SSH_ASKPASS", &self.askpass)
+            .env("SSH_ASKPASS_REQUIRE", "force")
+            .env("SSH_PASS_ENTRY", &self.entry)
+            .env("SSH_PASS_WRAPPER_PID", self.pid.to_string())
+            .env("SSH_PASS_WRAPPER_START", self.start.as_str());
+        match &self.orig {
+            OrigAskpass::Set(value) => command.env(ORIG_ASKPASS_VAR, value),
+            OrigAskpass::Remove => command.env_remove(ORIG_ASKPASS_VAR),
+            OrigAskpass::Keep => command,
+        };
+    }
+}
+
+/// Program and arguments to exec for `target` (FR-56, FR-57). `ssh` is the executable that
+/// passed the version check.
+fn program_and_args(target: Target, ssh: PathBuf) -> (OsString, Vec<OsString>) {
     match target {
         Target::Ssh { args } => {
             let mut full: Vec<OsString> = vec!["-o".into(), "NumberOfPasswordPrompts=1".into()];
             full.extend(args);
-            ("ssh".into(), full)
+            (ssh.into_os_string(), full)
         }
         Target::Command { program, args } => (program, args),
     }
@@ -35,30 +110,25 @@ fn exec_failure(program: &OsStr, error: &io::Error) -> Failure {
     }
 }
 
-fn own_canonical_path() -> io::Result<PathBuf> {
-    std::env::current_exe()?.canonicalize()
+/// Pre-flight (BR-14 steps 2 and 3); returns the `ssh` to exec and the target environment.
+fn prepare(entry: &EntryName) -> Result<(PathBuf, AskpassEnv), Failure> {
+    let backend = backend::open();
+    let path_var = std::env::var_os("PATH");
+    let ssh = preflight::run(entry, backend.as_ref(), path_var.as_deref())?;
+    Ok((ssh, AskpassEnv::of_this_process(entry)?))
 }
 
 /// Replaces this process with the target. Returns only when that fails.
 pub fn exec(entry: &EntryName, target: Target) -> Failure {
-    let askpass = match own_canonical_path() {
-        Ok(path) => path,
-        Err(e) => {
-            return Failure::new(
-                code::FAILURE,
-                format!("cannot resolve own executable path: {e}"),
-            );
-        }
+    let (ssh, env) = match prepare(entry) {
+        Ok(prepared) => prepared,
+        Err(failure) => return failure,
     };
-    let (program, args) = program_and_args(target);
-    let error = Command::new(&program)
-        .args(&args)
-        .env("SSH_ASKPASS", askpass)
-        .env("SSH_ASKPASS_REQUIRE", "force")
-        .env("SSH_PASS_ENTRY", entry.as_str())
-        .env("SSH_PASS_WRAPPER_PID", std::process::id().to_string())
-        .exec();
-    exec_failure(&program, &error)
+    let (program, args) = program_and_args(target, ssh);
+    let mut command = Command::new(&program);
+    command.args(&args);
+    env.apply(&mut command);
+    exec_failure(&program, &command.exec())
 }
 
 #[cfg(test)]
@@ -69,13 +139,36 @@ mod tests {
         list.iter().map(OsString::from).collect()
     }
 
-    #[test]
-    fn plain_mode_prepends_prompt_limit_and_keeps_order() {
-        let (program, args) = program_and_args(Target::Ssh {
-            args: os(&["-p", "22", "admin@h"]),
-        });
+    fn env_of(command: &Command) -> Vec<(String, Option<String>)> {
+        let text = |s: &OsStr| s.to_string_lossy().into_owned();
+        let mut vars: Vec<_> = command
+            .get_envs()
+            .map(|(k, v)| (text(k), v.map(text)))
+            .collect();
+        vars.sort();
+        vars
+    }
 
-        assert_eq!(program, "ssh");
+    fn sample_env(orig: OrigAskpass) -> AskpassEnv {
+        AskpassEnv {
+            askpass: "/opt/bin/ssh-pass".into(),
+            entry: "router".into(),
+            pid: 4242,
+            start: procinfo::StartTime::new("12345".into()),
+            orig,
+        }
+    }
+
+    #[test]
+    fn plain_mode_execs_the_checked_ssh_with_prompt_limit_first() {
+        let (program, args) = program_and_args(
+            Target::Ssh {
+                args: os(&["-p", "22", "admin@h"]),
+            },
+            "/opt/bin/ssh".into(),
+        );
+
+        assert_eq!(program, "/opt/bin/ssh");
         assert_eq!(
             args,
             os(&["-o", "NumberOfPasswordPrompts=1", "-p", "22", "admin@h"])
@@ -83,13 +176,13 @@ mod tests {
     }
 
     #[test]
-    fn generic_mode_adds_no_argument() {
+    fn generic_mode_adds_no_argument_and_ignores_the_checked_ssh() {
         let target = Target::Command {
             program: "scp".into(),
             args: os(&["a", "", "b c"]),
         };
 
-        let (program, args) = program_and_args(target);
+        let (program, args) = program_and_args(target, "/opt/bin/ssh".into());
 
         assert_eq!(program, "scp");
         assert_eq!(args, os(&["a", "", "b c"]));
@@ -116,5 +209,72 @@ mod tests {
         let failure = exec_failure(OsStr::new("x"), &io::ErrorKind::OutOfMemory.into());
 
         assert_eq!(failure.code, 1);
+    }
+
+    #[test]
+    fn foreign_askpass_is_kept_as_original() {
+        let orig = OrigAskpass::from_inherited(Some("/usr/local/bin/my-askpass".into()), |_| false);
+
+        assert_eq!(orig, OrigAskpass::Set("/usr/local/bin/my-askpass".into()));
+    }
+
+    #[test]
+    fn unset_or_empty_askpass_removes_the_original() {
+        for inherited in [None, Some(OsString::new())] {
+            let orig = OrigAskpass::from_inherited(inherited, |_| panic!("no lookup for no value"));
+
+            assert_eq!(orig, OrigAskpass::Remove);
+        }
+    }
+
+    #[test]
+    fn askpass_that_is_ssh_pass_keeps_the_stored_original() {
+        let orig = OrigAskpass::from_inherited(Some("/link/to/ssh-pass".into()), |v| {
+            v == "/link/to/ssh-pass"
+        });
+
+        assert_eq!(orig, OrigAskpass::Keep);
+    }
+
+    #[test]
+    fn apply_sets_the_contract_variables_and_the_original() {
+        let mut command = Command::new("ssh");
+
+        sample_env(OrigAskpass::Set("/my/askpass".into())).apply(&mut command);
+
+        let some = |k: &str, v: &str| (k.to_owned(), Some(v.to_owned()));
+        assert_eq!(
+            env_of(&command),
+            [
+                some("SSH_ASKPASS", "/opt/bin/ssh-pass"),
+                some("SSH_ASKPASS_REQUIRE", "force"),
+                some("SSH_PASS_ENTRY", "router"),
+                some("SSH_PASS_ORIG_ASKPASS", "/my/askpass"),
+                some("SSH_PASS_WRAPPER_PID", "4242"),
+                some("SSH_PASS_WRAPPER_START", "12345"),
+            ]
+        );
+    }
+
+    #[test]
+    fn apply_removes_a_stale_original() {
+        let mut command = Command::new("ssh");
+
+        sample_env(OrigAskpass::Remove).apply(&mut command);
+
+        assert!(env_of(&command).contains(&("SSH_PASS_ORIG_ASKPASS".to_owned(), None)));
+    }
+
+    #[test]
+    fn apply_leaves_the_original_alone_for_a_nested_wrapper() {
+        let mut command = Command::new("ssh");
+
+        sample_env(OrigAskpass::Keep).apply(&mut command);
+
+        assert!(
+            env_of(&command)
+                .iter()
+                .all(|(k, _)| k != "SSH_PASS_ORIG_ASKPASS")
+        );
     }
 }
