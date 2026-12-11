@@ -1,9 +1,5 @@
 //! Does a path value name the running ssh-pass executable (BR-17)? Used to refuse chaining to
 //! ourselves as the original askpass (E-32).
-#![allow(
-    dead_code,
-    reason = "used by the wrapper and askpass tasks that follow"
-)]
 
 use std::ffi::OsStr;
 use std::fs;

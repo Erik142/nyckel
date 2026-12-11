@@ -182,8 +182,9 @@ fn counters_are_exact_across_concurrent_ssh_pass_processes_sharing_the_state_fil
 
     let store = sandbox.fake_store();
     assert_eq!(store.count("read", "router"), PROCESSES as u64);
-    assert_eq!(store.count("exists", "router"), 0);
-    assert_eq!(store.total_operations(), PROCESSES as u64);
+    // Each wrapper checks existence once (pre-flight) and its askpass reads once.
+    assert_eq!(store.count("exists", "router"), PROCESSES as u64);
+    assert_eq!(store.total_operations(), 2 * PROCESSES as u64);
 }
 
 #[test]
@@ -216,13 +217,18 @@ fn configured_entries_foreign_items_and_labels_are_kept_apart() {
         .save();
 
     let (own, own_answer) = run_entry(&sandbox, "lab");
-    let (_, foreign_answer) = run_entry(&sandbox, "it-test-1");
+    let foreign_records = sandbox.records_dir().join("foreign");
+    let foreign = sandbox.run(&mut command_for_entry(
+        &sandbox,
+        "it-test-1",
+        &foreign_records,
+    ));
 
     assert_eq!(own.status.code(), Some(0));
     assert_eq!(own_answer, b"pw-lab");
-    // askpass failed: the foreign item is not an entry of the namespace.
-    assert_eq!(sandbox.record("askpass_status"), b"exit 1");
-    assert_eq!(foreign_answer, b"");
+    // Pre-flight finds no such entry (exit 3): the foreign item is not in the namespace.
+    assert_eq!(foreign.status.code(), Some(3));
+    assert!(!foreign_records.join("answer").exists());
     assert_eq!(store.entries(), ["lab"]);
     assert_eq!(store.label_of("lab").as_deref(), Some("ssh-pass: lab"));
     assert_eq!(store.secret_of("it-test-1"), None);
@@ -253,10 +259,15 @@ fn locked_store_whose_unlock_is_cancelled_releases_nothing() {
         .mode(StoreMode::LockedUnlockCancelled)
         .save();
 
-    let (output, answer) = run_entry(&sandbox, "router");
+    // The wrapper's pre-flight hits the locked store first: exit 4, fake-ssh never starts.
+    let output = sandbox.run(&mut command_for_entry(
+        &sandbox,
+        "router",
+        &sandbox.records_dir(),
+    ));
 
-    assert_eq!(sandbox.record("askpass_status"), b"exit 1");
-    assert_eq!(answer, b"");
+    assert_eq!(output.status.code(), Some(4));
+    assert!(!sandbox.records_dir().join("answer").exists());
     assert_eq!(sandbox.fake_store().count("unlock", "router"), 1);
     assert!(text(output.stderr).contains("access denied"));
 }
@@ -270,10 +281,15 @@ fn unavailable_store_fails_with_a_cause_and_releases_nothing() {
         .mode(StoreMode::Unavailable)
         .save();
 
-    let (output, answer) = run_entry(&sandbox, "router");
+    // The wrapper's pre-flight hits the unavailable store first: exit 5, fake-ssh never starts.
+    let output = sandbox.run(&mut command_for_entry(
+        &sandbox,
+        "router",
+        &sandbox.records_dir(),
+    ));
 
-    assert_eq!(sandbox.record("askpass_status"), b"exit 1");
-    assert_eq!(answer, b"");
+    assert_eq!(output.status.code(), Some(5));
+    assert!(!sandbox.records_dir().join("answer").exists());
     assert!(text(output.stderr).contains("unavailable"));
 }
 
