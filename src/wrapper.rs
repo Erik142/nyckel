@@ -7,7 +7,7 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 
-use crate::backend::{self, EntryName};
+use crate::backend::{Backend, EntryName};
 use crate::cli::Target;
 use crate::error::{Failure, code};
 use crate::{preflight, procinfo, selfpath};
@@ -111,16 +111,15 @@ fn exec_failure(program: &OsStr, error: &io::Error) -> Failure {
 }
 
 /// Pre-flight (BR-14 steps 2 and 3); returns the `ssh` to exec and the target environment.
-fn prepare(entry: &EntryName) -> Result<(PathBuf, AskpassEnv), Failure> {
-    let backend = backend::open();
+fn prepare(entry: &EntryName, backend: &dyn Backend) -> Result<(PathBuf, AskpassEnv), Failure> {
     let path_var = std::env::var_os("PATH");
-    let ssh = preflight::run(entry, backend.as_ref(), path_var.as_deref())?;
+    let ssh = preflight::run(entry, backend, path_var.as_deref())?;
     Ok((ssh, AskpassEnv::of_this_process(entry)?))
 }
 
 /// Replaces this process with the target. Returns only when that fails.
-pub fn exec(entry: &EntryName, target: Target) -> Failure {
-    let (ssh, env) = match prepare(entry) {
+pub fn exec(entry: &EntryName, target: Target, backend: &dyn Backend) -> Failure {
+    let (ssh, env) = match prepare(entry, backend) {
         Ok(prepared) => prepared,
         Err(failure) => return failure,
     };

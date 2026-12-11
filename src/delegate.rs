@@ -18,10 +18,6 @@ use crate::tty::{Echo, Tty};
 /// (E-23): exit 1 instead of 130.
 const TERMINAL_SIGINT_STATUS: u8 = code::FAILURE;
 
-fn failure(message: impl Into<String>) -> Failure {
-    Failure::new(code::FAILURE, message)
-}
-
 /// What to ask and how: the inputs of one delegation, read from the environment by the caller.
 pub struct Request<'a> {
     pub prompt: &'a OsStr,
@@ -37,9 +33,10 @@ pub fn delegate(request: &Request<'_>, out: &mut impl Write) -> Result<u8, Failu
     if let Some(program) = usable_original(request.orig_askpass) {
         return run_original(program, request.prompt);
     }
-    let mut tty = Tty::open().map_err(|e| failure(format!("cannot open /dev/tty: {e}")))?;
+    let mut tty =
+        Tty::open().map_err(|e| Failure::general(format!("cannot open /dev/tty: {e}")))?;
     let _guard = SignalGuard::install(TERMINAL_SIGINT_STATUS)
-        .map_err(|e| failure(format!("cannot install the signal handlers: {e}")))?;
+        .map_err(|e| Failure::general(format!("cannot install the signal handlers: {e}")))?;
     answer_on_terminal(&mut tty, request, out).map(|()| 0)
 }
 
@@ -55,7 +52,7 @@ fn usable_original(value: Option<&OsStr>) -> Option<&OsStr> {
 /// our memory.
 fn run_original(program: &OsStr, prompt: &OsStr) -> Result<u8, Failure> {
     let status = Command::new(program).arg(prompt).status().map_err(|e| {
-        failure(format!(
+        Failure::general(format!(
             "cannot start the original askpass '{}': {e}",
             program.to_string_lossy()
         ))
@@ -98,7 +95,8 @@ fn answer_on_terminal(
     request: &Request<'_>,
     out: &mut impl Write,
 ) -> Result<(), Failure> {
-    let terminal_error = |e: std::io::Error| failure(format!("cannot write to /dev/tty: {e}"));
+    let terminal_error =
+        |e: std::io::Error| Failure::general(format!("cannot write to /dev/tty: {e}"));
     if request.hint == Hint::Notify {
         // FR-29: show the prompt, wait for nothing, answer nothing.
         let notice = [display_safe(request.prompt).as_bytes(), b"\n"].concat();
@@ -112,19 +110,19 @@ fn answer_on_terminal(
     // Echo goes off before the prompt appears, so nothing typed at once is echoed.
     let quiet = tty
         .quiet(echo)
-        .map_err(|e| failure(format!("cannot turn off the terminal echo: {e}")))?;
+        .map_err(|e| Failure::general(format!("cannot turn off the terminal echo: {e}")))?;
     tty.write_all(display_safe(request.prompt).as_bytes())
         .map_err(terminal_error)?;
-    let mut line = ProtectedLine::new().map_err(|e| failure(e.to_string()))?;
+    let mut line = ProtectedLine::new().map_err(|e| Failure::general(e.to_string()))?;
     tty.read_line(&mut line)
-        .map_err(|e| failure(e.to_string()))?;
+        .map_err(|e| Failure::general(e.to_string()))?;
     if quiet.is_some() {
         // The operator's Enter was not echoed; end the prompt line for them.
         tty.write_all(b"\n").map_err(terminal_error)?;
     }
     drop(quiet);
     out.write_all(line.finish_with_lf())
-        .map_err(|e| failure(format!("cannot write the answer to stdout: {e}")))
+        .map_err(|e| Failure::general(format!("cannot write the answer to stdout: {e}")))
 }
 
 #[cfg(test)]
