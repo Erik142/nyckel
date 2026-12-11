@@ -135,7 +135,7 @@ impl Backend for FakeBackend {
         self.transact(Op::Write, entry.as_str(), |s| {
             let item = Item {
                 name: entry.as_str().to_owned(),
-                secret: Zeroizing::new(request.secret.as_bytes().to_vec()),
+                secret: Zeroizing::new(request.secret.to_vec()),
                 label: Some(request.label.to_owned()),
             };
             match (s.position(entry), request.mode) {

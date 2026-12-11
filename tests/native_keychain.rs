@@ -96,7 +96,7 @@ impl Fixture {
         let label = format!("ssh-pass: {name}");
         self.backend.write(&WriteRequest {
             entry: &entry,
-            secret: &secret,
+            secret: secret.as_bytes(),
             mode,
             label: &label,
         })

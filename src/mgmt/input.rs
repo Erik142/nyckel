@@ -9,7 +9,6 @@ use std::os::fd::AsFd;
 use crate::backend::EntryName;
 use crate::error::{Failure, code};
 use crate::process_guard::ProtectedLine;
-use crate::secret::Secret;
 use crate::tty::{Echo, LineEnd, ReadError, Tty};
 
 /// Exit status for an invalid secret: BR-07, differing answers, end of input (BR-09).
@@ -26,8 +25,21 @@ fn failure(message: impl Into<String>) -> Failure {
     Failure::new(code::FAILURE, message)
 }
 
+/// A validated secret that still lives in its signal-registered `ProtectedLine`: the first
+/// `len` bytes of the line (the CR of a CR LF ending is not part of it).
+pub struct Answer {
+    line: ProtectedLine,
+    len: usize,
+}
+
+impl Answer {
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.line.as_bytes()[..self.len]
+    }
+}
+
 /// Reads the secret from the terminal when stdin is one, else from the pipe.
-pub fn read_secret(entry: &EntryName) -> Result<Secret, Failure> {
+pub fn read_secret(entry: &EntryName) -> Result<Answer, Failure> {
     if io::stdin().is_terminal() {
         from_terminal(entry)
     } else {
@@ -39,7 +51,7 @@ fn new_line() -> Result<ProtectedLine, Failure> {
     ProtectedLine::new().map_err(|e| failure(e.to_string()))
 }
 
-fn from_terminal(entry: &EntryName) -> Result<Secret, Failure> {
+fn from_terminal(entry: &EntryName) -> Result<Answer, Failure> {
     let mut tty = Tty::open().map_err(|e| failure(format!("cannot open /dev/tty: {e}")))?;
     let (mut first, mut second) = (new_line()?, new_line()?);
     // Echo is off before the first prompt appears and comes back on drop, on every path.
@@ -51,7 +63,7 @@ fn from_terminal(entry: &EntryName) -> Result<Secret, Failure> {
     if first.as_bytes() != second.as_bytes() {
         return Err(invalid("the two answers differ"));
     }
-    secret_from(&first, end)
+    secret_from(first, end)
 }
 
 fn ask(tty: &mut Tty, prompt: &str, line: &mut ProtectedLine) -> Result<LineEnd, Failure> {
@@ -63,7 +75,7 @@ fn ask(tty: &mut Tty, prompt: &str, line: &mut ProtectedLine) -> Result<LineEnd,
     Ok(end)
 }
 
-fn from_pipe() -> Result<Secret, Failure> {
+fn from_pipe() -> Result<Answer, Failure> {
     // An unbuffered duplicate of stdin: std's `Stdin` would keep a copy of the line.
     let stdin = io::stdin()
         .as_fd()
@@ -74,7 +86,7 @@ fn from_pipe() -> Result<Secret, Failure> {
     let end = Tty::from_file(File::from(stdin))
         .read_line_with_end(&mut line)
         .map_err(read_failure)?;
-    secret_from(&line, end)
+    secret_from(line, end)
 }
 
 fn read_failure(error: ReadError) -> Failure {
@@ -87,7 +99,7 @@ fn read_failure(error: ReadError) -> Failure {
 
 /// Applies FR-64 and BR-07 to a line read without its LF. FR-64 removes one CR only when it
 /// directly precedes the LF, so a CR at the end of input stays and is then refused.
-fn secret_from(line: &ProtectedLine, end: LineEnd) -> Result<Secret, Failure> {
+fn secret_from(line: ProtectedLine, end: LineEnd) -> Result<Answer, Failure> {
     let bytes = line.as_bytes();
     let bytes = match end {
         LineEnd::Lf => bytes.strip_suffix(b"\r").unwrap_or(bytes),
@@ -102,7 +114,8 @@ fn secret_from(line: &ProtectedLine, end: LineEnd) -> Result<Secret, Failure> {
     if bytes.iter().any(|b| matches!(b, 0 | b'\r' | b'\n')) {
         return Err(invalid("the secret contains a NUL, CR or LF byte"));
     }
-    Ok(Secret::new(bytes.to_vec()))
+    let len = bytes.len();
+    Ok(Answer { line, len })
 }
 
 #[cfg(test)]
@@ -121,7 +134,7 @@ mod tests {
     }
 
     fn outcome_ended(bytes: &[u8], end: LineEnd) -> Result<Vec<u8>, (u8, String)> {
-        secret_from(&line_of(bytes), end)
+        secret_from(line_of(bytes), end)
             .map(|s| s.as_bytes().to_vec())
             .map_err(|f| (f.code, f.message))
     }

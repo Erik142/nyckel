@@ -100,7 +100,7 @@ fn base_query(keychain: &SecKeychain) -> ItemSearchOptions {
 fn add_item(keychain: &SecKeychain, request: &WriteRequest<'_>) -> Result<(), BackendError> {
     let value = ItemAddValue::Data {
         class: ItemClass::generic_password(),
-        data: CFData::from_buffer(request.secret.as_bytes()),
+        data: CFData::from_buffer(request.secret),
     };
     ItemAddOptions::new(value)
         .set_service(SERVICE)
@@ -115,9 +115,7 @@ fn update_item(keychain: &SecKeychain, request: &WriteRequest<'_>) -> Result<(),
     let query = item_query(keychain, request.entry);
     let mut update = ItemUpdateOptions::new();
     update
-        .set_value(ItemUpdateValue::Data(CFData::from_buffer(
-            request.secret.as_bytes(),
-        )))
+        .set_value(ItemUpdateValue::Data(CFData::from_buffer(request.secret)))
         .set_label(request.label);
     security_framework::item::update_item(&query, &update).map_err(map_err)
 }

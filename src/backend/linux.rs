@@ -146,8 +146,13 @@ fn write_item<'a>(c: &'a Collection<'a>, request: &WriteRequest<'_>) -> Result<(
         (SERVICE_ATTR, NAMESPACE),
         (ACCOUNT_ATTR, request.entry.as_str()),
     ]);
-    let secret = request.secret.as_bytes();
-    let created = c.create_item(request.label, attributes, secret, replace, CONTENT_TYPE)?;
+    let created = c.create_item(
+        request.label,
+        attributes,
+        request.secret,
+        replace,
+        CONTENT_TYPE,
+    )?;
     if replace {
         return Ok(());
     }
