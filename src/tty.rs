@@ -158,6 +158,22 @@ fn read_byte(reader: &mut impl Read, line: &mut ProtectedLine) -> (io::Result<us
     (reader.read(target), target[0])
 }
 
+/// Reads and drops the rest of the typed line up to its LF or the end of input, so the tail of
+/// a refused answer is not left in the terminal's queue for the shell to run. `line` is full
+/// here, so every byte goes through the zeroed scratch byte of `read_byte`. A read error ends
+/// the drain: the refusal is reported either way.
+fn discard_rest_of_line(reader: &mut impl Read, line: &mut ProtectedLine) {
+    loop {
+        match read_byte(reader, line) {
+            (Ok(0), _) => return,
+            (Ok(_), b'\n') => return,
+            (Ok(_), _) => {}
+            (Err(e), _) if e.kind() == io::ErrorKind::Interrupted => {}
+            (Err(_), _) => return,
+        }
+    }
+}
+
 /// Reads up to the first LF, which is not stored, into the whole capacity of `line`. The line is
 /// read one byte at a time straight into the protected buffer, so no copy of the answer exists
 /// elsewhere; a byte that does not fit goes through a scratch byte that is zeroed again.
@@ -168,7 +184,10 @@ fn read_to_lf(reader: &mut impl Read, line: &mut ProtectedLine) -> Result<LineEn
             Ok(0) if line.as_bytes().is_empty() => return Err(ReadError::EndOfInput),
             Ok(0) => return Ok(LineEnd::EndOfInput),
             Ok(_) if byte == b'\n' => return Ok(LineEnd::Lf),
-            Ok(_) if line.remaining() == 0 => return Err(ReadError::TooLong),
+            Ok(_) if line.remaining() == 0 => {
+                discard_rest_of_line(reader, line);
+                return Err(ReadError::TooLong);
+            }
             Ok(_) => line.advance(1),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(ReadError::Io(e)),
@@ -364,6 +383,51 @@ mod tests {
         let error = read_to_lf(&mut input.as_slice(), &mut line).unwrap_err();
 
         assert!(matches!(error, ReadError::TooLong), "{error}");
+    }
+
+    #[test]
+    fn refused_answer_drops_the_tail_of_the_line_but_not_the_next_line() {
+        let mut input = vec![b'a'; 1100];
+        input.extend_from_slice(b"\nnext\n");
+        let mut reader = input.as_slice();
+        let mut line = ProtectedLine::new().expect("slot");
+
+        let error = read_answer(&mut reader, &mut line).unwrap_err();
+
+        assert!(matches!(error, ReadError::TooLong), "{error}");
+        assert_eq!(reader, b"next\n");
+    }
+
+    #[test]
+    fn refused_answer_that_ends_at_end_of_input_stops_the_drain() {
+        let mut line = ProtectedLine::new().expect("slot");
+
+        let error = read_answer(&mut vec![b'a'; 1100].as_slice(), &mut line).unwrap_err();
+
+        assert!(matches!(error, ReadError::TooLong), "{error}");
+    }
+
+    /// Linux only: a macOS terminal holds at most 1024 bytes of a canonical line and drops the
+    /// rest, so a longer line cannot be typed into it at all.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn typed_line_of_1100_bytes_is_refused_and_nothing_is_left_in_the_terminal_queue() {
+        let mut pair = pair();
+        let mut typed = vec![b'a'; 1100];
+        typed.push(b'\n');
+        pair.type_ahead(&typed);
+        let mut line = ProtectedLine::new().expect("slot");
+
+        let error = pair.tty.read_line(&mut line).unwrap_err();
+
+        assert!(matches!(error, ReadError::TooLong), "{error}");
+        set_nonblocking(&pair.tty.file);
+        let leftover = pair.tty.file.read(&mut [0u8; 16]);
+        assert_eq!(
+            leftover.unwrap_err().kind(),
+            io::ErrorKind::WouldBlock,
+            "input was left in the queue"
+        );
     }
 
     #[test]

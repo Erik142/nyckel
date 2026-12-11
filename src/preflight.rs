@@ -78,16 +78,23 @@ fn check_entry_exists(entry: &EntryName, backend: &dyn Backend) -> Result<(), Fa
 fn verify_ssh_version(ssh: &Path, timeout: Duration) -> Result<(), Failure> {
     let mut command = Command::new(ssh);
     command.arg("-V");
-    let unusable = |message: String| Failure::new(code::SSH_UNUSABLE, message);
     match probe(command, timeout) {
         Ok(text) => check_version(&text),
-        Err(ProbeError::Spawn(e)) => Err(unusable(format!("cannot run {} -V: {e}", ssh.display()))),
-        Err(ProbeError::TimedOut) => Err(unusable(format!(
+        Err(error) => Err(probe_failure(ssh, timeout, &error)),
+    }
+}
+
+fn probe_failure(ssh: &Path, timeout: Duration, error: &ProbeError) -> Failure {
+    let message = match error {
+        ProbeError::Spawn(e) => format!("cannot run {} -V: {e}", ssh.display()),
+        ProbeError::Thread(e) => format!("cannot start a thread to run {} -V: {e}", ssh.display()),
+        ProbeError::TimedOut => format!(
             "{} -V timed out after {} s",
             ssh.display(),
             timeout.as_secs()
-        ))),
-    }
+        ),
+    };
+    Failure::new(code::SSH_UNUSABLE, message)
 }
 
 fn check_version(output: &str) -> Result<(), Failure> {
@@ -140,6 +147,8 @@ fn first_line(text: &str) -> String {
 #[derive(Debug)]
 enum ProbeError {
     Spawn(io::Error),
+    /// The thread that reads the probe's output could not be started.
+    Thread(io::Error),
     TimedOut,
 }
 
@@ -157,7 +166,14 @@ fn probe(mut command: Command, timeout: Duration) -> Result<String, ProbeError> 
     let pid = child.id();
     let (sender, receiver) = mpsc::channel();
     // A thread, because reading the pipes blocks for as long as the probe runs.
-    thread::spawn(move || drop(sender.send(collect_and_reap(&mut child))));
+    let reader = thread::Builder::new()
+        .name("ssh-version-probe".to_owned())
+        .spawn(move || drop(sender.send(collect_and_reap(&mut child))));
+    if let Err(error) = reader {
+        // The child moved into the closure and is gone with it; stop the probe itself.
+        kill_group(pid);
+        return Err(ProbeError::Thread(error));
+    }
     match receiver.recv_timeout(timeout) {
         Ok(text) => Ok(text),
         Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
@@ -305,6 +321,21 @@ mod tests {
 
         assert!(matches!(result, Err(ProbeError::TimedOut)), "{result:?}");
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_thread_that_cannot_start_is_reported_as_an_unusable_ssh_with_the_cause() {
+        let cause = io::Error::from_raw_os_error(libc::EAGAIN);
+        let expected = format!("cannot start a thread to run /usr/bin/ssh -V: {cause}");
+
+        let failure = probe_failure(
+            Path::new("/usr/bin/ssh"),
+            Duration::from_secs(5),
+            &ProbeError::Thread(cause),
+        );
+
+        assert_eq!(failure.code, code::SSH_UNUSABLE);
+        assert_eq!(failure.message, expected);
     }
 
     #[test]
