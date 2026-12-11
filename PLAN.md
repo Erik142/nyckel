@@ -131,7 +131,7 @@ Spikes (time-boxed, output is a decision record in `docs/decisions/`, no product
 - Verification: in a Linux container or CI: `dbus-run-session -- bash -c 'printf "" | gnome-keyring-daemon --unlock --components=secrets && cargo test --features test-backend --test native_secret_service -- --ignored'`
 - Gate: simulator (real Secret Service provider in a session): environment gates EG-1/EG-3, CONDITIONAL until a Linux run exists    Risk/notes: R2, R4. Code must still compile on macOS (cfg-gated file; `cargo check` on macOS passes).
 
-#### T-06 — CI workflows and E2E sshd container (spike first for OpenSSH 8.4p1)          [ ] todo
+#### T-06 — CI workflows and E2E sshd container (spike first for OpenSSH 8.4p1)          [x] done (CONDITIONAL: container + all CI jobs unrun; Docker down)
 - Type: enabling
 - Requirements: NFR-04, NFR-05 (CI check), NFR-07 (CI wiring), NFR-08, NFR-09, NFR-10 (CI check), NFR-11, NFR-13, NFR-14; supports NFR-12
 - Agent: ci-pipeline-engineer    Priority: P1    Size: M    Parallel group: G1
@@ -338,3 +338,4 @@ Scenario coverage (all 90 numbered scenarios): SC-01 T-07; SC-02 T-11; SC-03 T-0
 - 2026-12-11: T-01 done. qa-verifier PASS (46/46 tests, AC 8/8, MSRV 1.85 check ok). Low notes carried to T-02: N1 no Drop-zeroize test (SC-67), N2 version test should assert the regex shape (SC-06). Env: Xcode license accepted by user; plain cargo links (DEVELOPER_DIR workaround no longer needed).
 - 2026-12-11: T-03 done, merged (ca4f57b, 506600e). qa-verifier CONDITIONAL: Linux runtime (/proc readers, EACCES/non-dumpable) to confirm on Linux CI (EG-3); F-1 non-UTF-8 comm fixed in 506600e and re-checked (57+12 tests, Linux clippy clean).
 - 2026-12-11: T-04 done, merged (badfa2c, cb71d26). qa-verifier CONDITIONAL: 9 native tests run only on CI macOS (SSH_PASS_NATIVE_TESTS=1); F-1 in-process default-keychain assert and F-2 no-blank-restore fixed in cb71d26 and re-checked. Residual: Security.framework CFData copies not zeroed (FR-47 scope). Cargo.lock regenerated on merge.
+- 2026-12-11: T-06 done, merged (2eb5f87, 8b457e0, 7ea04b4). Verifier FAIL -> fixed B1 (1023-byte pw via perl crypt), B2 (SSH_PASS_NATIVE_TESTS=1), B3 (single keychain setup in T-04 guard), B4 (native skip guards removed; e2e/nightly guards marked TODO(T-12)); N1 broken getpwnam probe removed, 256-byte negative login added (re-checked: shellcheck/actionlint clean). CONDITIONAL: Docker build, probe, 8.4p1 Linux build and every CI job unrun (EG-1).
