@@ -1,7 +1,7 @@
 ## Feature: Supply SSH passwords from the OS secret store (ssh-pass v0.1 MVP)
 status:            ready
 priority:          must
-version:           1.5
+version:           1.6
 quality-pillars:   5,4,4,4,4,4,4,5
 quality-reviewed:  2026-12-11
 
@@ -172,8 +172,8 @@ Secret hygiene
 - FR-45 [Must]: ssh-pass shall not write a secret to any file outside the backend's own storage, including release records and temporary files.
 - FR-46 [Must]: ssh-pass shall not write a secret to stderr, and shall write a secret to stdout only as a release (FR-21).
 - FR-47 [Must]: ssh-pass shall overwrite with zero bytes every buffer allocated by its own code that held a secret (including both terminal answers of FR-35) before the buffer is released, on the success path and on every error path. Memory inside OS libraries (Security.framework, libsecret, D-Bus) is outside this requirement.
-- FR-48 [Should]: In askpass mode and in `add` and `set`, ssh-pass shall set its core-dump size limit to 0 before reading a secret.
-- FR-75 [Should]: On Linux, in askpass mode and in `add` and `set`, ssh-pass shall deny non-root processes of the same user read access to its memory, from before it reads a secret until it exits. Mechanism: DN-07.
+- FR-48 [Should]: In askpass mode and in `add` and `set`, ssh-pass shall set its core-dump size limit to 0 before reading a secret. Failure in askpass mode: E-42; in `add`/`set`: E-43.
+- FR-75 [Should]: On Linux, in askpass mode and in `add` and `set`, ssh-pass shall deny non-root processes of the same user read access to its memory, from before it reads a secret until it exits. Mechanism: DN-07. Failure in askpass mode: E-42; in `add`/`set`: E-43.
 - FR-76 [Should]: In askpass mode and in `add` and `set`, ssh-pass shall ask the operating system to exclude from swap every buffer that holds a secret, except the A-18 transient copy. Mechanism: DN-08.
 - FR-77 [Should]: If the operating system refuses a request of FR-76, then ssh-pass shall continue as if the request had succeeded, without a stderr line and without a change of exit status.
 - FR-70 [Must]: If ssh-pass receives a handled signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT; BR-20) while a secret is in memory (askpass mode, `add`, `set`), then ssh-pass shall zero the buffers of FR-47 before exiting, except the transient copy accepted in A-18 (askpass mode).
@@ -352,6 +352,8 @@ Retired IDs (kept for traceability; numbers are not reused)
 | E-39 | Askpass: the terminal answer for a delegated prompt is longer than 1023 bytes (FR-73) | The rest of the typed line up to its LF is read and discarded (FR-78), terminal echo state restored, stderr line, no stdout, exit 1. OpenSSH then uses an empty answer (C-07) |
 | E-40 | Askpass: the process lookup for a release record's PID fails for a reason other than "no such process" (permission denied, resource exhaustion, unparsable data) | Record kept unless its boot ID differs from the current one (BR-10 d); no stderr line; the invocation continues |
 | E-41 | `add` runs at the same time as another `add` for the same entry | At most one call stores and exits 0; every other call exits 7 and leaves no item of its own (FR-79). On Linux all calls can exit 7 with nothing stored; a later `add` stores |
+| E-42 | Askpass: process hardening fails, that is, the core-dump limit cannot be set to 0 (FR-48) or, on Linux, the process cannot be made non-dumpable (FR-75) | Password prompt from the bound ssh process: abort (BR-13) with reason `cannot disable core dumps: <cause>` (`<cause>`: the operating system's error description); backend not read, no release record created; this reason takes precedence over E-14 to E-19. Reason for the abort: an exit 1 would make ssh send an empty password (C-07, A-04). Every other prompt, and a password prompt from a process that is not bound: stderr line `ssh-pass: cannot disable core dumps: <cause>`, no stdout, exit 1, before the original askpass is started or `/dev/tty` is opened. OpenSSH then uses an empty answer (C-07) |
+| E-43 | `add`/`set`: the core-dump limit cannot be set to 0 (FR-48), on Linux the process cannot be made non-dumpable (FR-75), or the signal handlers of BR-20 cannot be installed | Stderr line `ssh-pass: cannot disable core dumps: <cause>` (first two conditions) or `ssh-pass: cannot install the signal handlers: <cause>` (`<cause>`: the operating system's error description), exit 1, before the prompts of FR-35 are written and before any input is read; nothing stored |
 
 ### Acceptance Criteria
 
@@ -1005,6 +1007,16 @@ Scenario SC-98: A refused swap exclusion is silent (FR-77)
   Given Linux, a non-root user, and ssh-pass started with RLIMIT_MEMLOCK soft and hard limit 0
   When the operator runs "printf 'pw\n' | ssh-pass set sw1"
   Then exit status = 0, stderr is empty and the fake backend secret of "sw1" = "pw"
+
+Scenario Outline SC-100: Failed process hardening in askpass mode (FR-48, FR-75, E-42)
+  Given a unit test with the result of the process hardening (FR-48, FR-75) replaced by the error "prctl refused", and <requester>
+  When the askpass routing decision runs
+  Then the decision is <outcome>
+  And the decision is neither a release nor a delegation
+  Examples:
+    | <requester>                                                             | <outcome>                                                                                       |
+    | a password prompt from the bound ssh process R                          | abort (BR-13) of R with reason "cannot disable core dumps: prctl refused"                       |
+    | an other prompt, or a password prompt from a process that is not bound  | exit status 1 with the message "cannot disable core dumps: prctl refused" (stderr line "ssh-pass: " + message, BR-09) |
 ```
 
 ### Non-Functional Requirements
@@ -1043,6 +1055,8 @@ Scenario SC-98: A refused swap exclusion is silent (FR-77)
 | FR-47, FR-70 | test (unit): SC-67 + inspection; the security inspection records the A-18 window (askpass mode) as accepted residual risk |
 | FR-48 | test (Linux): SC-68 + inspection (macOS) |
 | FR-75 | test (Linux, non-root): SC-97; test (unit, Linux): the process reports itself non-dumpable after the setup |
+| E-42 (failure of FR-48 or FR-75 in askpass mode) | test (unit): SC-100; inspection: in askpass mode the hardening runs before the backend read, the release-record creation, the start of the original askpass and the opening of `/dev/tty` |
+| E-43 (failure of FR-48, FR-75 or the BR-20 handler setup in `add`/`set`) | inspection: the hardening and the handler setup run before the FR-35 prompts, the first input read and the backend write, and each failure exits 1 with its E-43 stderr line. No unit test: the management path has no seam to inject the failure |
 | FR-76 | inspection: every signal-registered secret buffer is submitted for locking (DN-08) |
 | FR-77 | test (Linux): SC-98 |
 | FR-71, FR-72 | test (pty harness): SC-89 (`add`/`set`, all four handled signals); test (unit): exit status 128 + signal number and BR-20 c line per handled signal; inspection (askpass mode, where no stable pause point exists) |
@@ -1072,7 +1086,7 @@ These notes record mechanisms chosen while specifying the behaviour above. They 
 - DN-04 (BR-05, BR-10, record store): directory `$XDG_RUNTIME_DIR/ssh-pass`, else `$TMPDIR/ssh-pass-<uid>`, else `/tmp/ssh-pass-<uid>` (`<uid>` = decimal real user ID). The directory check uses `lstat` on the final component. One file per record named `<pid>-<start time>`, mode 0600, created with exclusive create (`O_CREAT|O_EXCL`); line 1 boot ID, line 2 entry name. For BR-10 d (1), "no such process" is `ENOENT` or `ESRCH` from the start-time query of DN-01; every other error (for example `EACCES`, `EMFILE`, `ENOMEM`) and unparsable data are inconclusive.
 - DN-05 (BR-13 c, A-16): on Linux 5.3 or later, open a pidfd for R during FR-20 and use it for the identity check and for `pidfd_send_signal`, which closes the PID-reuse window. If `pidfd_open` fails (for example on a kernel before 5.3), the abort uses the start-time identity check of BR-13 c and `kill(pid)`, with the residual window of A-16. Design-level test: run the abort under `strace` and expect `pidfd_open`/`pidfd_send_signal` and no `kill` (former SC-77).
 - DN-06 (FR-66): pass the secret and its LF to the operating system in one `write` call of at most 1024 bytes, rewriting only an unwritten remainder after a partial write. A separate LF write could hit a closed pipe after ssh read 1023 bytes. Design-level test: under `strace` on Linux, exactly one write to fd 1 of 1024 bytes for a 1023-byte secret (former SC-70).
-- DN-07 (FR-48, FR-75): the core-dump limit is the soft `RLIMIT_CORE` set to 0 with `setrlimit`. On Linux, `prctl(PR_SET_DUMPABLE, 0)` additionally makes the process non-dumpable, which blocks ptrace attach and reads of `/proc/<pid>/mem` by non-root processes of the same user. macOS: no counterpart is set in v0.1 (same-user attackers are outside the threat model, A-02). Both are set at the start of every askpass invocation and in `add`/`set` before the first input byte.
+- DN-07 (FR-48, FR-75): the core-dump limit is the soft `RLIMIT_CORE` set to 0 with `setrlimit`. On Linux, `prctl(PR_SET_DUMPABLE, 0)` additionally makes the process non-dumpable, which blocks ptrace attach and reads of `/proc/<pid>/mem` by non-root processes of the same user. macOS: no counterpart is set in v0.1 (same-user attackers are outside the threat model, A-02). Both are set at the start of every askpass invocation and in `add`/`set` before the first input byte. In askpass mode a failure of either call is kept until the prompt is classified (BR-03) and the binding is decided (BR-04), and is then handled per E-42: abort for a password prompt from the bound ssh process, exit 1 for every other prompt.
 - DN-08 (FR-76, FR-77): the signal-registered secret buffers are fixed 1024-byte heap buffers, each locked with `mlock` when allocated. Any `mlock` error (for example a low `RLIMIT_MEMLOCK`) is ignored. There is no `munlock`: a locked page can be shared with another live buffer, and the process is short-lived.
 - DN-09 (FR-79, Linux): the Secret Service has no atomic create-only operation (the `replace` flag only replaces an item with identical attributes; without it a second item is created). `add` therefore searches first, creates the item, searches again, and if any other item of the entry exists, deletes the item it just created and reports "entry exists" (exit 7). Of two racing calls both can withdraw, so both exit 7; one never overwrites the other. macOS: the Keychain refuses a duplicate item itself.
 - DN-10 (BR-20): handlers are installed with `sigaction` and each previous action is saved; if the previous action was `SIG_IGN`, it is put back at once and no handler stays installed for that signal. The handler blocks all signals while it runs, zeroes the registered buffers, restores the ECHO flag, writes the BR-20 c line with one `write` and ends the process with `_exit` (SIGINT: the status chosen for the state, 130 for a secret in memory, 1 during a delegated terminal read, E-23). Leaving the protected state reinstalls the saved actions.

@@ -1,4 +1,4 @@
-## Plan: Supply SSH passwords from the OS secret store (ssh-pass v0.1 MVP)          spec: REQS.md (v1.3, ready)   planned: 2026-12-11   status: approved
+## Plan: Supply SSH passwords from the OS secret store (ssh-pass v0.1 MVP)          spec: REQS.md (v1.6, ready)   planned: 2026-12-11   status: approved
 
 ### Assumptions / open risks
 Assumptions
