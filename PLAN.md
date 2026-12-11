@@ -481,7 +481,7 @@ Spikes (output is a decision record, no production code): S1 inside V2-01 (`docs
 - Verification: `CARGO_TARGET_DIR=target/tb cargo test --features test-backend procinfo` plus the full suite
 - Gate: host (Linux live read CONDITIONAL on CI)    Risk/notes: V2-R3. The read must tolerate argument areas larger than `KERN_ARGMAX` failing with an error rather than panicking. No `unsafe` outside the single syscall wrapper per platform, with a SAFETY comment.
 
-#### V2-05 — README: generic-mode section of BR-37          [ ] todo
+#### V2-05 — README: generic-mode section of BR-37          [x] done
 - Type: docs
 - Requirements: FR-165, BR-37; scenario SC-153 (checked by the test of V2-02)
 - Agent: docs-writer    Priority: P1    Size: S    Parallel group: G0
