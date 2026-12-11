@@ -13,7 +13,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::backend::EntryName;
-use crate::procinfo::{self, BootId, Pid, StartTime};
+use crate::procinfo::{self, BootId, Pid, StartLookup, StartTime};
 
 /// Group and other permission bits; any of them in the directory mode is refused (BR-10 b).
 const GROUP_OTHER_BITS: u32 = 0o077;
@@ -90,6 +90,13 @@ impl RecordStore {
     /// belong to another process (BR-10 d). Best effort: an unusable directory is left alone,
     /// because creating a record then fails on its own.
     pub fn purge_stale(&self) {
+        self.purge_with(&procinfo::start_lookup);
+    }
+
+    /// `purge_stale` with the process table injected. A record goes only on proof that it is
+    /// stale; a query that merely failed keeps it, since deleting the record of a live process
+    /// would allow a second release (BR-05).
+    fn purge_with(&self, lookup: &dyn Fn(Pid) -> StartLookup) {
         if self.check_dir().is_err() {
             return;
         }
@@ -100,7 +107,7 @@ impl RecordStore {
             .flatten()
             .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
             .map(|entry| entry.path())
-            .filter(|path| self.is_stale(path))
+            .filter(|path| self.is_stale(path, lookup))
             .collect();
         for path in stale {
             // A concurrent askpass may have removed it already.
@@ -181,8 +188,9 @@ impl RecordStore {
     }
 
     /// A record is stale when its process is gone, the PID has a new start time, or it
-    /// belongs to another boot. A file that does not parse or is still empty is left alone.
-    fn is_stale(&self, path: &Path) -> bool {
+    /// belongs to another boot. A file that does not parse or is still empty is left alone, and
+    /// so is a record whose process could not be looked up (nothing proves it stale).
+    fn is_stale(&self, path: &Path, lookup: &dyn Fn(Pid) -> StartLookup) -> bool {
         let Some((pid, start)) = path
             .file_name()
             .and_then(OsStr::to_str)
@@ -190,9 +198,11 @@ impl RecordStore {
         else {
             return false;
         };
-        match procinfo::start_time(pid) {
-            Ok(current) if current.as_str() == start => {}
-            _ => return true,
+        match lookup(pid) {
+            StartLookup::Gone => return true,
+            StartLookup::Found(current) if current.as_str() != start => return true,
+            // The same process, or unknown: only the boot ID can still prove it stale.
+            StartLookup::Found(_) | StartLookup::Unknown => {}
         }
         let recorded_boot = fs::read_to_string(path)
             .ok()

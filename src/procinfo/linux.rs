@@ -57,7 +57,7 @@ mod proc_fs {
     use std::path::PathBuf;
 
     use super::{Pid, Unreadable, parse_boot_id, parse_stat, strip_deleted};
-    use crate::procinfo::{BootId, StartTime};
+    use crate::procinfo::{BootId, StartLookup, StartTime, means_gone};
 
     fn read_stat(pid: Pid) -> Result<super::Stat, Unreadable> {
         let text = std::fs::read(format!("/proc/{pid}/stat")).map_err(|_| Unreadable)?;
@@ -66,6 +66,16 @@ mod proc_fs {
 
     pub(in crate::procinfo) fn start_time(pid: Pid) -> Result<StartTime, Unreadable> {
         read_stat(pid).map(|stat| StartTime::new(stat.start_time.to_string()))
+    }
+
+    pub(in crate::procinfo) fn start_lookup(pid: Pid) -> StartLookup {
+        match std::fs::read(format!("/proc/{pid}/stat")) {
+            Ok(text) => parse_stat(&text).map_or(StartLookup::Unknown, |stat| {
+                StartLookup::Found(StartTime::new(stat.start_time.to_string()))
+            }),
+            Err(e) if means_gone(e.raw_os_error()) => StartLookup::Gone,
+            Err(_) => StartLookup::Unknown,
+        }
     }
 
     pub(in crate::procinfo) fn parent_pid(pid: Pid) -> Result<Pid, Unreadable> {
@@ -87,7 +97,7 @@ mod proc_fs {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) use proc_fs::{boot_id, executable_path, parent_pid, start_time};
+pub(super) use proc_fs::{boot_id, executable_path, parent_pid, start_lookup, start_time};
 
 #[cfg(test)]
 mod tests {
