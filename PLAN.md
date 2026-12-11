@@ -407,7 +407,7 @@ Spikes (output is a decision record, no production code): S1 inside V2-01 (`docs
 
 ### Tasks
 
-#### V2-01 — Walking skeleton: spike S1 (TOML crate), BR-26 argument forms, mapping mode end to end for one exact rule          [ ] todo
+#### V2-01 — Walking skeleton: spike S1 (TOML crate), BR-26 argument forms, mapping mode end to end for one exact rule          [x] done
 - Type: skeleton (includes spike S1)
 - Requirements: FR-01, FR-02, FR-03, FR-04, FR-120..FR-124, FR-113..FR-115, FR-125 (success path), FR-126 (exact rule), BR-12, BR-26, BR-38, BR-09 (codes 9, 10, 11), E-01 (narrowed), E-49, E-50, E-51; scenarios SC-04 (rows `foo`, `get router` removed), SC-05, SC-103, SC-109, SC-111, SC-112, SC-110 row 1; contract changes 1, 7
 - Agent: rust-engineer    Priority: P0    Size: M    Parallel group: G0
@@ -686,3 +686,4 @@ Scenario coverage (SC-109..SC-157, 49 ids, plus the SC-04 row change): SC-109, S
 - 2026-12-11: v0.2 plan created from spec 2.0, all V2 tasks `[ ] todo`. Awaiting plan approval (Gate B).
 - 2026-12-11: Gate B approved by user (parallel groups in worktrees, local commit per verified task on claude/angry-tereshkova-ffdd53, never pushed). Starting G0: V2-01, V2-05.
 - 2026-12-11: V2-05 done (README generic-mode section = BR-37, verified byte-identical by orchestrator diff; SC-153 test lands in V2-02).
+- 2026-12-11: V2-01 done, merged. qa-verifier CONDITIONAL (cargo deny not installed for verifier; orchestrator ran cargo-deny 0.21: advisories/bans/licenses/sources ok, duplicate warnings only). S1: toml_edit =0.22.27. Out-of-list edits accepted: preflight.rs (check_ssh split, check_entry_exists pub; tell V2-06), fixtures_selftest/infra.rs, skeleton.rs. Interim: mapping mode has no config file checks (V2-03), no ssh -G deadline (V2-06), no host check (V2-08) - not releasable before those. procinfo/args.rs not declared (V2-04 adds mod).
