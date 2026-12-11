@@ -135,6 +135,7 @@ fn fixture_files_exist_and_are_not_empty() {
     }
 }
 
+// SC-27
 #[test]
 fn every_fixture_prompt_is_routed_by_its_class() {
     for (file, cases) in fixture_cases() {

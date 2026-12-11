@@ -61,6 +61,7 @@ fn add_without_a_final_lf_uses_the_whole_input() {
     );
 }
 
+// SC-51
 #[test]
 fn add_refuses_an_existing_entry_and_keeps_its_secret() {
     let sandbox = Sandbox::new();
@@ -74,6 +75,7 @@ fn add_refuses_an_existing_entry_and_keeps_its_secret() {
     assert_eq!(store.entries(), ["router"]);
 }
 
+// SC-52
 #[test]
 fn set_creates_a_missing_entry() {
     let sandbox = Sandbox::new();
@@ -87,6 +89,7 @@ fn set_creates_a_missing_entry() {
     );
 }
 
+// SC-52
 #[test]
 fn set_replaces_an_existing_entry() {
     let sandbox = Sandbox::new();
@@ -105,6 +108,7 @@ fn set_replaces_an_existing_entry() {
     assert_eq!(store.entries(), ["sw1"]);
 }
 
+// SC-53
 #[test]
 fn rm_deletes_the_entry() {
     let sandbox = Sandbox::new();
@@ -116,6 +120,7 @@ fn rm_deletes_the_entry() {
     assert!(output.stdout.is_empty());
 }
 
+// SC-54
 #[test]
 fn rm_of_a_missing_entry_exits_3_and_changes_nothing() {
     let sandbox = Sandbox::new();
@@ -127,6 +132,7 @@ fn rm_of_a_missing_entry_exits_3_and_changes_nothing() {
     assert_eq!(sandbox.fake_store().entries(), ["router"]);
 }
 
+// SC-55
 #[test]
 fn ls_prints_names_sorted_by_byte_value() {
     let sandbox = Sandbox::new();
@@ -168,6 +174,7 @@ fn ls_lists_even_when_the_askpass_variable_is_set() {
     assert_eq!(stdout_of(&output), "router\n");
 }
 
+// SC-61
 #[test]
 fn stored_item_is_labelled_with_the_entry_name() {
     let sandbox = Sandbox::new();

@@ -10,18 +10,14 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 
 use crate::abort;
-use crate::backend::{self, Backend, BackendError, EntryName};
+use crate::backend::{Backend, BackendError, EntryName};
 use crate::binding::{self, Requester};
 use crate::classify::{Hint, PromptClass, classify};
 use crate::delegate::{Request, delegate};
-use crate::error::{Failure, code};
+use crate::error::Failure;
 use crate::process_guard::{self, LINE_CAPACITY, ProtectedLine, SignalGuard};
 use crate::records::{RecordError, RecordStore};
 use crate::secret::Secret;
-
-fn failure(message: impl Into<String>) -> Failure {
-    Failure::new(code::FAILURE, message)
-}
 
 /// Why a release did not happen.
 #[derive(Debug, PartialEq, Eq)]
@@ -69,7 +65,9 @@ impl Release<'_> {
         let line = stage(&secret)?;
         drop(secret);
         out.write_all(line.as_bytes()).map_err(|e| {
-            ReleaseError::Failed(failure(format!("cannot write the answer to stdout: {e}")))
+            ReleaseError::Failed(Failure::general(format!(
+                "cannot write the answer to stdout: {e}"
+            )))
         })
     }
 }
@@ -95,7 +93,7 @@ fn stage(secret: &Secret) -> Result<ProtectedLine, ReleaseError> {
         return Err(abort("stored secret has an invalid length"));
     }
     let mut line =
-        ProtectedLine::new().map_err(|e| ReleaseError::Failed(failure(e.to_string())))?;
+        ProtectedLine::new().map_err(|e| ReleaseError::Failed(Failure::general(e.to_string())))?;
     line.spare()[..bytes.len()].copy_from_slice(bytes);
     line.advance(bytes.len());
     line.finish_with_lf();
@@ -113,28 +111,17 @@ fn relay(status: u8) -> Result<(), Failure> {
 }
 
 /// Releases the secret to the bound `requester`, or aborts its connection.
-fn release_to_bound(
-    requester: &Requester,
-    entry: &OsStr,
-    records: &RecordStore,
-    mut out: File,
-) -> Result<(), Failure> {
+fn release_to_bound(release: &Release<'_>, entry: &OsStr, mut out: File) -> Result<(), Failure> {
     // Installed before the backend read, so a signal zeroes and exits cleanly (FR-70).
     let _guard = SignalGuard::install(process_guard::SIGINT_STATUS)
-        .map_err(|e| failure(format!("cannot install the signal handlers: {e}")))?;
-    let backend = backend::open();
-    let release = Release {
-        requester,
-        records,
-        backend: backend.as_ref(),
-    };
+        .map_err(|e| Failure::general(format!("cannot install the signal handlers: {e}")))?;
     match release.run(entry, &mut out) {
         Ok(()) => Ok(()),
         Err(ReleaseError::Failed(failure)) => Err(failure),
         Err(ReleaseError::Abort(reason)) => {
             // Our own copy of stdout goes first, so that the abort closes the last one (BR-13 b).
             drop(out);
-            abort::abort_connection(requester, entry, &reason)
+            abort::abort_connection(release.requester, entry, &reason)
         }
     }
 }
@@ -151,11 +138,12 @@ fn delegate_prompt(prompt: &OsStr, hint: Hint, out: &mut File) -> Result<(), Fai
 
 /// Routing (FR-19, FR-20): a password prompt from the bound ssh process is released from the
 /// backend; every other prompt, and every prompt from another process, is delegated.
-pub fn run(entry: &OsStr, prompt: &OsStr) -> Result<(), Failure> {
+pub fn run(entry: &OsStr, prompt: &OsStr, backend: &dyn Backend) -> Result<(), Failure> {
     process_guard::limit_core_dump()
-        .map_err(|e| failure(format!("cannot disable core dumps: {e}")))?;
+        .map_err(|e| Failure::general(format!("cannot disable core dumps: {e}")))?;
     let hint = Hint::from_env(std::env::var_os("SSH_ASKPASS_PROMPT").as_deref());
-    let mut stdout = raw_stdout().map_err(|e| failure(format!("cannot open stdout: {e}")))?;
+    let mut stdout =
+        raw_stdout().map_err(|e| Failure::general(format!("cannot open stdout: {e}")))?;
     let records = RecordStore::from_env();
     // Every run, delegated or not (BR-10 d).
     records.purge_stale();
@@ -164,7 +152,14 @@ pub fn run(entry: &OsStr, prompt: &OsStr) -> Result<(), Failure> {
         PromptClass::Other => None,
     };
     match requester {
-        Some(requester) => release_to_bound(&requester, entry, &records, stdout),
+        Some(requester) => {
+            let release = Release {
+                requester: &requester,
+                records: &records,
+                backend,
+            };
+            release_to_bound(&release, entry, stdout)
+        }
         None => delegate_prompt(prompt, hint, &mut stdout),
     }
 }

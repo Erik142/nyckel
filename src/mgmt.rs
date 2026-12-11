@@ -2,11 +2,9 @@
 
 mod input;
 
-use std::io::Write;
-
-use crate::backend::{self, Backend, BackendError, EntryName, WriteMode, WriteRequest};
+use crate::backend::{Backend, BackendError, EntryName, WriteMode, WriteRequest};
 use crate::cli::MgmtCommand;
-use crate::error::{Failure, code};
+use crate::error::Failure;
 use crate::process_guard::{self, SignalGuard};
 
 /// Item label shown in Keychain Access or a Secret Service browser (FR-38).
@@ -14,21 +12,16 @@ fn label(entry: &EntryName) -> String {
     format!("ssh-pass: {entry}")
 }
 
-fn failure(message: impl Into<String>) -> Failure {
-    Failure::new(code::FAILURE, message)
-}
-
 fn backend_failure(error: BackendError) -> Failure {
     Failure::from(&error)
 }
 
-pub fn run(command: MgmtCommand) -> Result<(), Failure> {
-    let backend = backend::open();
+pub fn run(command: MgmtCommand, backend: &dyn Backend) -> Result<(), Failure> {
     match command {
-        MgmtCommand::Add(entry) => store(backend.as_ref(), &entry, WriteMode::CreateOnly),
-        MgmtCommand::Set(entry) => store(backend.as_ref(), &entry, WriteMode::Replace),
+        MgmtCommand::Add(entry) => store(backend, &entry, WriteMode::CreateOnly),
+        MgmtCommand::Set(entry) => store(backend, &entry, WriteMode::Replace),
         MgmtCommand::Rm(entry) => backend.delete(&entry).map_err(backend_failure),
-        MgmtCommand::Ls => list(backend.as_ref()),
+        MgmtCommand::Ls => list(backend),
     }
 }
 
@@ -37,9 +30,9 @@ pub fn run(command: MgmtCommand) -> Result<(), Failure> {
 /// restores the terminal and stores nothing (FR-70 to FR-72).
 fn store(backend: &dyn Backend, entry: &EntryName, mode: WriteMode) -> Result<(), Failure> {
     process_guard::limit_core_dump()
-        .map_err(|e| failure(format!("cannot disable core dumps: {e}")))?;
+        .map_err(|e| Failure::general(format!("cannot disable core dumps: {e}")))?;
     let _guard = SignalGuard::install(process_guard::SIGINT_STATUS)
-        .map_err(|e| failure(format!("cannot install the signal handlers: {e}")))?;
+        .map_err(|e| Failure::general(format!("cannot install the signal handlers: {e}")))?;
     // The answer stays in its signal-registered buffer until the write returns, so a signal
     // during an unlock dialog inside the backend still zeroes it (A-18 b).
     let answer = input::read_secret(entry)?;
@@ -55,9 +48,7 @@ fn store(backend: &dyn Backend, entry: &EntryName, mode: WriteMode) -> Result<()
 
 fn list(backend: &dyn Backend) -> Result<(), Failure> {
     let listing = render_listing(backend.list().map_err(backend_failure)?);
-    std::io::stdout()
-        .write_all(listing.as_bytes())
-        .map_err(|e| failure(format!("cannot write to stdout: {e}")))
+    crate::print_stdout(&listing)
 }
 
 /// One name per line, LF-terminated, in ascending byte order (FR-34).

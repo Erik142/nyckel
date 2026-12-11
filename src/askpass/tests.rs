@@ -146,6 +146,39 @@ fn longest_valid_secret_is_one_write_of_1024_bytes() {
 }
 
 #[test]
+fn multibyte_secret_of_exactly_1023_bytes_is_released_whole_with_its_lf() {
+    let world = world();
+    let mut out = Calls::default();
+    let secret = "\u{20ac}".repeat(341);
+    assert_eq!(secret.len(), 1023);
+    let stored = secret.clone().into_bytes();
+
+    world
+        .run(
+            &Stub::failing_with(move || Ok(Secret::new(stored.clone()))),
+            "router",
+            &mut out,
+        )
+        .unwrap();
+
+    assert_eq!(out.chunks, [format!("{secret}\n").into_bytes()]);
+}
+
+#[test]
+fn multibyte_secret_crossing_the_1023_byte_limit_is_refused_not_cut_mid_character() {
+    // 1021 bytes, then a 3-byte character that would end at byte 1024.
+    let secret = format!("{}\u{20ac}", "a".repeat(1021));
+    assert_eq!(secret.len(), 1024);
+
+    let result = stage(&Secret::new(secret.into_bytes()));
+
+    assert!(
+        matches!(&result, Err(ReleaseError::Abort(r)) if r == "stored secret has an invalid length"),
+        "multibyte secret of 1024 bytes"
+    );
+}
+
+#[test]
 fn record_exists_while_the_backend_read_runs() {
     let world = world();
     let dir = world.dir.clone();

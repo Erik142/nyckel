@@ -2,25 +2,20 @@
 //! entry-existence check (FR-08). Nothing here reads a secret.
 
 use std::ffi::OsStr;
-use std::fs;
-use std::io::{self, Read};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::thread;
+use std::process::Command;
 use std::time::Duration;
 
 use crate::backend::{Backend, EntryName};
 use crate::error::{Failure, code};
+use crate::selfpath::is_executable_file;
+
+mod probe;
+
+use probe::{ProbeError, probe};
 
 /// How long `ssh -V` may run before it is killed (E-08).
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-/// After the kill, how long to wait for the probe to be reaped.
-const REAP_GRACE: Duration = Duration::from_secs(1);
-/// `ssh -V` prints one short line; anything beyond this is not read.
-const PROBE_READ_LIMIT: u64 = 4096;
 /// Longest part of an unrecognised `ssh -V` line quoted in a diagnostic (E-06).
 const QUOTE_LIMIT: usize = 120;
 const VERSION_PREFIX: &str = "OpenSSH_";
@@ -53,15 +48,11 @@ pub fn run(
 }
 
 /// First `ssh` in `path_var` that is a regular file with an execute bit, as `execvp` would
-/// pick it. (`selfpath` has a private copy of this lookup for BR-17; it returns canonical
-/// paths and is not reusable here.)
+/// pick it. (Not `selfpath`'s lookup: that one returns canonical paths.)
 fn find_ssh(path_var: Option<&OsStr>) -> Option<PathBuf> {
     std::env::split_paths(path_var?)
         .map(|dir| dir.join("ssh"))
-        .find(|candidate| {
-            fs::metadata(candidate)
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-        })
+        .find(|candidate| is_executable_file(candidate))
 }
 
 fn check_entry_exists(entry: &EntryName, backend: &dyn Backend) -> Result<(), Failure> {
@@ -142,68 +133,6 @@ fn split_number(text: &str) -> Option<(u32, &str)> {
 fn first_line(text: &str) -> String {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty());
     line.unwrap_or("").chars().take(QUOTE_LIMIT).collect()
-}
-
-#[derive(Debug)]
-enum ProbeError {
-    Spawn(io::Error),
-    /// The thread that reads the probe's output could not be started.
-    Thread(io::Error),
-    TimedOut,
-}
-
-/// Runs `command` and returns its combined stdout and stderr. A command that has not finished
-/// after `timeout` is killed together with its process group and reaped.
-fn probe(mut command: Command, timeout: Duration) -> Result<String, ProbeError> {
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // Own group, so a probe that forked cannot outlive the kill.
-        .process_group(0)
-        .spawn()
-        .map_err(ProbeError::Spawn)?;
-    let pid = child.id();
-    let (sender, receiver) = mpsc::channel();
-    // A thread, because reading the pipes blocks for as long as the probe runs.
-    let reader = thread::Builder::new()
-        .name("ssh-version-probe".to_owned())
-        .spawn(move || drop(sender.send(collect_and_reap(&mut child))));
-    if let Err(error) = reader {
-        // The child moved into the closure and is gone with it; stop the probe itself.
-        kill_group(pid);
-        return Err(ProbeError::Thread(error));
-    }
-    match receiver.recv_timeout(timeout) {
-        Ok(text) => Ok(text),
-        Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
-            kill_group(pid);
-            // The killed probe closes its pipes, so the thread finishes and reaps it.
-            drop(receiver.recv_timeout(REAP_GRACE));
-            Err(ProbeError::TimedOut)
-        }
-    }
-}
-
-fn collect_and_reap(child: &mut Child) -> String {
-    let mut text = Vec::new();
-    if let Some(stdout) = child.stdout.take() {
-        drop(stdout.take(PROBE_READ_LIMIT).read_to_end(&mut text));
-    }
-    if let Some(stderr) = child.stderr.take() {
-        drop(stderr.take(PROBE_READ_LIMIT).read_to_end(&mut text));
-    }
-    drop(child.wait());
-    String::from_utf8_lossy(&text).into_owned()
-}
-
-fn kill_group(pid: u32) {
-    let Ok(group) = libc::pid_t::try_from(pid) else {
-        return;
-    };
-    // SAFETY: kill takes two integers and touches no memory; a negative PID names the process
-    // group that `process_group(0)` made the probe the leader of.
-    unsafe { libc::kill(-group, libc::SIGKILL) };
 }
 
 #[cfg(test)]

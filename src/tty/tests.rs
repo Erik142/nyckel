@@ -1,5 +1,4 @@
-use std::os::fd::FromRawFd;
-
+use super::test_support::{open_pty, set_nonblocking};
 use super::*;
 
 /// A pseudo-terminal pair: `Tty` on the slave side, the master to type and to look at.
@@ -9,20 +8,7 @@ struct Pair {
 }
 
 fn pair() -> Pair {
-    let (mut master, mut slave) = (0, 0);
-    // SAFETY: valid out-pointers; null name, termios and winsize are allowed.
-    let rc = unsafe {
-        libc::openpty(
-            &mut master,
-            &mut slave,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    assert_eq!(rc, 0, "openpty");
-    // SAFETY: openpty returned two fresh descriptors that nothing else owns.
-    let (master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
+    let (master, slave) = open_pty();
     Pair {
         tty: Tty::from_file(slave),
         master,
@@ -45,14 +31,6 @@ impl Pair {
         let mut out = Vec::new();
         let _ = self.master.read_to_end(&mut out);
         out
-    }
-}
-
-fn set_nonblocking(file: &File) {
-    // SAFETY: plain fcntl calls on an open descriptor.
-    unsafe {
-        let flags = libc::fcntl(file.as_raw_fd(), libc::F_GETFL);
-        libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
     }
 }
 
@@ -125,6 +103,7 @@ fn end_of_input_on_an_empty_line_is_an_error() {
     assert!(matches!(error, ReadError::EndOfInput), "{error}");
 }
 
+// SC-91
 #[test]
 fn answer_of_1023_bytes_is_accepted_and_gets_its_lf_in_the_same_buffer() {
     let mut input = vec![b'a'; 1023];
@@ -137,6 +116,7 @@ fn answer_of_1023_bytes_is_accepted_and_gets_its_lf_in_the_same_buffer() {
     assert_eq!(line.finish_with_lf().len(), 1024);
 }
 
+// SC-91
 #[test]
 fn answer_of_1024_bytes_is_refused() {
     let mut input = vec![b'a'; 1024];
@@ -158,7 +138,7 @@ fn echo_is_restored_when_the_read_fails() {
     let result = pair.tty.read_line(&mut line);
     drop(echo);
 
-    assert!(result.is_err());
+    assert!(matches!(result, Err(ReadError::EndOfInput)), "{result:?}");
     assert!(pair.echo_on());
 }
 

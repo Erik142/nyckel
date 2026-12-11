@@ -90,6 +90,7 @@ fn askpass_never_releases_the_secret_for_a_host_key_prompt() {
     assert_eq!(sandbox.fake_store().count("read", "router"), 0);
 }
 
+// SC-05
 #[test]
 fn help_lists_pass_and_add_and_exits_0() {
     let sandbox = Sandbox::new();

@@ -40,7 +40,9 @@ pub struct FakeBackend {
 }
 
 /// Exclusive advisory lock, released when the file is closed on drop.
-struct StateLock(File);
+struct StateLock(
+    #[allow(dead_code, reason = "held only so that dropping it releases the flock")] File,
+);
 
 impl StateLock {
     fn acquire(state_file: &Path) -> io::Result<Self> {

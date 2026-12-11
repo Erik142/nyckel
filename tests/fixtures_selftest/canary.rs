@@ -133,7 +133,11 @@ fn sandbox_run_keeps_stderr_so_that_a_canary_on_stderr_is_caught() {
     let result =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sandbox.assert_no_canary()));
 
-    assert!(result.is_err());
+    let payload = result.expect_err("the canary on stderr must be caught");
+    assert_eq!(
+        payload.downcast_ref::<String>().map(String::as_str),
+        Some("canary leaked into: stderr of run #1")
+    );
     // The log of the run is part of the sandbox; leak it so its Drop guard does not fail
     // this test a second time.
     std::mem::forget(sandbox);

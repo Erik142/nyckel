@@ -36,6 +36,11 @@ impl Failure {
         }
     }
 
+    /// A failure with the generic exit status 1 (`code::FAILURE`).
+    pub fn general(message: impl Into<String>) -> Self {
+        Self::new(code::FAILURE, message)
+    }
+
     /// Writes `ssh-pass: <message>` to stderr (BR-09) and returns the exit status.
     pub fn report(self) -> ExitCode {
         // A closed stderr must not change the exit status, so the write result is dropped.

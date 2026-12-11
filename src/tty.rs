@@ -196,4 +196,6 @@ fn read_to_lf(reader: &mut impl Read, line: &mut ProtectedLine) -> Result<LineEn
 }
 
 #[cfg(test)]
+pub mod test_support;
+#[cfg(test)]
 mod tests;

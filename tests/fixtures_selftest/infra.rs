@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -300,21 +301,23 @@ fn blocked_read_waits_for_the_go_file_and_then_releases() {
     store.configure().block_read().save();
     let mut cmd = command_for_entry(&sandbox, "router", &sandbox.records_dir());
 
+    let released = AtomicBool::new(false);
     thread::scope(|scope| {
-        let run = scope.spawn(|| crate::common::run(&mut cmd));
+        let run = scope.spawn(|| {
+            let output = crate::common::run(&mut cmd);
+            // Finishing before the flag is set would mean it did not wait for the go file.
+            (output, released.load(Ordering::SeqCst))
+        });
         assert!(
             poll_until(WAIT, || store.count("read", "router") == 1),
             "read never started"
         );
-        thread::sleep(Duration::from_millis(300));
-        assert!(
-            !run.is_finished(),
-            "read returned before the go file existed"
-        );
-
+        released.store(true, Ordering::SeqCst);
         store.release_read();
 
-        assert_eq!(run.join().unwrap().status.code(), Some(0));
+        let (output, was_released) = run.join().unwrap();
+        assert!(was_released, "read returned before the go file existed");
+        assert_eq!(output.status.code(), Some(0));
     });
     assert_eq!(answer(&sandbox.records_dir()), CANARY.as_bytes());
 }

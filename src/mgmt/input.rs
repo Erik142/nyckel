@@ -7,7 +7,7 @@ use std::io::{self, IsTerminal};
 use std::os::fd::AsFd;
 
 use crate::backend::EntryName;
-use crate::error::{Failure, code};
+use crate::error::Failure;
 use crate::process_guard::ProtectedLine;
 use crate::tty::{Echo, LineEnd, ReadError, Tty};
 
@@ -19,10 +19,6 @@ const MAX_SECRET_LEN: usize = 1023;
 
 fn invalid(message: impl Into<String>) -> Failure {
     Failure::new(INVALID_SECRET, message)
-}
-
-fn failure(message: impl Into<String>) -> Failure {
-    Failure::new(code::FAILURE, message)
 }
 
 /// A validated secret that still lives in its signal-registered `ProtectedLine`: the first
@@ -48,16 +44,17 @@ pub fn read_secret(entry: &EntryName) -> Result<Answer, Failure> {
 }
 
 fn new_line() -> Result<ProtectedLine, Failure> {
-    ProtectedLine::new().map_err(|e| failure(e.to_string()))
+    ProtectedLine::new().map_err(|e| Failure::general(e.to_string()))
 }
 
 fn from_terminal(entry: &EntryName) -> Result<Answer, Failure> {
-    let mut tty = Tty::open().map_err(|e| failure(format!("cannot open /dev/tty: {e}")))?;
+    let mut tty =
+        Tty::open().map_err(|e| Failure::general(format!("cannot open /dev/tty: {e}")))?;
     let (mut first, mut second) = (new_line()?, new_line()?);
     // Echo is off before the first prompt appears and comes back on drop, on every path.
     let _echo = tty
         .quiet(Echo::Off)
-        .map_err(|e| failure(format!("cannot turn off the terminal echo: {e}")))?;
+        .map_err(|e| Failure::general(format!("cannot turn off the terminal echo: {e}")))?;
     let end = ask(&mut tty, &format!("Secret for {entry}: "), &mut first)?;
     ask(&mut tty, "Repeat secret: ", &mut second)?;
     if first.as_bytes() != second.as_bytes() {
@@ -67,7 +64,7 @@ fn from_terminal(entry: &EntryName) -> Result<Answer, Failure> {
 }
 
 fn ask(tty: &mut Tty, prompt: &str, line: &mut ProtectedLine) -> Result<LineEnd, Failure> {
-    let terminal_error = |e: io::Error| failure(format!("cannot write to /dev/tty: {e}"));
+    let terminal_error = |e: io::Error| Failure::general(format!("cannot write to /dev/tty: {e}"));
     tty.write_all(prompt.as_bytes()).map_err(terminal_error)?;
     let end = tty.read_line_with_end(line).map_err(read_failure)?;
     // The operator's Enter was not echoed; end the prompt line for them.
@@ -80,7 +77,7 @@ fn from_pipe() -> Result<Answer, Failure> {
     let stdin = io::stdin()
         .as_fd()
         .try_clone_to_owned()
-        .map_err(|e| failure(format!("cannot open stdin: {e}")))?;
+        .map_err(|e| Failure::general(format!("cannot open stdin: {e}")))?;
     let mut line = new_line()?;
     // `Tty` is only the byte-wise line reader here; nothing is written and echo is untouched.
     let end = Tty::from_file(File::from(stdin))
@@ -93,7 +90,7 @@ fn read_failure(error: ReadError) -> Failure {
     match error {
         ReadError::EndOfInput => invalid("end of input before a secret"),
         ReadError::TooLong => invalid("the secret is longer than 1023 bytes"),
-        ReadError::Io(e) => failure(format!("cannot read the secret: {e}")),
+        ReadError::Io(e) => Failure::general(format!("cannot read the secret: {e}")),
     }
 }
 
@@ -121,6 +118,7 @@ fn secret_from(line: ProtectedLine, end: LineEnd) -> Result<Answer, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::code;
 
     fn line_of(bytes: &[u8]) -> ProtectedLine {
         let mut line = ProtectedLine::new().expect("slot");
@@ -162,6 +160,26 @@ mod tests {
         let raw = [vec![b'a'; 1023], b"\r".to_vec()].concat();
 
         assert_eq!(outcome(&raw), Ok(vec![b'a'; 1023]));
+    }
+
+    #[test]
+    fn multibyte_secret_of_exactly_1023_bytes_is_valid() {
+        let secret = "\u{20ac}".repeat(341);
+        assert_eq!(secret.len(), 1023);
+
+        assert_eq!(outcome(secret.as_bytes()), Ok(secret.into_bytes()));
+    }
+
+    #[test]
+    fn multibyte_secret_whose_last_character_crosses_the_1023_byte_limit_is_refused() {
+        // 1021 bytes, then a 3-byte character that would end at byte 1024.
+        let secret = format!("{}\u{20ac}", "a".repeat(1021));
+        assert_eq!(secret.len(), 1024);
+
+        assert_eq!(
+            outcome(secret.as_bytes()),
+            Err((8, "the secret is longer than 1023 bytes".to_owned()))
+        );
     }
 
     #[test]

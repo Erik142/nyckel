@@ -235,6 +235,7 @@ mod tests {
         }
     }
 
+    // SC-92
     #[test]
     fn only_unix_bus_addresses_are_accepted() {
         let refused = Err(BackendError::Unavailable(

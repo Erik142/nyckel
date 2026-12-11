@@ -121,6 +121,7 @@ mod tests {
         classify(OsStr::new(prompt), Hint::Absent)
     }
 
+    // SC-27
     #[test]
     fn password_forms_of_the_specification_are_password_prompts() {
         for prompt in [
@@ -138,6 +139,7 @@ mod tests {
         }
     }
 
+    // SC-27
     #[test]
     fn other_prompts_of_the_specification_are_other_prompts() {
         for prompt in [

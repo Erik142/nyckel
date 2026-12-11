@@ -23,21 +23,23 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use cli::Mode;
-use error::{Failure, code};
+use error::Failure;
 
 fn print_stdout(text: &str) -> Result<(), Failure> {
     std::io::stdout()
         .write_all(text.as_bytes())
-        .map_err(|e| Failure::new(code::FAILURE, format!("cannot write to stdout: {e}")))
+        .map_err(|e| Failure::general(format!("cannot write to stdout: {e}")))
 }
 
 fn run(mode: Mode) -> Result<(), Failure> {
     match mode {
         Mode::Help => print_stdout(cli::USAGE),
         Mode::Version => print_stdout(concat!("ssh-pass ", env!("CARGO_PKG_VERSION"), "\n")),
-        Mode::Wrapper { entry, target } => Err(wrapper::exec(&entry, target)),
-        Mode::Askpass { entry, prompt } => askpass::run(&entry, &prompt),
-        Mode::Management(command) => mgmt::run(command),
+        Mode::Wrapper { entry, target } => {
+            Err(wrapper::exec(&entry, target, backend::open().as_ref()))
+        }
+        Mode::Askpass { entry, prompt } => askpass::run(&entry, &prompt, backend::open().as_ref()),
+        Mode::Management(command) => mgmt::run(command, backend::open().as_ref()),
     }
 }
 

@@ -310,7 +310,8 @@ esac
             panic!("test body failed");
         }));
 
-        assert!(outcome.is_err());
+        let payload = outcome.expect_err("the test body panics");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"test body failed"));
         fake.assert_login_state_restored();
     }
 
