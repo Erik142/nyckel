@@ -293,3 +293,28 @@ fn linux_only_options_fail_loudly_on_other_systems() {
         );
     }
 }
+
+#[test]
+fn exit_option_sets_the_status_after_the_last_askpass_run() {
+    let sandbox = Sandbox::new();
+    let mut cmd = ssh_with_askpass(&sandbox, "printf 'pw\\n'");
+    cmd.env("FAKE_SSH_PROMPT", "p: ")
+        .env("FAKE_SSH_EXIT", "255");
+
+    let output = sandbox.run(&mut cmd);
+
+    assert_eq!(output.status.code(), Some(255));
+    assert_eq!(sandbox.record("answer"), b"pw", "askpass ran before exit");
+}
+
+#[test]
+fn exit_option_that_is_not_a_number_is_a_fixture_error() {
+    let sandbox = Sandbox::new();
+    let mut cmd = ssh_with_askpass(&sandbox, "printf 'pw\\n'");
+    cmd.env("FAKE_SSH_EXIT", "soon");
+
+    let output = sandbox.run(&mut cmd);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(output.stderr).contains("FAKE_SSH_EXIT is not a number"));
+}

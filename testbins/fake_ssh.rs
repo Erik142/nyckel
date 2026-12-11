@@ -24,6 +24,8 @@
 //!   PID and start time.
 //! - `FAKE_SSH_NEW_SESSION=1`: `setsid()`; fails when this process leads a process group, so
 //!   start it below a shell then.
+//! - `FAKE_SSH_EXIT=<n>`: exit with status `n` after the last askpass run (default 0), like ssh
+//!   does after a failed connection (255).
 //! - Linux only: `FAKE_SSH_NON_DUMPABLE=1`, `FAKE_SSH_DELETE_OWN_EXE=1` (after recording).
 //!
 //! The C-07 reader: at most 1023 bytes until end of file, close the pipe, wait for exit, cut at
@@ -288,7 +290,20 @@ fn run() -> Result<(), String> {
     if let Some(child) = env::var_os("FAKE_SSH_CHILD") {
         run_child(&child)?;
     }
-    run_prompts(dir, &parse_prompts())
+    run_prompts(dir, &parse_prompts())?;
+    exit_status()
+}
+
+/// Ends the process with `FAKE_SSH_EXIT` when it is set.
+fn exit_status() -> Result<(), String> {
+    let Some(value) = env::var_os("FAKE_SSH_EXIT") else {
+        return Ok(());
+    };
+    let code: i32 = value
+        .to_str()
+        .and_then(|text| text.parse().ok())
+        .ok_or("FAKE_SSH_EXIT is not a number")?;
+    std::process::exit(code)
 }
 
 fn main() {

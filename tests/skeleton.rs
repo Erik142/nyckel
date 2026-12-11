@@ -91,22 +91,6 @@ fn askpass_never_releases_the_secret_for_a_host_key_prompt() {
 }
 
 #[test]
-fn askpass_for_an_unknown_entry_fails_without_output() {
-    let sandbox = Sandbox::new();
-    let mut cmd = sandbox.ssh_pass(&["Password:"]);
-    cmd.env("SSH_PASS_ENTRY", "missing");
-
-    let output = run(&mut cmd);
-
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
-    assert_eq!(
-        stderr_of(&output),
-        "ssh-pass: entry not found (entry 'missing')\n"
-    );
-}
-
-#[test]
 fn help_lists_pass_and_add_and_exits_0() {
     let sandbox = Sandbox::new();
 

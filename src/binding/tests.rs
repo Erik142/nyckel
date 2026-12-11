@@ -1,0 +1,162 @@
+use std::collections::HashMap;
+
+use super::*;
+
+/// One process of the fake table.
+struct Proc {
+    name: &'static str,
+    parent: Pid,
+    start: &'static str,
+}
+
+#[derive(Default)]
+struct Table(HashMap<Pid, Proc>);
+
+impl Table {
+    fn with(mut self, pid: Pid, name: &'static str, parent: Pid) -> Self {
+        self.0.insert(
+            pid,
+            Proc {
+                name,
+                parent,
+                start: "100",
+            },
+        );
+        self
+    }
+
+    fn get(&self, pid: Pid) -> Result<&Proc, Unreadable> {
+        self.0.get(&pid).ok_or(Unreadable)
+    }
+}
+
+impl Processes for Table {
+    fn executable_name(&self, pid: Pid) -> Result<OsString, Unreadable> {
+        self.get(pid).map(|p| OsString::from(p.name))
+    }
+    fn parent_pid(&self, pid: Pid) -> Result<Pid, Unreadable> {
+        self.get(pid).map(|p| p.parent)
+    }
+    fn start_time(&self, pid: Pid) -> Result<StartTime, Unreadable> {
+        self.get(pid).map(|p| StartTime::new(p.start.to_owned()))
+    }
+}
+
+fn claim(pid: Pid, start: &str) -> Claim {
+    Claim {
+        pid,
+        start: start.to_owned(),
+    }
+}
+
+fn bound(table: &Table, requester: Pid, claim: &Claim) -> Option<String> {
+    bound_start_time(table, requester, claim).map(|s| s.as_str().to_owned())
+}
+
+/// Wrapper `scp` (pid 10) -> `chain` processes 11.. -> `ssh` at the end; `steps` parent hops.
+fn chain_of(steps: Pid) -> (Table, Pid) {
+    let mut table = Table::default().with(10, "scp", 1);
+    for hop in 1..steps {
+        table = table.with(10 + hop, "chain", 9 + hop);
+    }
+    let requester = 10 + steps;
+    (table.with(requester, "ssh", requester - 1), requester)
+}
+
+#[test]
+fn wrapper_that_is_the_requesting_ssh_is_bound() {
+    let table = Table::default().with(10, "ssh", 1);
+
+    assert_eq!(bound(&table, 10, &claim(10, "100")), Some("100".to_owned()));
+}
+
+#[test]
+fn descendant_ssh_below_a_non_ssh_wrapper_is_bound() {
+    let table = Table::default().with(10, "scp", 1).with(11, "ssh", 10);
+
+    assert_eq!(bound(&table, 11, &claim(10, "100")), Some("100".to_owned()));
+}
+
+#[test]
+fn requester_not_named_ssh_is_not_bound() {
+    for name in ["ssh2", "notssh", "git", "SSH", ""] {
+        let table = Table::default().with(10, name, 1);
+
+        assert_eq!(bound(&table, 10, &claim(10, "100")), None, "{name:?}");
+    }
+}
+
+#[test]
+fn nested_ssh_below_the_bound_ssh_is_not_bound() {
+    let table = Table::default().with(10, "ssh", 1).with(11, "ssh", 10);
+
+    assert_eq!(bound(&table, 11, &claim(10, "100")), None);
+}
+
+#[test]
+fn nested_ssh_through_a_shell_is_not_bound() {
+    let table = Table::default()
+        .with(10, "ssh", 1)
+        .with(11, "sh", 10)
+        .with(12, "ssh", 11);
+
+    assert_eq!(bound(&table, 12, &claim(10, "100")), None);
+}
+
+#[test]
+fn parent_chain_of_64_steps_binds_and_65_does_not() {
+    let (table, requester) = chain_of(64);
+    assert_eq!(
+        bound(&table, requester, &claim(10, "100")),
+        Some("100".to_owned())
+    );
+
+    let (table, requester) = chain_of(65);
+    assert_eq!(bound(&table, requester, &claim(10, "100")), None);
+}
+
+#[test]
+fn wrapper_start_time_that_differs_means_the_pid_was_reused() {
+    let table = Table::default().with(10, "scp", 1).with(11, "ssh", 10);
+
+    assert_eq!(bound(&table, 11, &claim(10, "101")), None);
+}
+
+#[test]
+fn wrapper_that_is_not_an_ancestor_is_not_bound() {
+    let table = Table::default()
+        .with(10, "scp", 1)
+        .with(20, "git", 1)
+        .with(21, "ssh", 20);
+
+    assert_eq!(bound(&table, 21, &claim(10, "100")), None);
+}
+
+#[test]
+fn unreadable_process_information_is_never_bound() {
+    // Requester unreadable, middle of the chain unreadable (pid 12 missing), wrapper unreadable.
+    let table = Table::default().with(10, "scp", 1).with(11, "ssh", 12);
+    assert_eq!(bound(&table, 99, &claim(10, "100")), None);
+    assert_eq!(bound(&table, 11, &claim(10, "100")), None);
+
+    let no_wrapper = Table::default().with(11, "ssh", 10);
+    assert_eq!(bound(&no_wrapper, 11, &claim(10, "100")), None);
+}
+
+#[test]
+fn claim_needs_a_decimal_pid_and_a_start_time() {
+    let text = |s: &'static str| Some(OsStr::new(s));
+
+    assert_eq!(Claim::parse(text("42"), text("7")), Some(claim(42, "7")));
+    for bad in [
+        None,
+        text(""),
+        text("abc"),
+        text("+4"),
+        text("-4"),
+        text("0"),
+    ] {
+        assert_eq!(Claim::parse(bad, text("7")), None, "{bad:?}");
+    }
+    assert_eq!(Claim::parse(text("42"), None), None);
+}
