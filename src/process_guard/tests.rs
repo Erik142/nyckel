@@ -1,0 +1,212 @@
+use std::fs::File;
+use std::io::Read;
+use std::os::fd::FromRawFd;
+
+use super::*;
+
+/// What a forked child did: wait status and what it wrote to stderr.
+struct ChildResult {
+    status: libc::c_int,
+    stderr: Vec<u8>,
+}
+
+/// Runs `child` in a forked process with stderr redirected to a pipe. The child must
+/// only use async-signal-safe calls (no allocation) and ends by signal or `_exit`.
+fn in_child(child: impl FnOnce()) -> ChildResult {
+    let mut fds = [0; 2];
+    // SAFETY: `fds` is a valid array of two descriptors.
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    // SAFETY: the child runs only the closure, which restricts itself to async-signal-safe
+    // calls, and then `_exit`s.
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0, "fork failed");
+    if pid == 0 {
+        // SAFETY: valid descriptors from `pipe`.
+        unsafe {
+            libc::dup2(fds[1], libc::STDERR_FILENO);
+            libc::close(fds[0]);
+        }
+        // The copy of the registry may name another test's terminal; the handler must not
+        // touch it.
+        ECHO_FD.store(-1, Ordering::SeqCst);
+        child();
+        // SAFETY: leaves the forked copy of the test harness without running its exit code.
+        unsafe { libc::_exit(99) };
+    }
+    // SAFETY: valid descriptor from `pipe`, owned here.
+    unsafe { libc::close(fds[1]) };
+    // SAFETY: `fds[0]` is an open descriptor that nothing else owns.
+    let mut reader = unsafe { File::from_raw_fd(fds[0]) };
+    let mut stderr = Vec::new();
+    reader.read_to_end(&mut stderr).expect("read child stderr");
+    let mut status = 0;
+    // SAFETY: `status` is a valid out-pointer and `pid` is our child.
+    assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+    ChildResult { status, stderr }
+}
+
+fn exited_with(result: &ChildResult) -> Option<libc::c_int> {
+    libc::WIFEXITED(result.status).then(|| libc::WEXITSTATUS(result.status))
+}
+
+/// A page shared with forked children, so the parent can see what the handler did.
+struct SharedPage(*mut u8);
+
+impl SharedPage {
+    fn new() -> Self {
+        // SAFETY: anonymous shared mapping; no file or address is involved.
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                LINE_CAPACITY,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED | libc::MAP_ANON,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(ptr, libc::MAP_FAILED);
+        Self(ptr.cast())
+    }
+
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: the mapping is LINE_CAPACITY bytes long and lives as long as `self`.
+        unsafe { std::slice::from_raw_parts(self.0, LINE_CAPACITY) }
+    }
+}
+
+impl Drop for SharedPage {
+    fn drop(&mut self) {
+        // SAFETY: unmaps the region mapped in `new`.
+        unsafe { libc::munmap(self.0.cast(), LINE_CAPACITY) };
+    }
+}
+
+/// Registers the shared page like a `ProtectedLine`, as the handler sees it.
+fn register_page(page: &SharedPage) {
+    REGION_PTR[0].store(page.0, Ordering::SeqCst);
+    REGION_LEN[0].store(LINE_CAPACITY, Ordering::SeqCst);
+}
+
+fn fill_page(page: &SharedPage) {
+    // SAFETY: the page is LINE_CAPACITY writable bytes.
+    unsafe { page.0.write_bytes(0xA5, LINE_CAPACITY) };
+}
+
+fn deliver(signal: libc::c_int, sigint_status: u8) -> (ChildResult, SharedPage) {
+    let page = SharedPage::new();
+    fill_page(&page);
+    let result = in_child(|| {
+        register_page(&page);
+        let _guard = SignalGuard::install(sigint_status).ok();
+        // SAFETY: raising a signal that the guard handles.
+        unsafe { libc::raise(signal) };
+    });
+    (result, page)
+}
+
+#[test]
+fn signals_zero_the_registered_buffer_and_exit_with_128_plus_signal() {
+    for (signal, status, notice) in [
+        (libc::SIGHUP, 129, "ssh-pass: terminated by SIGHUP\n"),
+        (libc::SIGINT, 130, "ssh-pass: interrupted by SIGINT\n"),
+        (libc::SIGTERM, 143, "ssh-pass: terminated by SIGTERM\n"),
+    ] {
+        let (result, page) = deliver(signal, SIGINT_STATUS);
+
+        assert_eq!(exited_with(&result), Some(status), "signal {signal}");
+        assert_eq!(String::from_utf8_lossy(&result.stderr), notice);
+        assert!(page.bytes().iter().all(|&b| b == 0), "signal {signal}");
+    }
+}
+
+#[test]
+fn sigint_uses_the_configured_status_and_other_signals_do_not() {
+    let (sigint, _page) = deliver(libc::SIGINT, 1);
+    let (sigterm, _page2) = deliver(libc::SIGTERM, 1);
+
+    assert_eq!(exited_with(&sigint), Some(1));
+    assert_eq!(exited_with(&sigterm), Some(143));
+}
+
+#[test]
+fn signal_restores_a_changed_echo_state() {
+    let (mut master, mut slave) = (0, 0);
+    // SAFETY: valid out-pointers; null name, termios and winsize are allowed.
+    let rc = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(rc, 0);
+    let result = in_child(|| {
+        // SAFETY: all-zero is a valid termios; slave is an open terminal.
+        let mut termios: libc::termios = unsafe { std::mem::zeroed() };
+        unsafe { libc::tcgetattr(slave, &mut termios) };
+        let original = termios.c_lflag;
+        termios.c_lflag &= !libc::ECHO;
+        unsafe { libc::tcsetattr(slave, libc::TCSANOW, &termios) };
+        let _watch = watch_echo(slave, original);
+        let _guard = SignalGuard::install(SIGINT_STATUS).ok();
+        unsafe { libc::raise(libc::SIGTERM) };
+    });
+
+    // SAFETY: all-zero is a valid termios; `master` is an open terminal.
+    let mut termios: libc::termios = unsafe { std::mem::zeroed() };
+    unsafe { libc::tcgetattr(master, &mut termios) };
+    // SAFETY: both descriptors came from openpty and are closed once.
+    unsafe {
+        libc::close(master);
+        libc::close(slave);
+    }
+    assert_eq!(exited_with(&result), Some(143));
+    assert_ne!(termios.c_lflag & libc::ECHO, 0, "echo was not restored");
+}
+
+#[test]
+fn handler_zeroing_reaches_a_protected_line_and_drop_unregisters_it() {
+    // Built before the fork; the child works on its private copy of the registry, so
+    // other tests that register lines at the same time cannot disturb the check.
+    let mut line = ProtectedLine::new();
+    line.spare()[..3].copy_from_slice(b"abc");
+    line.advance(3);
+    assert_eq!(line.as_bytes(), b"abc");
+
+    let result = in_child(|| {
+        zero_registered_regions();
+        let zeroed = line.as_bytes() == [0u8; 3];
+        let slot = line.slot;
+        drop(line);
+        let unregistered = REGION_PTR[slot].load(Ordering::SeqCst).is_null()
+            && REGION_LEN[slot].load(Ordering::SeqCst) == 0;
+        // SAFETY: `_exit` is async-signal-safe.
+        unsafe { libc::_exit(if zeroed && unregistered { 0 } else { 3 }) };
+    });
+
+    assert_eq!(exited_with(&result), Some(0));
+}
+
+#[test]
+fn core_limit_helper_sets_the_soft_limit_to_zero() {
+    let result = in_child(|| {
+        let lowered = limit_core_dump().is_ok() && core_soft_limit() == 0;
+        // SAFETY: `_exit` is async-signal-safe.
+        unsafe { libc::_exit(if lowered { 0 } else { 3 }) };
+    });
+
+    assert_eq!(exited_with(&result), Some(0));
+}
+
+fn core_soft_limit() -> libc::rlim_t {
+    let mut limit = libc::rlimit {
+        rlim_cur: 1,
+        rlim_max: 0,
+    };
+    // SAFETY: valid out-pointer.
+    unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut limit) };
+    limit.rlim_cur
+}

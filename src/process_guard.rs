@@ -1,1 +1,251 @@
-//! Placeholder; implemented by a later task (see PLAN.md).
+//! Process-level protection for secrets: core-dump limit (FR-48) and the signal guard
+//! (FR-70 to FR-72). On SIGINT, SIGTERM or SIGHUP the guard zeroes every live `ProtectedLine`,
+//! restores a changed terminal echo state, writes one `ssh-pass: ` stderr line and exits with
+//! 128 plus the signal number, without writing to stdout.
+//!
+//! The handler may only call async-signal-safe functions, so everything it needs lives in
+//! lock-free statics: a small table of registered buffers, the terminal to restore, and the
+//! exit status for SIGINT. The statics are process-wide because signal handlers are.
+
+use std::io;
+use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+
+use zeroize::Zeroize;
+
+/// Longest answer ssh accepts from askpass (C-07) plus the LF that ends it.
+pub const LINE_CAPACITY: usize = 1024;
+/// Registered buffers that can be live at once. Production needs two (the answers of
+/// `add`/`set`, FR-35); the rest is headroom for unit tests that run in parallel.
+const SLOTS: usize = 16;
+/// Exit status for SIGINT when a caller does not choose another one (E-29, E-38).
+pub const SIGINT_STATUS: u8 = 130;
+
+const SIGNALS: [libc::c_int; 3] = [libc::SIGHUP, libc::SIGINT, libc::SIGTERM];
+
+static REGION_PTR: [AtomicPtr<u8>; SLOTS] = [const { AtomicPtr::new(std::ptr::null_mut()) }; SLOTS];
+static REGION_LEN: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS];
+/// Terminal whose ECHO flag the handler restores; -1 when none.
+static ECHO_FD: AtomicI32 = AtomicI32::new(-1);
+/// The terminal's `c_lflag` from before echo was disabled.
+static ECHO_ORIGINAL: AtomicU64 = AtomicU64::new(0);
+static SIGINT_EXIT: AtomicU8 = AtomicU8::new(SIGINT_STATUS);
+
+/// Sets the soft core-dump size limit to 0 so a crash cannot write a secret to disk (FR-48).
+pub fn limit_core_dump() -> io::Result<()> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid out-pointer for the call.
+    if unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    limit.rlim_cur = 0;
+    // SAFETY: `limit` is a valid in-pointer; lowering the soft limit is always permitted.
+    if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// A zeroizing answer buffer of fixed size whose storage the signal handler zeroes (FR-70).
+/// The storage never moves (it is heap allocated once), so the handler can reach it.
+pub struct ProtectedLine {
+    bytes: Box<[u8; LINE_CAPACITY]>,
+    len: usize,
+    slot: usize,
+}
+
+impl ProtectedLine {
+    /// Allocates and registers the buffer.
+    ///
+    /// # Panics
+    /// If more than `SLOTS` lines are live at once. No flow of ssh-pass needs more than two
+    /// (the two answers of `add`/`set`), so this is a programming error.
+    pub fn new() -> Self {
+        let mut bytes = Box::new([0u8; LINE_CAPACITY]);
+        let ptr = bytes.as_mut_ptr();
+        let slot = REGION_PTR
+            .iter()
+            .position(|p| {
+                p.compare_exchange(
+                    std::ptr::null_mut(),
+                    ptr,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                )
+                .is_ok()
+            })
+            .expect("at most SLOTS protected lines are live at once");
+        REGION_LEN[slot].store(LINE_CAPACITY, Ordering::SeqCst);
+        Self {
+            bytes,
+            len: 0,
+            slot,
+        }
+    }
+
+    /// Bytes still free.
+    pub fn remaining(&self) -> usize {
+        LINE_CAPACITY - self.len
+    }
+
+    /// The unused tail, for reading into. Call `advance` with the number of bytes written.
+    pub fn spare(&mut self) -> &mut [u8] {
+        &mut self.bytes[self.len..]
+    }
+
+    pub fn advance(&mut self, count: usize) {
+        assert!(count <= self.remaining(), "advance beyond the buffer");
+        self.len += count;
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+
+    /// Appends the LF that ends an askpass answer and returns the whole answer, ready for one
+    /// `write` (FR-66). A line of at most 1023 bytes always has room for it.
+    pub fn finish_with_lf(&mut self) -> &[u8] {
+        self.spare()[0] = b'\n';
+        self.advance(1);
+        self.as_bytes()
+    }
+}
+
+impl Drop for ProtectedLine {
+    fn drop(&mut self) {
+        // Unregister first so the handler never touches storage that is about to be freed.
+        REGION_LEN[self.slot].store(0, Ordering::SeqCst);
+        REGION_PTR[self.slot].store(std::ptr::null_mut(), Ordering::SeqCst);
+        self.bytes.zeroize();
+    }
+}
+
+/// Makes the handler restore the ECHO flag of terminal `fd` (FR-71). Dropping the watch ends it.
+pub struct EchoWatch {
+    fd: libc::c_int,
+}
+
+/// `original_lflag` is the terminal's `c_lflag` from before echo was disabled.
+pub fn watch_echo(fd: libc::c_int, original_lflag: libc::tcflag_t) -> EchoWatch {
+    #[allow(
+        clippy::useless_conversion,
+        reason = "tcflag_t is u32 on Linux and u64 on macOS; the atomic is u64 on both"
+    )]
+    ECHO_ORIGINAL.store(u64::from(original_lflag), Ordering::SeqCst);
+    ECHO_FD.store(fd, Ordering::SeqCst);
+    EchoWatch { fd }
+}
+
+impl Drop for EchoWatch {
+    fn drop(&mut self) {
+        let _ = ECHO_FD.compare_exchange(self.fd, -1, Ordering::SeqCst, Ordering::SeqCst);
+    }
+}
+
+/// Installed signal handlers for SIGINT, SIGTERM and SIGHUP; dropping restores the defaults.
+pub struct SignalGuard(());
+
+impl SignalGuard {
+    /// Installs the handlers. `sigint_status` is the exit status after SIGINT; SIGHUP and
+    /// SIGTERM always give 129 and 143. Askpass uses `SIGINT_STATUS` while it holds a secret
+    /// and 1 while it reads a delegated answer (E-23).
+    pub fn install(sigint_status: u8) -> io::Result<Self> {
+        SIGINT_EXIT.store(sigint_status, Ordering::SeqCst);
+        for signal in SIGNALS {
+            set_handler(
+                signal,
+                on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
+            )?;
+        }
+        Ok(Self(()))
+    }
+}
+
+impl Drop for SignalGuard {
+    fn drop(&mut self) {
+        for signal in SIGNALS {
+            // Restoring the default cannot fail for a valid signal number.
+            let _ = set_handler(signal, libc::SIG_DFL);
+        }
+    }
+}
+
+fn set_handler(signal: libc::c_int, handler: libc::sighandler_t) -> io::Result<()> {
+    // SAFETY: an all-zero `sigaction` is valid; the fields used are set below.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = handler;
+    // SAFETY: `sa_mask` is a valid sigset_t to initialise. Block all signals inside the handler.
+    unsafe { libc::sigfillset(&mut action.sa_mask) };
+    // SAFETY: `action` is valid for the call; the previous action is not wanted.
+    if unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+extern "C" fn on_signal(signal: libc::c_int) {
+    zero_registered_regions();
+    restore_echo();
+    write_notice(signal);
+    // SAFETY: `_exit` is async-signal-safe and does not run destructors or flush buffers.
+    unsafe { libc::_exit(exit_status(signal)) }
+}
+
+fn exit_status(signal: libc::c_int) -> libc::c_int {
+    if signal == libc::SIGINT {
+        libc::c_int::from(SIGINT_EXIT.load(Ordering::SeqCst))
+    } else {
+        128 + signal
+    }
+}
+
+/// Async-signal-safe: atomics and volatile stores only.
+fn zero_registered_regions() {
+    for slot in 0..SLOTS {
+        let len = REGION_LEN[slot].load(Ordering::SeqCst);
+        let ptr = REGION_PTR[slot].load(Ordering::SeqCst);
+        if ptr.is_null() {
+            continue;
+        }
+        for offset in 0..len {
+            // SAFETY: a registered region is the live storage of a `ProtectedLine` of at least
+            // `len` bytes; `Drop` unregisters it before the storage is freed.
+            unsafe { ptr.add(offset).write_volatile(0) };
+        }
+    }
+    std::sync::atomic::fence(Ordering::SeqCst);
+}
+
+/// Async-signal-safe: `tcgetattr` and `tcsetattr` are plain system calls.
+fn restore_echo() {
+    let fd = ECHO_FD.load(Ordering::SeqCst);
+    if fd < 0 {
+        return;
+    }
+    // SAFETY: all-zero is a valid `termios`; `tcgetattr` fills it in.
+    let mut termios: libc::termios = unsafe { std::mem::zeroed() };
+    // SAFETY: `termios` is a valid out-pointer.
+    if unsafe { libc::tcgetattr(fd, &mut termios) } != 0 {
+        return;
+    }
+    let original = ECHO_ORIGINAL.load(Ordering::SeqCst) as libc::tcflag_t;
+    termios.c_lflag = (termios.c_lflag & !libc::ECHO) | (original & libc::ECHO);
+    // SAFETY: `termios` is a valid in-pointer.
+    unsafe { libc::tcsetattr(fd, libc::TCSANOW, &termios) };
+}
+
+/// Async-signal-safe: one `write` of a static text to stderr; a failed write is ignored.
+fn write_notice(signal: libc::c_int) {
+    let text: &[u8] = match signal {
+        libc::SIGHUP => b"ssh-pass: terminated by SIGHUP\n",
+        libc::SIGINT => b"ssh-pass: interrupted by SIGINT\n",
+        _ => b"ssh-pass: terminated by SIGTERM\n",
+    };
+    // SAFETY: `text` is valid for `text.len()` bytes.
+    unsafe { libc::write(libc::STDERR_FILENO, text.as_ptr().cast(), text.len()) };
+}
+
+#[cfg(test)]
+mod tests;

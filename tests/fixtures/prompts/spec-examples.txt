@@ -1,0 +1,35 @@
+# Client version tag: spec-examples (hand-authored from the examples of the prompt rule).
+# Recorded fixtures of real clients live next to this file as openssh-<version>-sshd-*.txt.
+#
+# One prompt per line:  <class> <hint> "<prompt>"
+#   class   password | other   (the expected classification)
+#   hint    value of SSH_ASKPASS_PROMPT: - (unset), "" (empty), or the value itself
+#   prompt  in double quotes; escapes: \\ \" \r \n \t
+
+# Password prompts
+password - "admin@10.0.0.1's password: "
+password - "(admin@10.0.0.1) Password: "
+password - "Password:"
+password - "Password for admin@fw.lan:"
+password - "PASSWORD:  \r\n"
+password "" "Password: "
+
+# Other prompts
+other - "Enter passphrase for key '/home/a/.ssh/id_ed25519': "
+other - "(admin@h) Verification code: "
+other - "Are you sure you want to continue connecting (yes/no/[fingerprint])? "
+other - "Are you sure you want to continue connecting (yes/no)? "
+other - "Please type 'yes', 'no' or the fingerprint: "
+other - "New password: "
+other - "Retype new password: "
+other - "Current password: "
+other - "(current) UNIX password: "
+other - "Enter admin@h's new password: "
+other - "Password for 'https://alice@github.com': "
+other - "Enter PIN for ED25519-SK key /k: "
+other - "Confirm user presence for key ED25519-SK SHA256:abc"
+
+# Hints make every prompt an other prompt
+other confirm "Password:"
+other none "Confirm user presence for key ED25519-SK SHA256:abc"
+other confirm "admin@10.0.0.1's password: "
