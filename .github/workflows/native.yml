@@ -4,8 +4,8 @@ name: native
 #   macOS: SC-64, SC-86 with a temporary default keychain  -> tests/native_keychain.rs (T-04)
 #   Linux: SC-65, SC-87 under dbus-run-session + gnome-keyring-daemon --unlock
 #                                                          -> tests/native_secret_service.rs (T-05)
-# Each test step skips cleanly (with a notice) until its test target exists. No secrets are used;
-# the keychain / keyring passwords below are generated per run and are throwaway.
+# Missing test targets fail the job on purpose (T-04 and T-05 land before the first push). No secrets
+# are used; the keyring password below is a throwaway.
 
 on:
   pull_request:
@@ -32,36 +32,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
-      - name: skip notice
-        if: hashFiles('tests/native_keychain.rs') == ''
-        run: echo "::notice::tests/native_keychain.rs does not exist yet (T-04); macOS native job skipped."
-      - name: create temporary default keychain
-        if: hashFiles('tests/native_keychain.rs') != ''
-        run: |
-          set -euo pipefail
-          kc="$RUNNER_TEMP/ssh-pass-ci.keychain-db"
-          pw="$(uuidgen)"
-          echo "::add-mask::$pw"
-          security create-keychain -p "$pw" "$kc"
-          security set-keychain-settings -t 3600 -u "$kc"   # no auto-lock timeout during the run
-          security unlock-keychain -p "$pw" "$kc"
-          security default-keychain -d user -s "$kc"
-          security list-keychains -d user -s "$kc"
-          # Contract for tests/native_keychain.rs: SC-86 locks this keychain itself.
-          echo "SSH_PASS_CI_KEYCHAIN=$kc" >> "$GITHUB_ENV"
-          echo "SSH_PASS_CI_KEYCHAIN_PASSWORD=$pw" >> "$GITHUB_ENV"
       - name: build
-        if: hashFiles('tests/native_keychain.rs') != ''
         run: cargo test --locked --test native_keychain --no-run
+      # The test guard (tests/common/keychain_guard.rs, T-04) creates, switches to and restores its
+      # own temporary keychain; it refuses to run unless SSH_PASS_NATIVE_TESTS=1.
       - name: native keychain tests (SC-64, SC-86)
-        if: hashFiles('tests/native_keychain.rs') != ''
+        env:
+          SSH_PASS_NATIVE_TESTS: "1"
         run: cargo test --locked --test native_keychain -- --ignored --test-threads=1
-      - name: remove temporary keychain
-        if: always() && hashFiles('tests/native_keychain.rs') != ''
-        run: |
-          if [ -n "${SSH_PASS_CI_KEYCHAIN:-}" ]; then
-            security delete-keychain "$SSH_PASS_CI_KEYCHAIN" || true
-          fi
 
   linux-secret-service:
     runs-on: ubuntu-24.04
@@ -73,19 +51,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
-      - name: skip notice
-        if: hashFiles('tests/native_secret_service.rs') == ''
-        run: echo "::notice::tests/native_secret_service.rs does not exist yet (T-05); Linux native job skipped."
       - name: install gnome-keyring and D-Bus
-        if: hashFiles('tests/native_secret_service.rs') != ''
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gnome-keyring dbus dbus-user-session libsecret-tools
       - name: build
-        if: hashFiles('tests/native_secret_service.rs') != ''
         run: cargo test --locked --test native_secret_service --no-run
       - name: Secret Service tests under dbus-run-session (SC-65, SC-87)
-        if: hashFiles('tests/native_secret_service.rs') != ''
+        env:
+          SSH_PASS_NATIVE_TESTS: "1"
         run: |
           set -euo pipefail
           inner="$RUNNER_TEMP/in-session.sh"

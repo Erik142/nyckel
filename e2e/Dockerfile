@@ -5,18 +5,19 @@ FROM debian:bookworm-slim
 # pam_loginuid needs the audit capability, which containers lack: make it optional.
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      bash openssh-server openssh-client libpam-modules openssl \
+      bash perl-base openssh-server openssh-client libpam-modules \
  && rm -rf /var/lib/apt/lists/* \
  && sed -i 's/^session[[:space:]]\+required[[:space:]]\+pam_loginuid.so/session optional pam_loginuid.so/' /etc/pam.d/sshd \
  && mkdir -p /run/sshd /var/log/e2e
 
 # Users and fixed passwords (spec fixture). chpasswd has a 1024-byte line limit, so the 1023-byte
-# password of longuser is hashed with openssl and set with usermod -p instead.
+# password of longuser is hashed with perl's crypt() (glibc SHA-512, no length cap; `openssl passwd`
+# truncates at 256 bytes) and set with usermod -p instead. probe.sh re-verifies the stored hash.
 RUN useradd -m -s /bin/bash admin \
  && useradd -m -s /bin/bash jumpuser \
  && useradd -m -s /bin/bash longuser \
  && printf 'admin:canary-7f3a9c\njumpuser:jump-pw-1\n' | chpasswd \
- && usermod -p "$(head -c 1023 /dev/zero | tr '\0' a | openssl passwd -6 -stdin)" longuser
+ && usermod -p "$(perl -e 'print crypt("a" x 1023, q{$6$e2esalt$})')" longuser
 
 COPY sshd/ /etc/sshd-e2e/
 COPY entrypoint.sh /usr/local/bin/e2e-entrypoint

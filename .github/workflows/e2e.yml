@@ -39,12 +39,12 @@ jobs:
       - name: container probe (placeholder until T-12)
         run: e2e/probe.sh
       - name: E2E tests SC-78..SC-83 (skipped until T-12 adds tests/e2e.rs)
-        if: hashFiles('tests/e2e.rs') != ''
+        if: hashFiles('tests/e2e.rs') != ''  # TODO(T-12): remove guard
         env:
           SSH_PASS_E2E: "1"
         run: cargo test --locked --features test-backend --test e2e -- --ignored --test-threads=1
       - name: skip notice
-        if: hashFiles('tests/e2e.rs') == ''
+        if: hashFiles('tests/e2e.rs') == ''  # TODO(T-12): remove guard
         run: echo "::notice::tests/e2e.rs does not exist yet (T-12); only the container probe ran."
       - name: upload sshd logs
         if: failure()

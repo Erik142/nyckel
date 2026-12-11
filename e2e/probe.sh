@@ -49,6 +49,14 @@ for s in pw ki jump; do
     cfg="cfg_$s"; check "sshd-$s: loglevel VERBOSE" has "${!cfg}" 'loglevel VERBOSE'
 done
 
+# 2b. longuser's stored hash must verify for exactly 1023 'a' and not for a 256-byte prefix.
+hash_matches() { # hash_matches <count>
+    docker exec "$container" perl -e '$h = (getpwnam("longuser"))[1]; exit(crypt("a" x $ARGV[0], $h) eq $h ? 0 : 1)' "$1"
+}
+check "longuser hash verifies for 1023 x a"    hash_matches 1023
+hash_rejects() { ! hash_matches "$1"; }
+check "longuser hash rejects 256 x a"          hash_rejects 256
+
 # 3. Users and fixed passwords, through SSH_ASKPASS (OpenSSH >= 8.4 honours SSH_ASKPASS_REQUIRE).
 askpass="$(mktemp)"
 trap 'rm -f "$askpass"' EXIT
