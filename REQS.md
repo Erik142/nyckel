@@ -1,13 +1,13 @@
 ## Feature: Supply SSH passwords from the OS secret store (ssh-pass v0.1 MVP)
 status:            ready
 priority:          must
-version:           1.7
+version:           1.8
 quality-pillars:   5,4,3,4,3,4,4,5
 quality-reviewed:  2026-12-11
 
 ### Problem Statement
 
-Operators who administer SSH hosts that accept only password authentication (network devices, appliances, hosts where keys cannot be installed) re-type the password for every `ssh`, `scp`, `sftp`, `rsync` or `git` connection, or use `sshpass`, which exposes the password in process arguments, an environment variable or a file. ssh-pass v0.1 lets an operator run OpenSSH and OpenSSH-based tools with the password taken from the operating system's secret store (macOS Keychain, Linux Secret Service), without the password appearing in process arguments, environment variables, files or logs. Each connection gets at most one password attempt with the stored secret: ssh-pass releases the secret at most once per ssh process and stops that ssh process if it asks for a password again (FR-23, BR-13). The single exception is when the operating system refuses to stop that ssh process (E-37); ssh then sends one empty response. A wrong stored password therefore cannot cause repeated login attempts or behave like password guessing.
+Operators who administer SSH hosts that accept only password authentication (network devices, appliances, hosts where keys cannot be installed) re-type the password for every `ssh`, `scp`, `sftp`, `rsync` or `git` connection, or use `sshpass`, which exposes the password in process arguments, an environment variable or a file. ssh-pass v0.1 lets an operator run OpenSSH and OpenSSH-based tools with the password taken from the operating system's secret store (macOS Keychain, Linux Secret Service), without the password appearing in process arguments, environment variables, files or logs. Each connection gets at most one password attempt with the stored secret: ssh-pass releases the secret at most once per ssh process and stops that ssh process if it asks for a password again (FR-23, BR-13). There are two exceptions, in each of which ssh sends one empty response: the operating system refuses to stop that ssh process (E-37), or a handled signal ends ssh-pass during a release and that ssh process does not end on the SIGTERM that ssh-pass sends it (FR-94, A-21). A wrong stored password therefore cannot cause repeated login attempts or behave like password guessing.
 
 Source: `FEATURES.md`, section "MVP (v0.1)" items 1-8. Later phases (v0.2, v0.3, nice-to-have) and the Non-goals are listed under Out of Scope.
 
@@ -36,7 +36,7 @@ Source: the OpenSSH 10.6p1 and 8.4p1 portable sources, read on 2026-12-11. The E
 - A-01: The problem statement above is derived from FEATURES.md (mechanism and item 7); it is not stated there verbatim.
 - A-02 (decided, Q1): A malicious process running as the same OS user is outside the v0.1 threat model. v0.1 guards against accidental release only (BR-03, BR-04). Residual risk: any same-user process can start `ssh` with ssh-pass as askpass against a server it controls and receive the secret.
 - A-03 (decided, Q2): ssh-pass-specific exit codes (BR-09) apply only to failures detected before exec and to management commands. An authentication failure is reported by `ssh` itself (exit status 255). When ssh-pass aborts the connection, ssh terminates by SIGTERM (shell status 143) or by SIGKILL (shell status 137).
-- A-04 (decided, Q3): A second password prompt from the same ssh process, or a backend failure at prompt time, triggers the abort action (BR-13). The abort terminates the requesting ssh process so that no empty or repeated password reaches the server.
+- A-04 (decided, Q3): A second password prompt from the same ssh process, or a backend failure at prompt time, triggers the abort action (BR-13). The abort terminates the requesting ssh process so that no empty or repeated password reaches the server. Exceptions with one empty response: E-37 and A-21.
 - A-05 (decided, Q4): Only the outermost ssh process started under the wrapper receives the secret (BR-04). ssh processes started by another ssh (ProxyJump, ProxyCommand) are delegated to the operator. In generic mode, every outermost ssh process the command starts receives the secret, one attempt each. The secret is not tied to a host: if the command connects to a server other than the intended one, that server receives the password. Decision (1.5): the README documents generic (`--`) mode as for trusted commands only (section "Generic mode (`--`): trusted commands only"); binding an entry to a host is deferred to v0.2 (Out of Scope).
 - A-06 (decided, Q5): Password prompt forms are the three listed in BR-03.
 - A-07 (decided, Q6): Entry management semantics are as in FR-31 to FR-37 and FR-63, FR-64 (`add` refuses to overwrite, `set` creates or replaces, `rm` without confirmation, `ls` without arguments, no command prints a secret).
@@ -52,6 +52,7 @@ Source: the OpenSSH 10.6p1 and 8.4p1 portable sources, read on 2026-12-11. The E
 - A-18 (accepted residual risk, FR-70): in askpass mode, one transient copy of a secret is held in a buffer that the signal handler of FR-70 does not zero: the buffer returned by the backend read, from the moment the read returns until its content has been copied into the signal-registered release buffer and the buffer has been zeroed. A handled signal (BR-20) in this window still ends the process per FR-72, FR-80 and FR-81, but leaves that copy unzeroed. Mitigation: core dumps are disabled (FR-48), on Linux the process memory is closed to non-root processes of the same user (FR-75), and the handler ends the process with `_exit`, so the copy does not reach a core dump. FR-76 does not cover this buffer, so its memory page can be written to swap and can remain in the swap area after the process has ended. On the success path and every error path the copy is zeroed (FR-47). Documented limitation of v0.1. (Former part (b), closed in 1.5, is under Retired IDs.)
 - A-19 (transition, NFR-07): the recorded OpenSSH prompt fixtures (SC-85) are committed after the first nightly run. Until then, SC-27 classifies only the hand-authored fixture built from the BR-03 examples (`tests/fixtures/prompts/spec-examples.txt`).
 - A-20 (accepted, FR-79): on macOS, the Keychain's duplicate check is assumed to hold between concurrent `SecItemAdd` calls for the same service and account. v0.1 does not test concurrent `add` on macOS.
+- A-21 (accepted residual risk, FR-94): a handled signal in the release state (BR-22 a) ends the bound ssh process R with SIGTERM only, without the SIGKILL escalation of BR-13 f, because the signal handler ends ssh-pass at once instead of waiting for R. An R that does not end on SIGTERM (SIGTERM ignored, C-14) or that ssh-pass fails to signal continues with an empty answer (C-07) and sends one empty response. Without a pidfd (macOS, Linux before 5.3) the window of A-16 between the parent check and `kill` also applies.
 
 #### Terms
 | Term | Meaning |
@@ -80,6 +81,7 @@ Source: the OpenSSH 10.6p1 and 8.4p1 portable sources, read on 2026-12-11. The E
 | Signal-protected state | Defined by BR-22. |
 | Process hardening | Setting the core-dump size limit to 0 (FR-48) and, on Linux, closing the process memory to non-root processes of the same user (FR-75). |
 | Concurrent | Two invocations are concurrent if their lifetimes overlap: one starts before the other has exited. |
+| Terminal answer | The line read from `/dev/tty` for a delegated prompt (FR-27). It can be a key passphrase or a password, so ssh-pass holds it in the same protected buffer type as a secret: FR-47, FR-76 and FR-91 apply to it. It is not a secret of an entry: it is never stored, and "Secret in memory" does not cover it. |
 
 ### Actors
 | Actor | Human/System | Description |
@@ -137,11 +139,18 @@ Askpass mode
 - FR-23 [Must]: If a password prompt arrives from a bound ssh process that already has a release record, then ssh-pass shall perform the abort action (BR-13) without reading the backend.
 - FR-24 [Must]: If reading the secret for FR-21 fails (E-15 to E-18), then ssh-pass shall perform the abort action (BR-13) with a reason that names the failure.
 - FR-58 [Must]: If creating the release record (FR-22) fails (E-19), then ssh-pass shall perform the abort action (BR-13) without reading the backend.
-- FR-86 [Must]: If the process hardening (FR-48, FR-75) fails in askpass mode and the prompt is a password prompt from the bound ssh process, then ssh-pass shall perform the abort action (BR-13) with the reason of E-42, without creating a release record and without reading the backend. FR-86 takes precedence over FR-21, FR-23, FR-24 and FR-58.
-- FR-87 [Must]: If the process hardening (FR-48, FR-75) fails in askpass mode and FR-86 does not apply, then ssh-pass shall exit 1 without writing to stdout, before starting the original askpass or opening `/dev/tty` (E-44).
-- FR-88 [Must]: If the signal handlers of BR-20 cannot be installed for a release (BR-22 a), then ssh-pass shall perform the abort action (BR-13) with the reason of E-45, without creating a release record and without reading the backend.
-- FR-89 [Must]: If the signal handlers of BR-20 cannot be installed for terminal delegation (BR-22 c), then ssh-pass shall exit 1 without writing to stdout or to `/dev/tty` (E-46).
-- FR-25 [Must]: When the prompt is an other prompt or the requesting process is not the bound ssh process, and a usable original askpass exists, ssh-pass shall run the program in `SSH_PASS_ORIG_ASKPASS` with the prompt as its only argument and with the environment ssh-pass received (including `SSH_ASKPASS_PROMPT`). Exception: FR-87.
+- FR-86 [Must]: If the process hardening (FR-48, FR-75) fails in askpass mode and the prompt is a password prompt from the bound ssh process, then ssh-pass shall perform the abort action (BR-13) with the reason of E-42. Precedence: BR-24.
+- FR-87 [Must]: If the process hardening (FR-48, FR-75) fails in askpass mode and FR-86 does not apply, then ssh-pass shall exit 1 without writing to stdout (E-44).
+- FR-97 [Must] (split from FR-87 in 1.8): If FR-87 applies, then ssh-pass shall exit before starting the original askpass and before opening `/dev/tty`.
+- FR-88 [Must]: If the signal handlers of BR-20 cannot be installed for a release (BR-22 a), then ssh-pass shall perform the abort action (BR-13) with the reason of E-45. Precedence: BR-24.
+- FR-95 [Must] (split from FR-86 and FR-88 in 1.8): If FR-86 or FR-88 applies, then ssh-pass shall not create a release record.
+- FR-96 [Must] (split from FR-86 and FR-88 in 1.8): If FR-86 or FR-88 applies, then ssh-pass shall not read the backend.
+- FR-89 [Must]: If the signal handlers of BR-20 cannot be installed for terminal delegation (BR-22 c), then ssh-pass shall exit 1 without writing to stdout (E-46).
+- FR-98 [Must] (split from FR-89 in 1.8): If FR-89 applies, then ssh-pass shall write nothing to `/dev/tty`.
+- FR-93 [Must]: If a handled signal (BR-20) arrives while ssh-pass performs the abort action (BR-13), then ssh-pass shall hold the signal until the abort action has completed (BR-13 g) (E-48).
+- FR-94 [Must]: If ssh-pass receives a handled signal (BR-20) in the release state (BR-22 a) while the bound ssh process R is still its parent process, then ssh-pass shall send SIGTERM to R before exiting (E-38).
+- FR-25 [Must]: When the prompt is an other prompt or the requesting process is not the bound ssh process, and a usable original askpass exists, ssh-pass shall run the program in `SSH_PASS_ORIG_ASKPASS` with the prompt as its only argument. Exception: FR-87.
+- FR-101 [Must] (split from FR-25 in 1.8): When ssh-pass runs the original askpass program (FR-25), ssh-pass shall pass it the environment ssh-pass received, including `SSH_ASKPASS_PROMPT`.
 - FR-26 [Must]: When delegating to the original askpass program, ssh-pass shall copy that program's stdout to its own stdout unchanged.
 - FR-51 [Must]: When delegating to the original askpass program, ssh-pass shall exit with that program's exit status.
 - FR-27 [Must]: When the prompt is an other prompt or the requesting process is not the bound ssh process, and no usable original askpass exists, ssh-pass shall write the line read from `/dev/tty` (FR-53), followed by LF, to stdout, unless FR-73, FR-87 or FR-89 applies.
@@ -152,13 +161,14 @@ Askpass mode
 - FR-83 [Must] (split from FR-78 in 1.7): If ssh-pass refuses a terminal answer under FR-73, then ssh-pass shall not read input typed after the LF of that line.
 - FR-28 [Must]: When reading from `/dev/tty` for FR-27, ssh-pass shall disable terminal echo, except where FR-68 applies.
 - FR-68 [Should]: When the prompt is a host-key confirmation prompt (BR-06), ssh-pass shall read the terminal answer of FR-27 with echo enabled.
-- FR-29 [Should]: When `SSH_ASKPASS_PROMPT` equals `none` and no usable original askpass exists, ssh-pass shall write the display form (BR-21) of the prompt and LF to `/dev/tty` without reading input and without writing to stdout. Exceptions: FR-87, FR-89.
+- FR-29 [Should]: When `SSH_ASKPASS_PROMPT` equals `none` and no usable original askpass exists, ssh-pass shall write the display form (BR-21) of the prompt and LF to `/dev/tty`. Exceptions: FR-87, FR-89.
+- FR-102 [Should] (split from FR-29 in 1.8): Under the conditions of FR-29, ssh-pass shall neither read input nor write to stdout.
 - FR-30 [Must]: ssh-pass shall not create, modify or delete a release record for a delegated prompt (except removal of stale records under BR-10 d).
 
 Entry management
 - FR-31 [Must]: When `ssh-pass add <entry>` runs and the entry does not exist, ssh-pass shall store the secret read per FR-35/FR-36 as a new entry in the `ssh-pass` namespace.
-- FR-79 [Must]: If two or more `ssh-pass add <entry>` calls for the same entry run concurrently, then at most one of them shall store its secret and exit 0. If none of them stores, all calls exit 7 and nothing is stored (fail closed, permitted); a later `add` then stores.
-- FR-84 [Must] (split from FR-79 in 1.7): Under the condition of FR-79, every call that does not store its secret shall exit 7.
+- FR-79 [Must]: If two or more `ssh-pass add <entry>` calls for the same entry run concurrently, then at most one of them shall store its secret. None storing is permitted (fail closed).
+- FR-84 [Must] (split from FR-79 in 1.7, qualified in 1.8): Under the condition of FR-79, every call that has read a valid secret (BR-07), meets no other error case and does not store its secret shall exit 7.
 - FR-85 [Must] (split from FR-79 in 1.7): Under the condition of FR-79, a call that exits 7 shall leave no item of its own in the backend.
 - FR-32 [Must]: When `ssh-pass set <entry>` runs, ssh-pass shall store the secret read per FR-35/FR-36 under the entry, replacing an existing secret if present.
 - FR-33 [Must]: When `ssh-pass rm <entry>` runs and the entry exists, ssh-pass shall delete the entry.
@@ -183,18 +193,20 @@ Secret hygiene
 - FR-44 [Must]: ssh-pass shall not place a secret in its own environment or in the environment of any process it starts.
 - FR-45 [Must]: ssh-pass shall not write a secret to any file outside the backend's own storage, including release records and temporary files.
 - FR-46 [Must]: ssh-pass shall not write a secret to stderr, and shall write a secret to stdout only as a release (FR-21).
-- FR-47 [Must]: ssh-pass shall overwrite with zero bytes every buffer allocated by its own code that held a secret (including both terminal answers of FR-35) before the buffer is released, on the success path and on every error path. Memory inside OS libraries (Security.framework, libsecret, D-Bus) is outside this requirement.
+- FR-47 [Must]: ssh-pass shall overwrite with zero bytes every buffer allocated by its own code that held a secret (including both answers of FR-35) or a terminal answer (FR-27) before the buffer is released, on the success path and on every error path. Memory inside OS libraries (Security.framework, libsecret, D-Bus) is outside this requirement.
 - FR-48 [Must]: In askpass mode and in `add` and `set`, ssh-pass shall set its core-dump size limit to 0 before reading a secret. Failure: FR-86, FR-87 (askpass mode), FR-92 (`add`/`set`).
 - FR-75 [Must]: On Linux, in askpass mode and in `add` and `set`, ssh-pass shall deny non-root processes of the same user read access to its memory, from before it reads a secret until it exits. Failure: FR-86, FR-87 (askpass mode), FR-92 (`add`/`set`).
-- FR-92 [Must]: If, in `add` or `set`, the process hardening (FR-48, FR-75) fails or the signal handlers of BR-20 cannot be installed, then ssh-pass shall exit 1, storing nothing, before writing a prompt of FR-35 or reading input (E-43).
-- FR-76 [Should]: In askpass mode and in `add` and `set`, ssh-pass shall ask the operating system to exclude from swap every buffer that holds a secret, except the A-18 transient copy.
+- FR-92 [Must]: If, in `add` or `set`, the process hardening (FR-48, FR-75) fails or the signal handlers of BR-20 cannot be installed, then ssh-pass shall exit 1 before writing a prompt of FR-35 or reading input (E-43).
+- FR-100 [Must] (split from FR-92 in 1.8): If FR-92 applies, then ssh-pass shall store nothing.
+- FR-76 [Should]: In askpass mode and in `add` and `set`, ssh-pass shall ask the operating system to exclude from swap every buffer that holds a secret or a terminal answer (FR-27), except the A-18 transient copy.
 - FR-77 [Should]: If the operating system refuses a request of FR-76, then ssh-pass shall continue as if the request had succeeded, without a stderr line and without a change of exit status.
 - FR-70 [Must]: If ssh-pass receives a handled signal (BR-20) while a secret is in memory (askpass mode, `add`, `set`), then ssh-pass shall zero the buffers of FR-47 before exiting. Exception: in askpass mode, the buffer returned by the backend read, from the moment the read returns until its content has been copied into the signal-registered release buffer (accepted residual risk A-18). Error case: E-38; handler setup failure: FR-88, FR-89, FR-92.
 - FR-71 [Must]: If ssh-pass receives a handled signal (BR-20) while it has terminal echo disabled (FR-28, FR-63), then ssh-pass shall restore the terminal echo state before exiting.
 - FR-72 [Must]: If ssh-pass receives a handled signal (BR-20) in the signal-protected state of a release or of `add`/`set` (BR-22 a, b), then ssh-pass shall exit with status 128 plus the signal number (SIGHUP 129, SIGINT 130, SIGQUIT 131, SIGTERM 143).
 - FR-80 [Must] (split from FR-72 in 1.7, extended to BR-22 c): If ssh-pass receives a handled signal (BR-20) in a signal-protected state (BR-22), then ssh-pass shall write the stderr line of BR-20 c before exiting.
 - FR-81 [Must] (split from FR-72 in 1.7): If ssh-pass receives a handled signal (BR-20) in the signal-protected state of a release or of `add`/`set` (BR-22 a, b), then ssh-pass shall exit without storing or releasing the secret.
-- FR-90 [Must]: If ssh-pass receives a handled signal (BR-20) during terminal delegation (BR-22 c), then ssh-pass shall exit without writing to stdout, with status 1 for SIGINT and 128 plus the signal number for SIGHUP (129), SIGQUIT (131) and SIGTERM (143).
+- FR-90 [Must]: If ssh-pass receives a handled signal (BR-20) during terminal delegation (BR-22 c), then ssh-pass shall exit with status 1 for SIGINT and 128 plus the signal number for SIGHUP (129), SIGQUIT (131) and SIGTERM (143).
+- FR-99 [Must] (split from FR-90 in 1.8): If ssh-pass receives a handled signal (BR-20) during terminal delegation (BR-22 c), then ssh-pass shall write nothing to stdout.
 - FR-91 [Must]: If ssh-pass receives a handled signal (BR-20) during terminal delegation (BR-22 c), then ssh-pass shall zero the buffer that holds the terminal answer before exiting.
 
 Rationale (informative; moved out of the requirements in 1.7)
@@ -202,6 +214,13 @@ Rationale (informative; moved out of the requirements in 1.7)
 - FR-73: OpenSSH reads at most 1023 bytes of an askpass answer (C-07), so a longer answer would reach the server cut short; the same limit applies to secrets (BR-07).
 - FR-78, FR-83: an unread tail of a refused line stays in the terminal's input queue and reaches the next process that reads the terminal, such as the operator's shell, which would run it as a command.
 - FR-86, FR-88: an exit 1 would make ssh send an empty password (C-07); the abort keeps the one-attempt guarantee of the Problem Statement (A-04).
+- FR-80: the line tells the operator that ssh-pass, not the server, ended the attempt.
+- FR-81: a handled signal is a request to stop; storing or releasing after it would complete an action the operator or the system has cancelled.
+- FR-89, FR-98: without the handlers, a signal after the prompt was written would leave echo disabled (FR-71 cannot run) and the typed answer unzeroed (FR-91); refusing before the first write leaves the terminal unchanged.
+- FR-90: SIGINT during a terminal read is the operator pressing Ctrl-C at the prompt. It declines the prompt like end of input (E-23) and is reported as an askpass failure (exit 1); 130 stays reserved for an interruption while a secret of an entry is in memory (FR-72). SIGHUP, SIGQUIT and SIGTERM come from outside the prompt (hang-up, kill), so their 128 + n status tells the caller which signal ended ssh-pass.
+- FR-91, FR-99: the terminal answer can be a key passphrase or a password (Terms), so it is zeroed like a secret and never written after the signal.
+- FR-92, FR-100: without the hardening a crash during input could write the secret to a core dump; without the handlers a signal during input would leave echo disabled and the input unzeroed. Exiting before the first prompt means the operator has typed nothing.
+- FR-93, FR-94: ssh waits for askpass (C-12); if askpass dies of a signal before ssh has been stopped, ssh receives no answer and sends an empty password (C-07).
 - BR-20 a: an ignored signal cannot end the process, so it exposes no secret and leaves the echo state unchanged; replacing an ignore set by the caller (for example `nohup` or a background job) would turn a deliberately ignored signal into a termination.
 
 Retired IDs (kept for traceability; numbers are not reused)
@@ -262,7 +281,7 @@ Retired IDs (kept for traceability; numbers are not reused)
   d. During every askpass invocation, ssh-pass deletes a record only when its process is affirmatively gone, that is, if and only if one of the following holds: (1) the operating system reports that no process with the record's PID exists; (2) the process with that PID has a start time (BR-15) different from the record's; (3) the record's boot ID differs from the current boot ID (BR-18), both being readable and non-empty. If the process lookup is inconclusive (any other failure, such as permission denied, resource exhaustion or unparsable data) and (3) does not hold, the record is kept (fail closed: deleting the record of a live process would allow a second release, BR-05). A record whose file name does not parse is kept. If the record directory fails the checks of b., no record is deleted. "No such process" is defined per platform in DN-04.
 - BR-11: One wrapper invocation uses exactly one entry (the `--pass` value). In askpass mode ssh-pass reads only the entry named by `SSH_PASS_ENTRY`.
 - BR-12: Reserved words that never select askpass mode: `ls`, `-h`, `--help`, `-V`, `--version`. These are exactly the single-argument invocations that are valid outside askpass mode. Every other single argument, including `add`, `set`, `rm`, `--pass` and `--pass=<entry>`, selects askpass mode when `SSH_PASS_ENTRY` is non-empty (FR-01); it is then classified as a prompt (BR-03), for these examples as an other prompt, and delegated (FR-25, FR-27, FR-29).
-- BR-13: The abort action, performed in this order:
+- BR-13: The abort action, performed in this order, with SIGINT, SIGTERM, SIGHUP and SIGQUIT blocked from before a. until the exit of g. (FR-93):
   a. Write one stderr line `ssh-pass: <reason> (entry '<entry>'); aborting connection`, where `<entry>` is the value of `SSH_PASS_ENTRY` in display form (BR-21, including g).
   b. Close stdout without writing to it.
   c. Identity check: R still matches only if the askpass process's parent PID equals R and R's start time (BR-15) equals the value recorded by FR-20. If R does not match, write `ssh-pass: ssh process <R> already gone; no signal sent` to stderr and continue with g.
@@ -295,11 +314,18 @@ Retired IDs (kept for traceability; numbers are not reused)
   g. In the abort line (BR-13 a), LF is also shown in caret form (`^J`), so that the diagnostic stays one line.
   Prompt classification (BR-03, BR-06) and the argument passed to the original askpass (FR-25) use the raw prompt bytes, never the display form.
 - BR-22: Signal-protected states, in which ssh-pass catches handled signals (BR-20):
-  a. Release: from the signal-handler setup that follows the binding decision (FR-20) for a password prompt from the bound ssh process and precedes the release-record creation (FR-22), until the release (FR-21) or the abort (BR-13) that follows has completed.
+  a. Release: from the successful signal-handler setup that follows the binding decision (FR-20) for a password prompt from the bound ssh process and precedes the release-record creation (FR-22), until the release (FR-21) has completed or an abort (BR-13) begins. In this state a handled signal also ends R (FR-94).
   b. `add`/`set`: from the signal-handler setup that follows the process hardening (FR-48, FR-75) and precedes the first prompt of FR-35 or the first read of stdin (FR-36), until the backend write has returned.
   c. Terminal delegation: from the signal-handler setup directly after `/dev/tty` has been opened for FR-27 or FR-29, until the answer has been written to stdout (FR-27), the notice has been written to `/dev/tty` (FR-29), or the delegation has failed.
-  Outside these states, SIGINT, SIGTERM, SIGHUP and SIGQUIT keep the disposition ssh-pass inherited. The abort of FR-86 runs outside every signal-protected state.
+  Outside these states and outside an abort, SIGINT, SIGTERM, SIGHUP and SIGQUIT keep the disposition ssh-pass inherited. Every abort (BR-13), including those of FR-86 and FR-88, runs outside the signal-protected states, with the handled signals blocked (FR-93).
 - BR-23: Session-bus address rule (FR-74): `DBUS_SESSION_BUS_ADDRESS` passes if and only if it is unset, empty, or a `;`-separated list of one or more addresses that all start with `unix:`.
+- BR-24: Order of the askpass checks for a password prompt from the bound ssh process. The first check that fails decides; no later step runs:
+  1. Process hardening (FR-48, FR-75): failure -> FR-86 (E-42).
+  2. Signal-handler setup (BR-22 a): failure -> FR-88 (E-45).
+  3. `SSH_PASS_ENTRY` against BR-02: violation -> FR-24 (E-18).
+  4. Release-record creation (FR-22): an existing record -> FR-23 (E-14); any other failure -> FR-58 (E-19).
+  5. Backend read: failure -> FR-24 (E-15 to E-17).
+  Then the release (FR-21).
 
 ### Inputs
 | Name | Type | Required | Constraints |
@@ -343,7 +369,7 @@ Retired IDs (kept for traceability; numbers are not reused)
 ### Error Cases
 | ID | Condition | Expected behaviour |
 |---|---|---|
-| E-01 | Arguments match no mode, or `--pass` has no value | Usage message on stderr, exit 2; no backend access, no program started |
+| E-01 | FR-01 does not apply (`SSH_PASS_ENTRY` unset or empty, a reserved word, or other than exactly one argument), and the arguments match no other mode or `--pass` has no value | Usage message on stderr, exit 2; no backend access, no program started |
 | E-02 | Entry name violates BR-02 (wrapper, `add`, `set`, `rm`) | Exit 2 before version check and backend access |
 | E-03 | Plain wrapper mode with no argument after the entry name | Exit 2; `ssh` not started |
 | E-04 | Generic mode with no argument after `--` | Exit 2 |
@@ -380,16 +406,17 @@ Retired IDs (kept for traceability; numbers are not reused)
 | E-35 | Abort: R ignores or blocks SIGTERM | SIGKILL after 2000 ms (BR-13 f); askpass exits 1 |
 | E-36 | Abort: R is gone or its identity changed before a signal is sent | No signal sent, stderr line, exit 1 (BR-13 c) |
 | E-37 | Abort: sending SIGTERM or SIGKILL fails | Stderr line `could not stop ssh process`, exit 1; R continues with an empty answer (C-07) |
-| E-38 | A handled signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT; BR-20) in the signal-protected state of a release or of `add`/`set` (BR-22 a, b) | Buffers that hold a secret zeroed (except the A-18 transient copy), echo restored if disabled, stderr line of BR-20 c, nothing stored or released, exit 128 + signal number (FR-70 to FR-72, FR-80, FR-81). A signal that was ignored when ssh-pass started stays ignored (BR-20 a) |
+| E-38 | A handled signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT; BR-20) in the signal-protected state of a release or of `add`/`set` (BR-22 a, b) | Buffers that hold a secret zeroed (except the A-18 transient copy), echo restored if disabled, stderr line of BR-20 c, nothing stored or released, exit 128 + signal number (FR-70 to FR-72, FR-80, FR-81). In the release state (BR-22 a), SIGTERM is first sent to R if R is still the parent process (FR-94; no SIGKILL, A-21). A signal that was ignored when ssh-pass started stays ignored (BR-20 a) |
 | E-39 | Askpass: the terminal answer for a delegated prompt is longer than 1023 bytes (FR-73) | The rest of the typed line up to its LF is read and discarded (FR-78), terminal echo state restored, stderr line, no stdout, exit 1. OpenSSH then uses an empty answer (C-07) |
 | E-40 | Askpass: the process lookup for a release record's PID fails for a reason other than "no such process" (permission denied, resource exhaustion, unparsable data) | Record kept unless its boot ID differs from the current one (BR-10 d); no stderr line; the invocation continues |
-| E-41 | `add` runs concurrently with another `add` for the same entry | At most one call stores and exits 0; every other call exits 7 and leaves no item of its own (FR-79, FR-84, FR-85). On Linux all calls can exit 7 with nothing stored; a later `add` stores |
-| E-42 | Askpass: process hardening fails, that is, the core-dump limit cannot be set to 0 (FR-48) or, on Linux, the process cannot be made non-dumpable (FR-75), and the prompt is a password prompt from the bound ssh process | Abort (BR-13) with reason `cannot disable core dumps: <cause>` (`<cause>`: the operating system's error description); backend not read; no release record created (FR-86) |
-| E-43 | `add`/`set`: the core-dump limit cannot be set to 0 (FR-48), on Linux the process cannot be made non-dumpable (FR-75), or the signal handlers of BR-20 cannot be installed | Stderr line `ssh-pass: cannot disable core dumps: <cause>` (first two conditions) or `ssh-pass: cannot install the signal handlers: <cause>` (`<cause>`: the operating system's error description), exit 1, before the prompts of FR-35 are written and before any input is read; nothing stored (FR-92) |
-| E-44 | Askpass: process hardening fails (conditions of E-42) and the prompt is an other prompt or comes from a process that is not bound | Stderr line `ssh-pass: cannot disable core dumps: <cause>`, no stdout, exit 1; the original askpass is not started and `/dev/tty` is not opened. OpenSSH then uses an empty answer (C-07) (FR-87) |
-| E-45 | Askpass: the signal handlers of BR-20 cannot be installed before a release (password prompt from the bound ssh process, BR-22 a) | Abort (BR-13) with reason `cannot install the signal handlers: <cause>`; backend not read; no release record created (FR-88) |
-| E-46 | Askpass: the signal handlers of BR-20 cannot be installed for terminal delegation (BR-22 c) | Stderr line `ssh-pass: cannot install the signal handlers: <cause>`, no stdout, nothing written to `/dev/tty`, exit 1. OpenSSH then uses an empty answer (C-07) (FR-89) |
-| E-47 | Askpass: SIGHUP, SIGTERM or SIGQUIT during terminal delegation (BR-22 c) | Answer buffer zeroed, terminal echo state restored if echo was disabled, stderr line of BR-20 c, no stdout, exit 129, 143 or 131 (FR-71, FR-80, FR-90, FR-91). OpenSSH then uses an empty answer (C-07) |
+| E-41 | `add` runs concurrently with another `add` for the same entry, each call with a valid secret (BR-07) and no other error case | At most one call stores and exits 0; every other call exits 7 and leaves no item of its own (FR-79, FR-84, FR-85). All calls exiting 7 with nothing stored is permitted (Linux, DN-09); a later `add` stores. A call that meets another error case exits with that case's status (for example 2, 4, 5, 8 or 130) |
+| E-42 | Askpass: process hardening fails, that is, the core-dump limit cannot be set to 0 (FR-48) or, on Linux, the process cannot be made non-dumpable (FR-75), and the prompt is a password prompt from the bound ssh process | Abort (BR-13) with reason `cannot disable core dumps: <cause>` (`<cause>`: the operating system's error description); backend not read; no release record created (FR-86, FR-95, FR-96) |
+| E-43 | `add`/`set`: the core-dump limit cannot be set to 0 (FR-48), on Linux the process cannot be made non-dumpable (FR-75), or the signal handlers of BR-20 cannot be installed | Stderr line `ssh-pass: cannot disable core dumps: <cause>` (first two conditions) or `ssh-pass: cannot install the signal handlers: <cause>` (`<cause>`: the operating system's error description), exit 1, before the prompts of FR-35 are written and before any input is read; nothing stored (FR-92, FR-100) |
+| E-44 | Askpass: process hardening fails (conditions of E-42) and the prompt is an other prompt or comes from a process that is not bound | Stderr line `ssh-pass: cannot disable core dumps: <cause>`, no stdout, exit 1; the original askpass is not started and `/dev/tty` is not opened. OpenSSH then uses an empty answer (C-07) (FR-87, FR-97) |
+| E-45 | Askpass: the signal handlers of BR-20 cannot be installed before a release (password prompt from the bound ssh process, BR-22 a) | Abort (BR-13) with reason `cannot install the signal handlers: <cause>`; backend not read; no release record created (FR-88, FR-95, FR-96) |
+| E-46 | Askpass: the signal handlers of BR-20 cannot be installed for terminal delegation (BR-22 c) | Stderr line `ssh-pass: cannot install the signal handlers: <cause>`, no stdout, nothing written to `/dev/tty`, exit 1. OpenSSH then uses an empty answer (C-07) (FR-89, FR-98) |
+| E-47 | Askpass: SIGHUP, SIGTERM or SIGQUIT during terminal delegation (BR-22 c) | Answer buffer zeroed, terminal echo state restored if echo was disabled, stderr line of BR-20 c, no stdout, exit 129, 143 or 131 (FR-71, FR-80, FR-90, FR-91, FR-99). OpenSSH then uses an empty answer (C-07) |
+| E-48 | Askpass: a handled signal (BR-20) arrives during the abort action (BR-13) | The signal is held and does not end ssh-pass; the abort completes (SIGTERM to R, SIGKILL after 2000 ms if needed) and exits 1; no BR-20 c line (FR-93) |
 
 ### Acceptance Criteria
 
@@ -434,6 +461,7 @@ Scenario SC-03: Wrapper mode with --pass=<entry> form (FR-02)
   Then fake-ssh records argv[1..] = ["-o", "NumberOfPasswordPrompts=1", "admin@10.0.0.1"]
 
 Scenario Outline SC-04: Usage errors (E-01)
+  Given SSH_PASS_ENTRY is unset
   When the operator runs "ssh-pass <args>"
   Then exit status = 2 and stderr starts with "ssh-pass: "
   And fake-ssh records no invocation (not even -V) and the fake backend operation count = 0
@@ -716,11 +744,11 @@ Scenario Outline SC-91: Terminal answer length limit (FR-27, FR-73, FR-78, FR-82
     | 1100 x "a" + "\n" + "echo next\n" | askpass stdout is empty, exit status = 1, and the input still queued on the pty after askpass exits is exactly "echo next\n" |
   Linux only: the macOS terminal driver caps a canonical input line at MAX_CANON (1024 bytes), so these lines cannot be typed there. The 1023/1024-byte boundary of the line reader is also covered by a unit test on both platforms.
 
-Scenario Outline SC-102: Handled signal during terminal delegation (FR-71, FR-80, FR-90, BR-22 c, E-23, E-47)
+Scenario Outline SC-102: Handled signal during terminal delegation (FR-71, FR-80, FR-90, FR-99, BR-22 c, E-23, E-47)
   Given no SSH_PASS_ORIG_ASKPASS and the pty harness
-  When fake-ssh runs askpass with "Enter passphrase for key '/k': " and, once the prompt is shown, the harness sends <signal> to the askpass process
-  Then askpass stdout is empty, exit status = <code>, stderr contains <notice>, and the pty ECHO flag equals its value before the run
-  And fake-ssh records an empty answer
+  When the harness runs ssh-pass directly as askpass (as ssh would: SSH_PASS_ENTRY=router, argument "Enter passphrase for key '/k': ", stdout redirected to a file) and, once the prompt is shown with echo off, sends <signal> to the askpass process
+  Then exit status = <code>, the terminal output contains <notice>, the stdout file is empty and the pty ECHO flag is on again
+  And the fake backend operation count = 0
   Examples:
     | <signal> | <code> | <notice>                          |
     | SIGINT   | 1      | "ssh-pass: interrupted by SIGINT" |
@@ -774,6 +802,29 @@ Scenario SC-71: SIGTERM not acted on escalates to SIGKILL (BR-13 e-f, E-35)
   When the second askpass run aborts
   Then fake-ssh records the SIGTERM arrival, and the harness afterwards observes fake-ssh terminated by SIGKILL no earlier than 1.9 s after that arrival
   And fake-ssh recorded no answer for the second prompt
+
+Scenario SC-107: A signal during the abort is held (FR-93, BR-13, E-48)
+  Given plain wrapper mode, fake-ssh catches SIGTERM and records its arrival, and asks "admin@h's password: " twice
+  When the second askpass run aborts and, after SIGTERM has reached fake-ssh, the harness sends SIGHUP to the askpass process
+  Then the SIGHUP is delivered (kill returns 0) and the harness observes fake-ssh terminated by SIGKILL
+
+Scenario SC-108: A signal during a pending release ends the bound ssh process (FR-94, FR-72, FR-80, FR-81, BR-22 a, E-38)
+  Given plain wrapper mode, fake-ssh catches SIGTERM and records its arrival, and the fake backend blocks in read
+  When fake-ssh runs askpass with "admin@h's password: " and, once the backend read has started, the harness sends SIGTERM to the askpass process
+  Then fake-ssh records exactly one SIGTERM arrival, askpass stdout is empty and the askpass exit status = 143
+  And fake-ssh records an empty answer and stderr contains "ssh-pass: terminated by SIGTERM"
+
+Scenario SC-104 [unit (design)]: Failed handler setup before a release aborts (FR-88, FR-95, FR-96, BR-24, E-45)
+  Given a unit test with a bound ssh process R, a backend stub holding "canary-7f3a9c", and the signal-handler setup replaced by the error "sigaction refused"
+  When the guarded release runs for entry "router"
+  Then the outcome is the abort (BR-13) of R with reason "cannot install the signal handlers: sigaction refused"
+  And the backend read count = 0 and no release record exists
+
+Scenario SC-105 [unit (design)]: Failed handler setup for terminal delegation (FR-89, FR-98, E-46)
+  Given a unit test with a pseudo-terminal as the terminal and the signal-handler setup replaced by the error "sigaction refused"
+  When the guarded terminal opening for delegation runs
+  Then the outcome is exit status 1 with the message "cannot install the signal handlers: sigaction refused"
+  And the pseudo-terminal has received no output
 
 Scenario SC-72: Requesting process gone before signalling (BR-13 c, E-36)
   Given fake-ssh in "orphan" mode starts askpass for a second password prompt and exits at once
@@ -927,6 +978,16 @@ Scenario Outline SC-89: Signal while a secret is in memory (FR-71, FR-72, FR-80,
     | SIGHUP   | 129    | "ssh-pass: terminated by SIGHUP"  |
     | SIGINT   | 130    | "ssh-pass: interrupted by SIGINT" |
     | SIGQUIT  | 131    | "ssh-pass: terminated by SIGQUIT" |
+
+Scenario Outline SC-106 [unit (design)]: Failed protection before add/set input (FR-92, E-43)
+  Given a unit test with <step> replaced by the error <error>
+  When the protection that precedes the input of add/set runs
+  Then the outcome is exit status 1 with the message <message>
+  And <also>
+  Examples:
+    | <step>                  | <error>             | <message>                                                 | <also>                                  |
+    | the process hardening   | "prctl refused"     | "cannot disable core dumps: prctl refused"                | no signal-handler setup is attempted    |
+    | the signal-handler setup | "sigaction refused" | "cannot install the signal handlers: sigaction refused"   | no further check                        |
 
 Scenario SC-95: A signal ignored at start stays ignored (BR-20 a)
   Given the pty harness starts "ssh-pass set sw1" with SIGHUP ignored (as under nohup) and SIGINT, SIGTERM, SIGQUIT at their default disposition
@@ -1104,7 +1165,7 @@ Scenario SC-101: Secret input buffers are locked in memory (FR-76)
 | FR-19 | test (unit, table-driven): SC-27 with NFR-07 fixtures |
 | FR-20 | test (fake): SC-46 to SC-48, SC-74, SC-75; test (E2E): SC-82 |
 | FR-21 to FR-24, FR-30, FR-58, FR-66 | test (fake): SC-28 to SC-36, SC-49, SC-69, SC-76, SC-90; test (E2E): SC-78 to SC-81, SC-83 |
-| FR-25 to FR-29, FR-51, FR-53, FR-68, BR-21 | test (fake + pty harness): SC-01, SC-37 to SC-45, SC-93, SC-94; test (unit): display form of BR-21 a to f, including a kept LF |
+| FR-25 to FR-29, FR-51, FR-53, FR-68, FR-101, FR-102, BR-21 | test (fake + pty harness): SC-01, SC-37 to SC-45, SC-93, SC-94; test (unit): display form of BR-21 a to f, including a kept LF |
 | FR-73, FR-78, FR-82, FR-83 | test (pty harness, Linux): SC-91; test (unit, both platforms): line reader accepts 1023 bytes, refuses 1024 bytes, and discards the rest of a refused line but not the following line |
 | FR-31 to FR-38, FR-42, FR-63, FR-64 | test (fake + pty harness): SC-50 to SC-63; test (native CI): SC-64, SC-65 |
 | FR-79, FR-84, FR-85 | test (native CI, Linux; mechanism DN-09): SC-99. macOS: inspection that `add` creates the item with `SecItemAdd`, which reports `errSecDuplicateItem` (-25299, Security/SecBase.h: "The specified item already exists in the keychain") for an existing item, and test (unit): -25299 maps to "entry exists" (exit 7). Concurrent `add` on macOS is not tested (A-20) |
@@ -1116,17 +1177,21 @@ Scenario SC-101: Secret input buffers are locked in memory (FR-76)
 | FR-47, FR-70 | test (unit (design)): SC-67 + inspection; the security inspection records the A-18 window (askpass mode) as accepted residual risk. SC-89 does not observe the zeroing; SC-67 covers it |
 | FR-48 | test (Linux): SC-68 + inspection (macOS; mechanism DN-07) |
 | FR-75 | test (Linux, non-root): SC-97; test (unit, Linux): the process reports itself non-dumpable after the setup (mechanism DN-07) |
-| FR-86, FR-87 (E-42, E-44) | test (unit (design)): SC-100; inspection: in askpass mode the hardening runs before the backend read, the release-record creation, the start of the original askpass and the opening of `/dev/tty` |
-| FR-92 (E-43) | inspection: the hardening and the handler setup run before the FR-35 prompts, the first input read and the backend write, and each failure exits 1 with its E-43 stderr line. No unit test: the management path has no seam to inject the failure |
-| FR-88, FR-89 (E-45, E-46) | inspection: the handler setup precedes the release-record creation (FR-88) and every write to `/dev/tty` (FR-89), and its failure leads to the abort or to exit 1 with the E-45/E-46 stderr line. No unit test: no seam injects a failed handler setup |
+| FR-86, FR-87, FR-97 (E-42, E-44) | test (unit (design)): SC-100; inspection: in askpass mode the hardening runs before the backend read, the release-record creation, the start of the original askpass and the opening of `/dev/tty` (FR-97) |
+| FR-92, FR-100 (E-43) | test (unit (design)): SC-106; inspection: on either failure `add`/`set` returns before the first prompt, the first input read and the backend write (FR-100) |
+| FR-88, FR-95, FR-96 (E-45) | test (unit (design)): SC-104 (FR-88 path); inspection (FR-86 path: the abort is chosen before the release starts) |
+| FR-89, FR-98 (E-46) | test (unit (design)): SC-105 |
+| FR-93 (E-48) | test (fake): SC-107 |
+| FR-94 | test (fake): SC-108; inspection: R is signalled only while it is the parent process, through the pidfd of DN-05 where one exists |
 | FR-76 | test (Linux): SC-101; inspection: every signal-registered secret buffer is submitted for locking (DN-08) |
 | FR-77 | test (Linux): SC-98 |
-| FR-71, FR-72, FR-80, FR-81 | test (pty harness): SC-89 (`add`/`set`, all four handled signals), SC-102 (terminal delegation: FR-71, FR-80); test (unit): exit status 128 + signal number and BR-20 c line per handled signal. Askpass release state (BR-22 a): not tested, inspection only; no test pauses askpass mode while it holds a secret |
-| FR-90, FR-91 | test (pty harness): SC-102, SC-43 (SIGINT row); FR-91: test (unit (design)): SC-67 + inspection that the terminal answer is held in the signal-registered buffer type |
-| BR-22 | test: SC-58 (Ctrl-C at the first prompt) and SC-89 (b), SC-102 (c); inspection (a) |
+| FR-71, FR-72, FR-80, FR-81 | test (pty harness): SC-89 (`add`/`set`, all four handled signals), SC-102 (terminal delegation: FR-71, FR-80); test (fake): SC-108 (release state, SIGTERM: FR-72, FR-80, FR-81); test (unit): exit status 128 + signal number and BR-20 c line per handled signal. The other three signals in the release state: inspection |
+| FR-90, FR-91, FR-99 | test (pty harness): SC-102, SC-43 (SIGINT row); FR-91: test (unit (design)): SC-67 + inspection that the terminal answer is held in the signal-registered buffer type |
+| BR-22 | test: SC-108 (a), SC-58 (Ctrl-C at the first prompt) and SC-89 (b), SC-102 (c) |
+| BR-24 | test (unit (design)): SC-100 (1), SC-104 (2); test (fake): SC-32 (3, 4: E-19), SC-31 (4: E-14); inspection: the order of the checks in askpass mode |
 | BR-20 | test (pty harness): SC-95 (a), SC-89 (c); test (unit): an inherited ignore is kept, and the previous disposition (handler or ignore) is in effect again after the protected state (b) |
 | BR-10 d | test (unit): SC-96; test (fake): SC-36, SC-76 |
-| BR-13 | test (fake): SC-31, SC-32, SC-71, SC-72; test (unit): SC-73; test (unit): the abort line shows an entry containing ESC and LF as `^[` and `^J` (a, BR-21 g); test (E2E): SC-80, SC-81 |
+| BR-13 | test (fake): SC-31, SC-32, SC-71, SC-72, SC-107 (signals blocked); test (unit): SC-73; test (unit): the abort line shows an entry containing ESC and LF as `^[` and `^J` (a, BR-21 g); test (E2E): SC-80, SC-81 |
 | BR-15, BR-16, BR-18 | test (fake): SC-13, SC-30, SC-46, SC-75, SC-76; inspection (BR-18: the macOS source does not follow the wall clock, DN-03) |
 | BR-19 | test (fake): SC-02, SC-05, SC-06, SC-28, SC-39, SC-41, SC-50, SC-52, SC-53, SC-55, SC-56, SC-69 |
 | Other BRs | test: the scenarios that reference them |
@@ -1153,8 +1218,8 @@ These notes record mechanisms chosen while specifying the behaviour above. They 
 - DN-06 (FR-66): pass the secret and its LF to the operating system in one `write` call of at most 1024 bytes, rewriting only an unwritten remainder after a partial write. A separate LF write could hit a closed pipe after ssh read 1023 bytes. Design-level test: under `strace` on Linux, exactly one write to fd 1 of 1024 bytes for a 1023-byte secret (former SC-70).
 - DN-07 (FR-48, FR-75): the core-dump limit is the soft `RLIMIT_CORE` set to 0 with `setrlimit`. On Linux, `prctl(PR_SET_DUMPABLE, 0)` additionally makes the process non-dumpable, which blocks ptrace attach and reads of `/proc/<pid>/mem` by non-root processes of the same user. macOS: no counterpart is set in v0.1; FR-75 applies to Linux only. Both are set at the start of every askpass invocation and in `add`/`set` before the first input byte. In askpass mode a failure of either call is kept until the prompt is classified (BR-03) and the binding is decided (BR-04), and is then handled per FR-86 (abort for a password prompt from the bound ssh process, E-42) or FR-87 (exit 1 for every other prompt, E-44).
 - DN-08 (FR-76, FR-77): the signal-registered secret buffers are fixed 1024-byte heap buffers, each locked with `mlock` when allocated. Any `mlock` error (for example a low `RLIMIT_MEMLOCK`) is ignored. There is no `munlock`: a locked page can be shared with another live buffer, and the process is short-lived.
-- DN-09 (FR-79, Linux): the Secret Service has no atomic create-only operation (the `replace` flag only replaces an item with identical attributes; without it a second item is created). `add` therefore searches first, creates the item, searches again, and if any other item of the entry exists, deletes the item it just created and reports "entry exists" (exit 7). Of two racing calls both can withdraw, so both exit 7; one never overwrites the other. macOS: the Keychain refuses a duplicate item itself.
-- DN-10 (BR-20): handlers are installed with `sigaction` and each previous action is saved; if the previous action was `SIG_IGN`, it is put back at once and no handler stays installed for that signal. The handler blocks all signals while it runs, zeroes the registered buffers, restores the ECHO flag, writes the BR-20 c line with one `write` and ends the process with `_exit` (SIGINT: 130 in BR-22 a and b, FR-72; 1 in BR-22 c, FR-90). Leaving the protected state reinstalls the saved actions.
+- DN-09 (FR-79, Linux): the Secret Service has no atomic create-only operation (the `replace` flag only replaces an item with identical attributes; without it a second item is created). `add` therefore searches first, creates the item, searches again, and if any other item of the entry exists, deletes the item it just created and reports "entry exists" (exit 7). Of two racing calls both can withdraw, so both exit 7; one never overwrites the other. macOS: `add` relies on the Keychain to refuse a duplicate item (`errSecDuplicateItem`); that this also holds between concurrent calls is assumption A-20.
+- DN-10 (BR-20): handlers are installed with `sigaction` and each previous action is saved; if the previous action was `SIG_IGN`, it is put back at once and no handler stays installed for that signal. The handler blocks all signals while it runs; in BR-22 a it first sends SIGTERM to R, through the pidfd of DN-05 where one exists and otherwise with `kill`, and only while `getppid()` equals R (FR-94). It then zeroes the registered buffers, restores the ECHO flag, writes the BR-20 c line with one `write` and ends the process with `_exit` (SIGINT: 130 in BR-22 a and b, FR-72; 1 in BR-22 c, FR-90). Leaving the protected state reinstalls the saved actions. The abort blocks the four signals with `pthread_sigmask` before BR-13 a; its final `exit` discards any held signal (FR-93).
 
 ### Out of Scope
 - [Won't, v0.1] Config file `~/.config/ssh-pass/config.toml` mapping host patterns to entries; running `ssh-pass root@host` without `--pass` (FEATURES item 9) - deferred to v0.2.
