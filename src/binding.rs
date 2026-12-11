@@ -23,7 +23,6 @@ pub struct Requester {
     /// Handle that keeps the identity of the process: the abort action signals through it
     /// where the kernel offers one (Linux 5.3 or later; DN-05).
     #[cfg(target_os = "linux")]
-    #[allow(dead_code, reason = "TODO(T-10): the abort action signals through it")]
     pub pidfd: Option<std::os::fd::OwnedFd>,
 }
 
