@@ -1,5 +1,6 @@
 use std::ffi::OsStr;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
 
@@ -195,17 +196,35 @@ fn read_blocks_until_the_go_file_exists() {
     let dir = tempfile::tempdir().unwrap();
     let backend = backend_with(&dir, b"!block-read\na\tone\n");
     let go = sibling(&backend.state_file, ".go");
-    let releaser = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(100));
+    let released = AtomicBool::new(false);
+
+    let (secret, was_released) = thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let secret = backend.read(&entry("a")).unwrap();
+            // Read before the flag is set would mean it did not wait for the go file.
+            (secret, released.load(Ordering::SeqCst))
+        });
+        // The counter is bumped before the read starts to wait.
+        let started = poll_until(Duration::from_secs(10), || {
+            count_of(&backend, "read", "a") == 1
+        });
+        assert!(started, "read never started");
+        released.store(true, Ordering::SeqCst);
         fs::write(go, b"").unwrap();
+        reader.join().unwrap()
     });
-    let started = std::time::Instant::now();
 
-    let secret = backend.read(&entry("a")).unwrap();
-
-    releaser.join().unwrap();
     assert_eq!(secret.as_bytes(), b"one");
-    assert!(started.elapsed() >= Duration::from_millis(100));
+    assert!(was_released, "read returned before the go file existed");
+}
+
+/// Calls `condition` every 10 ms until it holds; false after `timeout`.
+fn poll_until(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    while !condition() && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    condition()
 }
 
 #[test]

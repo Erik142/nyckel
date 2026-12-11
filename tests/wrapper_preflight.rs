@@ -126,10 +126,12 @@ echo $$ > "$FAKE_SSH_RECORD_DIR/probe_pid"; wait"#,
 
     let output = run_wrapper(&sandbox, &["--pass", "router", "h"], None);
 
+    // The probe waited out its 5 s timeout, and was neither left to run its 30 s sleep nor
+    // killed early; the upper bound only leaves room for a slow machine.
+    let elapsed = started.elapsed();
     assert!(
-        started.elapsed() < Duration::from_secs(6),
-        "{:?}",
-        started.elapsed()
+        (Duration::from_secs(5)..Duration::from_secs(10)).contains(&elapsed),
+        "{elapsed:?}"
     );
     assert_refused_before_backend(&sandbox, &output, &["timed out"]);
     for record in ["probe_pid", "grandchild_pid"] {
