@@ -129,13 +129,13 @@ fn answer_on_terminal(
 mod tests {
     use std::fs::File;
     use std::io::Read;
-    use std::os::fd::{AsRawFd, FromRawFd};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
     use std::time::{Duration, Instant};
 
     use super::*;
+    use crate::tty::test_support::{open_pty, set_nonblocking};
 
     #[test]
     fn escape_and_other_c0_controls_are_shown_in_caret_form() {
@@ -242,25 +242,8 @@ mod tests {
     /// A terminal pair for the terminal branch: `Tty` on the slave side, the master for the
     /// operator. The slave stays open until the test ends, so no output is discarded.
     fn pair() -> (Tty, File) {
-        let (mut master, mut slave) = (0, 0);
-        // SAFETY: valid out-pointers; null name, termios and winsize are allowed.
-        let rc = unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        assert_eq!(rc, 0, "openpty");
-        // SAFETY: openpty returned two fresh descriptors that nothing else owns.
-        let (master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
-        // SAFETY: plain fcntl calls on an open descriptor.
-        unsafe {
-            let flags = libc::fcntl(master.as_raw_fd(), libc::F_GETFL);
-            libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
-        }
+        let (master, slave) = open_pty();
+        set_nonblocking(&master);
         (Tty::from_file(slave), master)
     }
 
