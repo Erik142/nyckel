@@ -114,10 +114,8 @@ fn answer_for(case: &Case) -> String {
         None => case.prompt.clone(),
     };
     let mut cmd = sandbox.ssh_pass(&["--pass", "router", "admin@10.0.0.1"]);
-    cmd.env("FAKE_SSH_PROMPTS", line).env(
-        "SSH_PASS_ORIG_ASKPASS",
-        sandbox.bin_dir().join("orig-askpass"),
-    );
+    cmd.env("FAKE_SSH_PROMPTS", line)
+        .env("SSH_ASKPASS", sandbox.bin_dir().join("orig-askpass"));
     sandbox.run(&mut cmd);
     String::from_utf8(sandbox.record("answer")).expect("utf-8 answer")
 }
