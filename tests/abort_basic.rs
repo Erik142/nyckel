@@ -9,7 +9,9 @@ mod common;
 #[path = "release/support.rs"]
 mod support;
 
-use abort_support::{assert_ended_by_signal, assert_no_answer_recorded, has_children};
+use abort_support::{
+    assert_ended_by_signal, assert_no_answer_recorded, assert_stdout_closed_unwritten, has_children,
+};
 use common::{CANARY, Sandbox};
 use support::{
     PASSWORD_PROMPT, only_child_of, self_bound, stderr_of, text_record, when_record_exists, wrapper,
@@ -37,6 +39,22 @@ fn second_password_prompt_aborts_with_sigterm_and_the_backend_is_read_once() {
 }
 
 #[test]
+fn the_abort_closes_stdout_without_writing_to_it() {
+    // BR-13 b, SC-31: fake-ssh catches SIGTERM, so it can still read what askpass left in the
+    // pipe before it is killed 2 s later.
+    let sandbox = Sandbox::new();
+    let prompts = format!("(admin@10.0.0.1) Password: \n{PASSWORD_PROMPT}");
+    let mut cmd = self_bound(&sandbox, "ssh", &prompts);
+    cmd.env("FAKE_SSH_SIGTERM", "catch");
+
+    let output = sandbox.run(&mut cmd);
+
+    assert_ended_by_signal(&output, libc::SIGKILL);
+    assert_stdout_closed_unwritten(&sandbox, ".2");
+    assert_no_answer_recorded(&sandbox, ".2");
+}
+
+#[test]
 fn concurrent_askpass_runs_for_one_ssh_process_release_once() {
     // SC-35, E-31, BR-05: exclusive create lets exactly one run through. The loser is aborted
     // (BR-13). fake-ssh ignores SIGTERM, so it lives until SIGKILL 2 s later; it records the
@@ -55,8 +73,14 @@ fn concurrent_askpass_runs_for_one_ssh_process_release_once() {
         "{stderr}"
     );
     assert!(stderr.contains("aborting connection"), "{stderr}");
-    assert_eq!(sandbox.record("answer"), CANARY.as_bytes());
-    assert_no_answer_recorded(&sandbox, ".2");
+    // Runs are numbered as their output is read, so the winner is either 1 or 2; the loser
+    // never completes.
+    let recorded: Vec<Vec<u8>> = ["answer", "answer.2"]
+        .iter()
+        .filter(|name| sandbox.records_dir().join(name).exists())
+        .map(|name| sandbox.record(name))
+        .collect();
+    assert_eq!(recorded, [CANARY.as_bytes()], "exactly one recorded answer");
     assert_eq!(sandbox.fake_store().count("read", "router"), 1);
 }
 

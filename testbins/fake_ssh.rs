@@ -20,7 +20,8 @@
 //! - `FAKE_SSH_ORPHAN=1`: exit right after starting the first askpass, without waiting.
 //! - `FAKE_SSH_CLOSE_PIPE_BEFORE_READ=1`: close the askpass pipe before reading it.
 //! - `FAKE_SSH_CONCURRENT=1`: start two askpass processes for each prompt at once. Each run is
-//!   recorded when it completes (numbered in completion order), not after both have.
+//!   recorded when it completes (numbered in completion order), not after both have; its
+//!   `askpass_stdout` is recorded as soon as the pipe is read, before the wait for the exit.
 //! - `FAKE_SSH_SELF_BIND=1`: set `SSH_PASS_WRAPPER_PID` and `SSH_PASS_WRAPPER_START` to our own
 //!   PID and start time.
 //! - `FAKE_SSH_NEW_SESSION=1`: `setsid()`; fails when this process leads a process group, so
@@ -246,18 +247,29 @@ fn start_prompt(askpass: &OsString, prompt: &Prompt, copies: usize) -> Result<Ve
     Ok(children)
 }
 
-/// Collects one askpass run and records it as soon as it is complete, so a run that finished
-/// stays on record when fake-ssh is killed while another run is still going.
-fn finish_and_record(child: Child, dir: &Path, next_index: &AtomicUsize) -> Result<(), String> {
-    let finish = if env_flag("FAKE_SSH_CLOSE_PIPE_BEFORE_READ") {
-        support::finish_askpass_pipe_closed
-    } else {
-        support::finish_askpass
-    };
-    let run = finish(child).map_err(|e| format!("askpass failed: {e}"))?;
+/// Collects one askpass run and records it. The bytes askpass wrote are on record before the
+/// wait for its exit, and a finished run stays on record when fake-ssh is killed while another
+/// run is still going. Runs are numbered in the order their output was read.
+fn finish_and_record(mut child: Child, dir: &Path, next_index: &AtomicUsize) -> Result<(), String> {
+    let failed = |what: &str, e: std::io::Error| format!("{what}: {e}");
+    if env_flag("FAKE_SSH_CLOSE_PIPE_BEFORE_READ") {
+        let run =
+            support::finish_askpass_pipe_closed(child).map_err(|e| failed("askpass failed", e))?;
+        let index = next_index.fetch_add(1, Ordering::SeqCst);
+        return run
+            .record(dir, index)
+            .map_err(|e| failed("cannot record askpass result", e));
+    }
+    let raw_stdout =
+        support::read_askpass_stdout(&mut child).map_err(|e| failed("askpass failed", e))?;
     let index = next_index.fetch_add(1, Ordering::SeqCst);
-    run.record(dir, index)
-        .map_err(|e| format!("cannot record askpass result: {e}"))
+    let name = format!("askpass_stdout{}", support::record_suffix(index));
+    support::write_record(dir, &name, &raw_stdout)
+        .map_err(|e| failed("cannot record askpass output", e))?;
+    let status = child.wait().map_err(|e| failed("askpass failed", e))?;
+    support::AskpassRun { raw_stdout, status }
+        .record(dir, index)
+        .map_err(|e| failed("cannot record askpass result", e))
 }
 
 fn run_prompts(dir: &Path, prompts: &[Prompt]) -> Result<(), String> {

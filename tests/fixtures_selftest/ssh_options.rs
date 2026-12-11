@@ -210,6 +210,24 @@ printf slow"#;
 }
 
 #[test]
+fn askpass_output_is_recorded_before_fake_ssh_waits_for_askpass_to_exit() {
+    let sandbox = Sandbox::new();
+    // Askpass writes, closes stdout (end of file for fake-ssh), then exits only once the record
+    // of its output exists (up to 5 s), else with 9.
+    let body = r#"printf x; exec >&-
+i=0
+while [ ! -e "$FAKE_SSH_RECORD_DIR/askpass_stdout" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done
+[ -e "$FAKE_SSH_RECORD_DIR/askpass_stdout" ] || exit 9"#;
+    let mut cmd = ssh_with_askpass(&sandbox, body);
+    cmd.env("FAKE_SSH_PROMPT", "p: ");
+
+    sandbox.run(&mut cmd);
+
+    assert_eq!(sandbox.record("askpass_stdout"), b"x");
+    assert_eq!(sandbox.record("askpass_status"), b"exit 0");
+}
+
+#[test]
 fn self_bind_option_exports_its_own_pid_and_start_time() {
     let sandbox = Sandbox::new();
     let mut cmd = ssh_with_askpass(&sandbox, "printf 'pw\\n'");

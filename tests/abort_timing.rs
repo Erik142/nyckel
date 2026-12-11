@@ -15,6 +15,9 @@ use abort_support::{assert_ended_by_signal, assert_no_answer_recorded};
 use common::{CANARY, Sandbox};
 use support::{PASSWORD_PROMPT, wrapper};
 
+/// Lenient: the whole abort is about 2.1 s, so this only catches a hang.
+const LATEST_KILL: Duration = Duration::from_secs(10);
+
 /// Below the 2.0 s of the protocol by the tolerance of the spec.
 const EARLIEST_KILL: Duration = Duration::from_millis(1900);
 
@@ -42,6 +45,10 @@ fn sigkill_follows_a_sigterm_that_the_ssh_process_ignores_after_at_least_1_9_sec
     assert!(
         survived >= EARLIEST_KILL,
         "SIGKILL after {survived:?}, before {EARLIEST_KILL:?}"
+    );
+    assert!(
+        survived < LATEST_KILL,
+        "SIGKILL after {survived:?}, later than {LATEST_KILL:?}"
     );
     assert_eq!(sandbox.record("answer"), CANARY.as_bytes());
     assert_no_answer_recorded(&sandbox, ".2");

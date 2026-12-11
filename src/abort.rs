@@ -5,7 +5,9 @@
 //! 2000 ms, SIGKILL if it is still there, exit 1. The process is identified again before every
 //! signal, by parent PID and start time, or on Linux through the pidfd opened at binding, so a
 //! signal never reaches a process that took over the PID (DN-05). macOS has no PID-stable
-//! handle: the window between check and signal stays open there (A-16, accepted).
+//! handle: the window between check and signal stays open there (A-16, accepted). Linux kernels
+//! before 5.3 have no pidfd either: there the signal goes through `kill(pid)` after the
+//! start-time check, with the same residual window as on macOS.
 
 use std::ffi::OsStr;
 use std::io::{self, Write};
@@ -15,6 +17,8 @@ use std::time::Duration;
 use crate::binding::Requester;
 use crate::procinfo::{self, Pid};
 
+/// Exit status of askpass after an abort (BR-13 g).
+const ABORT_STATUS: i32 = 1;
 /// Poll interval and limit of BR-13 e: 40 polls of 50 ms are 2000 ms.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const POLLS: u32 = 40;
@@ -37,6 +41,9 @@ impl Signal {
 /// What the abort needs from the operating system. The one seam of this module: tests replace
 /// it, so no test signals a real process or waits for a real clock (A8).
 trait Os {
+    fn pid(&self) -> Pid;
+    /// BR-13 b: closes stdout without writing to it.
+    fn close_stdout(&self);
     /// BR-13 c: the process is still the ssh process that was bound.
     fn requester_matches(&self) -> bool;
     fn signal_requester(&self, signal: Signal) -> io::Result<()>;
@@ -47,6 +54,14 @@ trait Os {
 struct Live<'a>(&'a Requester);
 
 impl Os for Live<'_> {
+    fn pid(&self) -> Pid {
+        self.0.pid
+    }
+
+    fn close_stdout(&self) {
+        close_fd(libc::STDOUT_FILENO);
+    }
+
     fn requester_matches(&self) -> bool {
         // SAFETY: getppid cannot fail and takes no arguments.
         let parent = unsafe { libc::getppid() };
@@ -129,16 +144,20 @@ fn pidfd_send_signal(pidfd: &std::os::fd::OwnedFd, signal: Signal) -> io::Result
 
 /// Reports `reason`, closes stdout, stops the ssh process and ends askpass with status 1.
 pub fn abort_connection(requester: &Requester, entry: &OsStr, reason: &str) -> ! {
-    let mut stderr = io::stderr();
-    // A closed stderr must not change the exit status.
+    let status = run_abort(&Live(requester), entry, reason, &mut io::stderr());
+    std::process::exit(status)
+}
+
+/// BR-13 a to f; returns the exit status of g. A closed stderr must not change it.
+fn run_abort(os: &impl Os, entry: &OsStr, reason: &str, err: &mut impl Write) -> i32 {
     let _ = writeln!(
-        stderr,
+        err,
         "ssh-pass: {reason} (entry '{}'); aborting connection",
         entry.to_string_lossy()
     );
-    close_fd(libc::STDOUT_FILENO);
-    stop_requester(&Live(requester), requester.pid, &mut stderr);
-    std::process::exit(1)
+    os.close_stdout();
+    stop_requester(os, err);
+    ABORT_STATUS
 }
 
 /// BR-13 b: no write, so ssh reads end of file, never an answer. An error is ignored: there is
@@ -149,7 +168,8 @@ fn close_fd(fd: RawFd) {
 }
 
 /// BR-13 c to f. Nothing here is fatal: every outcome ends in the caller's exit 1.
-fn stop_requester(os: &impl Os, pid: Pid, err: &mut impl Write) {
+fn stop_requester(os: &impl Os, err: &mut impl Write) {
+    let pid = os.pid();
     if !os.requester_matches() {
         report_gone(err, pid);
         return;

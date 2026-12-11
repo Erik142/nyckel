@@ -14,7 +14,9 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::Path;
 use std::process::{Command, Output};
 
-use abort_support::{assert_ended_by_signal, assert_no_answer_recorded};
+use abort_support::{
+    assert_ended_by_signal, assert_no_answer_recorded, assert_stdout_closed_unwritten,
+};
 use common::{Sandbox, StoreMode};
 use support::{PASSWORD_PROMPT, self_bound, stderr_of};
 
@@ -46,6 +48,21 @@ fn entry_deleted_after_preflight_aborts_with_entry_not_found() {
 
     assert_aborted(&sandbox, &output, "entry not found", "router");
     assert_eq!(sandbox.fake_store().count("read", "router"), 1);
+}
+
+#[test]
+fn a_failed_release_closes_stdout_without_writing_to_it() {
+    // BR-13 b for a prompt-time failure: fake-ssh survives SIGTERM and reads askpass's stdout.
+    let sandbox = Sandbox::new();
+    sandbox.fake_store().configure().without_router().save();
+
+    let output = prompt_time_failure(&sandbox, |cmd| {
+        cmd.env("FAKE_SSH_SIGTERM", "catch");
+    });
+
+    assert_ended_by_signal(&output, libc::SIGKILL);
+    assert_stdout_closed_unwritten(&sandbox, "");
+    assert_no_answer_recorded(&sandbox, "");
 }
 
 #[test]

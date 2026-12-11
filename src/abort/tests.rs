@@ -12,6 +12,8 @@ struct Script {
     pauses: RefCell<Vec<Duration>>,
     fail_with: Option<i32>,
     fail_only: Option<Signal>,
+    /// Order of the closing of stdout and the signals.
+    events: RefCell<Vec<&'static str>>,
 }
 
 impl Script {
@@ -22,6 +24,7 @@ impl Script {
             pauses: RefCell::new(Vec::new()),
             fail_with: None,
             fail_only: None,
+            events: RefCell::new(Vec::new()),
         }
     }
 
@@ -33,6 +36,14 @@ impl Script {
 }
 
 impl Os for Script {
+    fn pid(&self) -> Pid {
+        PID
+    }
+
+    fn close_stdout(&self) {
+        self.events.borrow_mut().push("close stdout");
+    }
+
     fn requester_matches(&self) -> bool {
         let left = self.matches_for.get();
         self.matches_for.set(left.saturating_sub(1));
@@ -41,6 +52,10 @@ impl Os for Script {
 
     fn signal_requester(&self, signal: Signal) -> io::Result<()> {
         self.signals.borrow_mut().push(signal);
+        self.events.borrow_mut().push(match signal {
+            Signal::Term => "sigterm",
+            Signal::Kill => "sigkill",
+        });
         match self.fail_with {
             Some(errno) if self.fail_only.is_none_or(|only| only == signal) => {
                 Err(io::Error::from_raw_os_error(errno))
@@ -57,7 +72,7 @@ impl Os for Script {
 /// Runs the stop sequence against `os`; returns what went to stderr.
 fn run(os: &Script) -> String {
     let mut err = Vec::new();
-    stop_requester(os, PID, &mut err);
+    stop_requester(os, &mut err);
     String::from_utf8(err).unwrap()
 }
 
@@ -188,4 +203,54 @@ fn closing_a_descriptor_gives_the_reader_end_of_file_and_no_bytes() {
 #[test]
 fn closing_an_already_closed_descriptor_is_harmless() {
     close_fd(-1);
+}
+
+/// The whole action as `abort_connection` runs it: its stderr and its exit status.
+fn abort(os: &Script) -> (String, i32) {
+    let mut err = Vec::new();
+    let status = run_abort(os, OsStr::new("router"), "entry not found", &mut err);
+    (String::from_utf8(err).unwrap(), status)
+}
+
+#[test]
+fn the_action_reports_closes_stdout_before_any_signal_and_exits_1() {
+    // BR-13 a, b, d, e, g.
+    let os = Script::matching_for(3);
+
+    let (err, status) = abort(&os);
+
+    assert_eq!(
+        err,
+        "ssh-pass: entry not found (entry 'router'); aborting connection\n"
+    );
+    assert_eq!(*os.events.borrow(), ["close stdout", "sigterm"]);
+    assert_eq!(status, 1);
+}
+
+#[test]
+fn the_action_exits_1_when_the_process_is_gone() {
+    let (_, status) = abort(&Script::matching_for(0));
+
+    assert_eq!(status, 1);
+}
+
+#[test]
+fn the_action_exits_1_when_signalling_fails() {
+    // E-37: the sequence continues to g and ends in status 1.
+    let os = Script::matching_for(99).failing_with(libc::EPERM, None);
+
+    let (err, status) = abort(&os);
+
+    assert!(err.contains("could not stop ssh process 4242"), "{err}");
+    assert_eq!(status, 1);
+}
+
+#[test]
+fn the_action_exits_1_after_sigkill() {
+    let os = Script::matching_for(42);
+
+    let (_, status) = abort(&os);
+
+    assert_eq!(*os.events.borrow(), ["close stdout", "sigterm", "sigkill"]);
+    assert_eq!(status, 1);
 }
