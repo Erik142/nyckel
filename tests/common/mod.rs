@@ -1,50 +1,104 @@
-//! Minimal shared test support (extended by the test-infrastructure task): a sandbox with a
-//! fake `ssh` first in `PATH`, a fake-backend state file and a timeout-guarded runner.
+//! Shared test support: a sandbox with fake executables first in `PATH`, a fake-backend state
+//! file, a timeout-guarded runner, a pty harness and the canary guard.
+//!
+//! Every `Sandbox` runs the canary guard when it is dropped, so each test that uses it is
+//! checked for secret leaks (SC-66) without calling anything.
+#![allow(
+    dead_code,
+    reason = "each test crate uses a different subset of the shared support"
+)]
 
+pub mod canary;
+pub mod fake_store;
+pub mod pty;
+pub mod runner;
+
+use std::cell::RefCell;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
-use std::sync::mpsc;
-use std::thread;
-use std::time::Duration;
+use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
+#[allow(unused_imports, reason = "each test crate uses a different subset")]
+pub use fake_store::{FakeStore, StoreMode};
+#[allow(unused_imports, reason = "each test crate uses a different subset")]
+pub use runner::{run, run_for, run_with_stdin};
+
 pub const CANARY: &str = "canary-7f3a9c";
-const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub fn ssh_pass_exe() -> &'static str {
     env!("CARGO_BIN_EXE_ssh-pass")
 }
 
-/// One test's private directories: `bin/` (holds `ssh`), `records/` (fake-ssh output) and the
-/// fake-backend state file location. The backend state file is absent, which selects the
-/// preloaded state (entry `router` = canary).
+pub const FAKE_SSH_EXE: &str = env!("CARGO_BIN_EXE_fake-ssh");
+pub const CHAIN_EXE: &str = env!("CARGO_BIN_EXE_chain");
+pub const ORIG_ASKPASS_EXE: &str = env!("CARGO_BIN_EXE_orig-askpass");
+
+/// The test executables every sandbox installs, and the file name each gets in `bin/`.
+const FAKES: [(&str, &str); 3] = [
+    ("ssh", FAKE_SSH_EXE),
+    ("scp", env!("CARGO_BIN_EXE_fake-scp")),
+    ("git", env!("CARGO_BIN_EXE_fake-git")),
+];
+
+/// One test's private directories under a temporary root:
+/// - `bin/`: first in `PATH`; holds fake `ssh`, `scp`, `git`;
+/// - `records/`: fake-ssh output, with `scp/`, `git/`, `orig/` and `child/` for the others;
+/// - `home/`, `tmp/`, `xdg/`: `HOME`, `TMPDIR`, `XDG_RUNTIME_DIR`;
+/// - `state`: the fake-backend state file (absent = preloaded `router` entry).
 pub struct Sandbox {
     root: TempDir,
+    stderr_log: RefCell<Vec<Vec<u8>>>,
 }
 
 impl Sandbox {
     pub fn new() -> Self {
-        let root = tempfile::tempdir().expect("create sandbox");
-        fs::create_dir(root.path().join("bin")).unwrap();
-        fs::create_dir(root.path().join("records")).unwrap();
-        let sandbox = Self { root };
-        fs::copy(
-            env!("CARGO_BIN_EXE_fake-ssh"),
-            sandbox.bin_dir().join("ssh"),
-        )
-        .unwrap();
+        let sandbox = Self {
+            root: tempfile::tempdir().expect("create sandbox"),
+            stderr_log: RefCell::new(Vec::new()),
+        };
+        for dir in ["bin", "home", "tmp", "xdg"] {
+            fs::create_dir(sandbox.path(dir)).unwrap();
+        }
+        for sub in ["", "scp", "git", "orig", "child"] {
+            fs::create_dir_all(sandbox.records_dir().join(sub)).unwrap();
+        }
+        for (name, exe) in FAKES {
+            sandbox.install(name, exe);
+        }
         sandbox
     }
 
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.path().join(name)
+    }
+
     pub fn bin_dir(&self) -> PathBuf {
-        self.root.path().join("bin")
+        self.path("bin")
     }
 
     pub fn records_dir(&self) -> PathBuf {
-        self.root.path().join("records")
+        self.path("records")
+    }
+
+    pub fn home_dir(&self) -> PathBuf {
+        self.path("home")
+    }
+
+    pub fn state_file(&self) -> PathBuf {
+        self.path("state")
+    }
+
+    pub fn fake_store(&self) -> FakeStore {
+        FakeStore::new(&self.state_file())
+    }
+
+    /// Copies the executable at `source` into `bin/` as `name` (for example `ssh2`, `notssh`,
+    /// `chain`, `orig-askpass`).
+    pub fn install(&self, name: &str, source: &str) {
+        fs::copy(source, self.bin_dir().join(name)).unwrap();
     }
 
     /// Installs an executable shell script named `name` into `bin/`.
@@ -54,60 +108,121 @@ impl Sandbox {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// `ssh-pass` with a clean environment: fake `ssh` first in `PATH`, fake backend selected.
-    pub fn ssh_pass(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(ssh_pass_exe());
-        cmd.args(args)
-            .env_clear()
+    /// Where release records live (DN-04): `$XDG_RUNTIME_DIR/ssh-pass` on Linux,
+    /// `$TMPDIR/ssh-pass-<uid>` on macOS. The sandbox sets only the variable that applies.
+    pub fn release_record_dir(&self) -> PathBuf {
+        if cfg!(target_os = "linux") {
+            return self.path("xdg").join("ssh-pass");
+        }
+        // SAFETY: getuid cannot fail and takes no arguments.
+        let uid = unsafe { libc::getuid() };
+        self.path("tmp").join(format!("ssh-pass-{uid}"))
+    }
+
+    /// Environment builder: clears the environment, then sets a `PATH` with `bin/` first,
+    /// `HOME`, `TMPDIR` (and `XDG_RUNTIME_DIR` on Linux), the fake backend and the record
+    /// directories of the fake executables.
+    pub fn apply_env(&self, cmd: &mut Command) {
+        cmd.env_clear()
             .env(
                 "PATH",
                 format!("{}:/usr/bin:/bin", self.bin_dir().display()),
             )
-            .env("SSH_PASS_TEST_BACKEND", self.root.path().join("state"))
-            .env("FAKE_SSH_RECORD_DIR", self.records_dir());
+            .env("HOME", self.home_dir())
+            .env("TMPDIR", self.path("tmp"))
+            .env("SSH_PASS_TEST_BACKEND", self.state_file())
+            .env("FAKE_SSH_RECORD_DIR", self.records_dir())
+            .env(
+                "FAKE_SSH_CHILD_RECORD_DIR",
+                self.records_dir().join("child"),
+            )
+            .env("FAKE_SCP_RECORD_DIR", self.records_dir().join("scp"))
+            .env("FAKE_GIT_RECORD_DIR", self.records_dir().join("git"))
+            .env(
+                "FAKE_ORIG_ASKPASS_RECORD_DIR",
+                self.records_dir().join("orig"),
+            );
+        if cfg!(target_os = "linux") {
+            cmd.env("XDG_RUNTIME_DIR", self.path("xdg"));
+        }
+    }
+
+    /// `program` with the sandbox environment.
+    pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+        let mut cmd = Command::new(program);
+        self.apply_env(&mut cmd);
         cmd
+    }
+
+    /// `ssh-pass` with the sandbox environment.
+    pub fn ssh_pass(&self, args: &[&str]) -> Command {
+        let mut cmd = self.command(ssh_pass_exe());
+        cmd.args(args);
+        cmd
+    }
+
+    /// Like `run`, and keeps the stderr for the canary guard.
+    pub fn run(&self, cmd: &mut Command) -> Output {
+        let output = run(cmd);
+        self.stderr_log.borrow_mut().push(output.stderr.clone());
+        output
     }
 
     pub fn record(&self, name: &str) -> Vec<u8> {
         read_record(&self.records_dir(), name)
     }
 
+    /// A record in a subdirectory of `records/` (`scp`, `git`, `orig`, `child`).
+    pub fn record_in(&self, sub: &str, name: &str) -> Vec<u8> {
+        read_record(&self.records_dir().join(sub), name)
+    }
+
     /// A NUL-separated record (argv, env) as strings.
     pub fn record_list(&self, name: &str) -> Vec<String> {
-        let raw = self.record(name);
-        let mut items: Vec<String> = raw
-            .split(|b| *b == 0)
-            .map(|item| String::from_utf8_lossy(item).into_owned())
-            .collect();
-        items.pop(); // every item is NUL-terminated, so the last split piece is empty
-        items
+        split_nul(&self.record(name))
     }
+
+    pub fn record_list_in(&self, sub: &str, name: &str) -> Vec<String> {
+        split_nul(&self.record_in(sub, name))
+    }
+
+    /// Runs the canary guard now; it also runs when the sandbox is dropped.
+    pub fn assert_no_canary(&self) {
+        canary::assert_clean(&self.scan_targets(&self.stderr_log.borrow()));
+    }
+
+    pub fn canary_findings(&self) -> Vec<String> {
+        canary::findings(&self.scan_targets(&self.stderr_log.borrow()))
+    }
+
+    fn scan_targets<'a>(&'a self, stderr: &'a [Vec<u8>]) -> canary::ScanTargets<'a> {
+        canary::ScanTargets {
+            dirs: vec![self.path("home"), self.path("tmp"), self.path("xdg")],
+            records: self.records_dir(),
+            stderr,
+            state_file: self.state_file(),
+        }
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        // A test that already failed reports its own failure; do not mask it.
+        if !std::thread::panicking() {
+            self.assert_no_canary();
+        }
+    }
+}
+
+fn split_nul(raw: &[u8]) -> Vec<String> {
+    let mut items: Vec<String> = raw
+        .split(|b| *b == 0)
+        .map(|item| String::from_utf8_lossy(item).into_owned())
+        .collect();
+    items.pop(); // every item is NUL-terminated, so the last split piece is empty
+    items
 }
 
 fn read_record(dir: &Path, name: &str) -> Vec<u8> {
     fs::read(dir.join(name)).unwrap_or_else(|e| panic!("record `{name}` missing: {e}"))
-}
-
-/// Runs the command to completion; kills it and fails the test after 30 s.
-pub fn run(cmd: &mut Command) -> Output {
-    let child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn");
-    let pid = child.id();
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = tx.send(child.wait_with_output());
-    });
-    match rx.recv_timeout(TEST_TIMEOUT) {
-        Ok(output) => output.expect("wait for child"),
-        Err(_) => {
-            let _ = Command::new("kill")
-                .args(["-KILL", &pid.to_string()])
-                .status();
-            panic!("process {pid} still running after {TEST_TIMEOUT:?}");
-        }
-    }
 }

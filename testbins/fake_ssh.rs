@@ -1,111 +1,294 @@
-//! Test double for OpenSSH `ssh` (minimal; extended by the test-infrastructure task).
+//! Test double for OpenSSH `ssh`. Compiled, not a script, because BR-04 reads the executable
+//! path. Tests copy it to a temporary directory as `ssh` (or `ssh2`, `notssh`).
 //!
-//! Compiled, not a script, because BR-04 reads the executable path. Tests copy it to a
-//! temporary directory as `ssh`.
+//! `fake-ssh -V` (exactly one argument) prints `FAKE_SSH_VERSION` to stderr. Otherwise it
+//! records its invocation and then, in this order: starts the child (if configured), runs
+//! askpass once per prompt. Configuration, all through the environment:
 //!
-//! Configuration through the environment:
-//! - `FAKE_SSH_VERSION`: text written to stderr for `-V`.
-//! - `FAKE_SSH_RECORD_DIR`: directory that receives `argv`, `env`, `pid`, `askpass_stdout`,
-//!   `askpass_status` and `answer` (argv and env are NUL-separated).
-//! - `FAKE_SSH_PROMPT`: when set, runs `$SSH_ASKPASS` once with this prompt, reading the
-//!   output as C-07 describes.
+//! - `FAKE_SSH_VERSION`: text for `-V` (default: an OpenSSH 10.6p1 string).
+//! - `FAKE_SSH_RECORD_DIR` (required): receives `argv`, `env` (NUL-terminated lists), `pid`,
+//!   `start`, `exe`, `sid`, `ancestors`, and per askpass run `askpass_stdout`, `askpass_status`,
+//!   `answer` (suffix `.<n>` from the second run on). `sigterm_arrival` gets one line per
+//!   SIGTERM: nanoseconds since the Unix epoch.
+//! - `FAKE_SSH_PROMPT`: one prompt. `FAKE_SSH_PROMPTS`: prompts separated by LF, each
+//!   optionally followed by TAB and the value of `SSH_ASKPASS_PROMPT` for that run (the
+//!   variable is removed otherwise).
+//! - `FAKE_SSH_SIGTERM=ignore|catch`: ignore SIGTERM, or record its arrival and carry on.
+//! - `FAKE_SSH_CHILD=<program>`: run a child first and wait for it; with
+//!   `FAKE_SSH_CHILD_VIA_SH=1` as `/bin/sh -c "<program>; true"`. The child's environment is
+//!   ours without `FAKE_SSH_CHILD*`, and every `FAKE_SSH_CHILD_<X>` replaces `FAKE_SSH_<X>`.
+//! - `FAKE_SSH_ORPHAN=1`: exit right after starting the first askpass, without waiting.
+//! - `FAKE_SSH_CLOSE_PIPE_BEFORE_READ=1`: close the askpass pipe before reading it.
+//! - `FAKE_SSH_CONCURRENT=1`: start two askpass processes for each prompt at once.
+//! - `FAKE_SSH_SELF_BIND=1`: set `SSH_PASS_WRAPPER_PID` and `SSH_PASS_WRAPPER_START` to our own
+//!   PID and start time.
+//! - `FAKE_SSH_NEW_SESSION=1`: `setsid()`; fails when this process leads a process group, so
+//!   start it below a shell then.
+//! - Linux only: `FAKE_SSH_NON_DUMPABLE=1`, `FAKE_SSH_DELETE_OWN_EXE=1` (after recording).
+//!
+//! The C-07 reader: at most 1023 bytes until end of file, close the pipe, wait for exit, cut at
+//! the first CR or LF, empty answer when askpass fails or is killed. Reading stops after the
+//! 1023rd byte without waiting for end of file, so a longer output hits a closed pipe.
+
+#[path = "support.rs"]
+mod support;
 
 use std::env;
-use std::ffi::OsString;
-use std::fs;
-use std::io::Read;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::Command;
+
+use support::{AskpassRun, env_flag};
 
 const DEFAULT_VERSION: &str = "OpenSSH_10.6p1, OpenSSL 4.1.0 23 Oct 2026";
-/// ssh reads at most this many bytes of askpass output (C-07).
-const ASKPASS_READ_LIMIT: u64 = 1023;
+const CHILD_PREFIX: &str = "FAKE_SSH_CHILD_";
+/// Arguments of the child (like ssh's own `ProxyCommand` helper); never `-V`.
+const CHILD_ARGS: &str = "-W child-host:22";
 
-/// What ssh does with askpass output (C-07): raw bytes, exit status, and the answer it uses.
-struct AskpassRun {
-    raw_stdout: Vec<u8>,
-    status: ExitStatus,
-}
+mod sigterm {
+    use std::ffi::c_int;
+    use std::io;
+    use std::os::fd::IntoRawFd;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicI32, Ordering};
 
-impl AskpassRun {
-    /// Answer cut at the first CR or LF; empty when askpass failed or was killed.
-    fn answer(&self) -> &[u8] {
-        if !self.status.success() {
-            return &[];
+    static ARRIVAL_FD: AtomicI32 = AtomicI32::new(-1);
+
+    /// Async-signal-safe: clock_gettime and write only, no allocation.
+    extern "C" fn record_arrival(_signal: c_int) {
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `now` is a valid timespec for the duration of the call.
+        unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut now) };
+        let mut nanos = now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64;
+        let mut buf = [0u8; 21];
+        let mut at = buf.len();
+        at -= 1;
+        buf[at] = b'\n';
+        while nanos > 0 {
+            at -= 1;
+            buf[at] = b'0' + (nanos % 10) as u8;
+            nanos /= 10;
         }
-        let end = self
-            .raw_stdout
-            .iter()
-            .position(|b| matches!(b, b'\r' | b'\n'));
-        &self.raw_stdout[..end.unwrap_or(self.raw_stdout.len())]
+        // SAFETY: the descriptor stays open for the life of the process; `buf[at..]` is valid.
+        unsafe {
+            libc::write(
+                ARRIVAL_FD.load(Ordering::SeqCst),
+                buf[at..].as_ptr().cast(),
+                buf.len() - at,
+            )
+        };
     }
 
-    fn status_text(&self) -> String {
-        match (self.status.code(), self.status.signal()) {
-            (Some(code), _) => format!("exit {code}"),
-            (None, Some(signal)) => format!("signal {signal}"),
-            (None, None) => "unknown".into(),
-        }
+    pub fn ignore() {
+        // SAFETY: SIG_IGN is a valid disposition for SIGTERM.
+        unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
+    }
+
+    pub fn catch_and_record(record_file: &Path) -> io::Result<()> {
+        let file = std::fs::File::create(record_file)?;
+        ARRIVAL_FD.store(file.into_raw_fd(), Ordering::SeqCst);
+        // SAFETY: the handler only calls async-signal-safe functions.
+        unsafe { libc::signal(libc::SIGTERM, record_arrival as libc::sighandler_t) };
+        Ok(())
     }
 }
 
-fn run_askpass(askpass: &OsString, prompt: &str) -> std::io::Result<AskpassRun> {
-    let mut child = Command::new(askpass)
-        .arg(prompt)
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut raw_stdout = Vec::new();
-    let mut pipe = child.stdout.take().expect("stdout was requested as piped");
-    pipe.by_ref()
-        .take(ASKPASS_READ_LIMIT)
-        .read_to_end(&mut raw_stdout)?;
-    drop(pipe);
-    let status = child.wait()?;
-    Ok(AskpassRun { raw_stdout, status })
+/// One askpass run to perform: the prompt and the value of `SSH_ASKPASS_PROMPT`.
+struct Prompt {
+    text: String,
+    prompt_var: Option<String>,
 }
 
-fn join_nul<'a>(items: impl Iterator<Item = &'a [u8]>) -> Vec<u8> {
-    items
-        .flat_map(|item| item.iter().copied().chain([0]))
+fn parse_prompts() -> Vec<Prompt> {
+    let line = |raw: &str| match raw.split_once('\t') {
+        Some((text, var)) => Prompt {
+            text: text.into(),
+            prompt_var: Some(var.into()),
+        },
+        None => Prompt {
+            text: raw.into(),
+            prompt_var: None,
+        },
+    };
+    if let Ok(list) = env::var("FAKE_SSH_PROMPTS") {
+        return list
+            .split('\n')
+            .filter(|l| !l.is_empty())
+            .map(line)
+            .collect();
+    }
+    env::var("FAKE_SSH_PROMPT")
+        .map(|text| {
+            vec![Prompt {
+                text,
+                prompt_var: None,
+            }]
+        })
+        .unwrap_or_default()
+}
+
+fn shell_quote(value: &OsStr) -> String {
+    format!(
+        "'{}'",
+        String::from_utf8_lossy(value.as_bytes()).replace('\'', r"'\''")
+    )
+}
+
+/// Runs `FAKE_SSH_CHILD` and waits for it. The child is one more fake-ssh, configured through
+/// the `FAKE_SSH_CHILD_<X>` variables.
+fn run_child(program: &OsStr) -> Result<(), String> {
+    let mut command = if env_flag("FAKE_SSH_CHILD_VIA_SH") {
+        let mut sh = Command::new("/bin/sh");
+        sh.arg("-c")
+            .arg(format!("{} {CHILD_ARGS}; true", shell_quote(program)));
+        sh
+    } else {
+        let mut direct = Command::new(program);
+        direct.args(CHILD_ARGS.split(' '));
+        direct
+    };
+    for (key, value) in env::vars_os() {
+        let key = key.to_string_lossy().into_owned();
+        if let Some(rest) = key.strip_prefix(CHILD_PREFIX) {
+            command.env(format!("FAKE_SSH_{rest}"), value);
+        }
+        if key == "FAKE_SSH_CHILD" || key.starts_with(CHILD_PREFIX) {
+            command.env_remove(&key);
+        }
+    }
+    command
+        .status()
+        .map_err(|e| format!("cannot run child: {e}"))?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn linux_options() -> Result<(), String> {
+    if env_flag("FAKE_SSH_NON_DUMPABLE") {
+        // SAFETY: PR_SET_DUMPABLE with value 0 takes no pointers.
+        if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+            return Err(format!("prctl: {}", std::io::Error::last_os_error()));
+        }
+    }
+    if env_flag("FAKE_SSH_DELETE_OWN_EXE") {
+        let exe = env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+        std::fs::remove_file(exe).map_err(|e| format!("cannot delete own executable: {e}"))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn linux_options() -> Result<(), String> {
+    for name in ["FAKE_SSH_NON_DUMPABLE", "FAKE_SSH_DELETE_OWN_EXE"] {
+        if env_flag(name) {
+            return Err(format!("{name} is only supported on Linux"));
+        }
+    }
+    Ok(())
+}
+
+fn self_bind() -> Result<(), String> {
+    let pid = std::process::id();
+    let start = support::start_time(pid).map_err(|e| format!("cannot read own start time: {e}"))?;
+    // SAFETY: called on the main thread before any other thread exists.
+    unsafe {
+        env::set_var("SSH_PASS_WRAPPER_PID", pid.to_string());
+        env::set_var("SSH_PASS_WRAPPER_START", start);
+    }
+    Ok(())
+}
+
+fn new_session() -> Result<(), String> {
+    // SAFETY: setsid takes no arguments and touches no memory.
+    if unsafe { libc::setsid() } < 0 {
+        return Err(format!("setsid: {}", std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+fn apply_process_options(dir: &Path) -> Result<(), String> {
+    if env_flag("FAKE_SSH_SELF_BIND") {
+        self_bind()?;
+    }
+    // Before recording, so `sid` shows the new session.
+    if env_flag("FAKE_SSH_NEW_SESSION") {
+        new_session()?;
+    }
+    support::record_argv_and_env(dir).map_err(|e| format!("cannot record invocation: {e}"))?;
+    support::record_process(dir).map_err(|e| format!("cannot record process: {e}"))?;
+    match env::var("FAKE_SSH_SIGTERM").as_deref() {
+        Ok("ignore") => sigterm::ignore(),
+        Ok("catch") => sigterm::catch_and_record(&dir.join("sigterm_arrival"))
+            .map_err(|e| format!("cannot record SIGTERM: {e}"))?,
+        _ => {}
+    }
+    linux_options()
+}
+
+/// Starts askpass for `prompt`, `copies` times at once, and collects the results.
+fn run_prompt(
+    askpass: &OsString,
+    prompt: &Prompt,
+    copies: usize,
+) -> Result<Vec<AskpassRun>, String> {
+    let spawn_error = |e| format!("askpass failed to start: {e}");
+    let children = (0..copies)
+        .map(|_| support::spawn_askpass(askpass, &prompt.text, prompt.prompt_var.as_deref()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(spawn_error)?;
+    if env_flag("FAKE_SSH_ORPHAN") {
+        std::process::exit(0);
+    }
+    let finish = if env_flag("FAKE_SSH_CLOSE_PIPE_BEFORE_READ") {
+        support::finish_askpass_pipe_closed
+    } else {
+        support::finish_askpass
+    };
+    children
+        .into_iter()
+        .map(|child| finish(child).map_err(|e| format!("askpass failed: {e}")))
         .collect()
 }
 
-fn record_invocation(dir: &Path) -> std::io::Result<()> {
-    let args: Vec<OsString> = env::args_os().skip(1).collect();
-    fs::write(
-        dir.join("argv"),
-        join_nul(args.iter().map(|a| a.as_bytes())),
-    )?;
-    let vars: Vec<Vec<u8>> = env::vars_os()
-        .map(|(k, v)| [k.as_bytes(), b"=", v.as_bytes()].concat())
-        .collect();
-    fs::write(dir.join("env"), join_nul(vars.iter().map(Vec::as_slice)))?;
-    fs::write(dir.join("pid"), std::process::id().to_string())
-}
-
-fn record_askpass(dir: &Path, run: &AskpassRun) -> std::io::Result<()> {
-    fs::write(dir.join("askpass_stdout"), &run.raw_stdout)?;
-    fs::write(dir.join("askpass_status"), run.status_text())?;
-    fs::write(dir.join("answer"), run.answer())
+fn run_prompts(dir: &Path, prompts: &[Prompt]) -> Result<(), String> {
+    if prompts.is_empty() {
+        return Ok(());
+    }
+    let askpass = env::var_os("SSH_ASKPASS").ok_or("SSH_ASKPASS is not set")?;
+    let copies = if env_flag("FAKE_SSH_CONCURRENT") {
+        2
+    } else {
+        1
+    };
+    let mut index = 0;
+    for prompt in prompts {
+        for run in run_prompt(&askpass, prompt, copies)? {
+            index += 1;
+            run.record(dir, index)
+                .map_err(|e| format!("cannot record askpass result: {e}"))?;
+        }
+    }
+    Ok(())
 }
 
 fn run() -> Result<(), String> {
-    if env::args_os().nth(1).is_some_and(|a| a == "-V") && env::args_os().count() == 2 {
+    let args: Vec<OsString> = env::args_os().skip(1).collect();
+    if args.len() == 1 && args[0] == "-V" {
         let version = env::var("FAKE_SSH_VERSION").unwrap_or_else(|_| DEFAULT_VERSION.into());
         eprintln!("{version}");
         return Ok(());
     }
     let dir = env::var_os("FAKE_SSH_RECORD_DIR").ok_or("FAKE_SSH_RECORD_DIR is not set")?;
     let dir = Path::new(&dir);
-    record_invocation(dir).map_err(|e| format!("cannot record invocation: {e}"))?;
-    let Ok(prompt) = env::var("FAKE_SSH_PROMPT") else {
-        return Ok(());
-    };
-    let askpass = env::var_os("SSH_ASKPASS").ok_or("SSH_ASKPASS is not set")?;
-    let run = run_askpass(&askpass, &prompt).map_err(|e| format!("askpass failed to run: {e}"))?;
-    record_askpass(dir, &run).map_err(|e| format!("cannot record askpass result: {e}"))
+    apply_process_options(dir)?;
+    if let Some(child) = env::var_os("FAKE_SSH_CHILD") {
+        run_child(&child)?;
+    }
+    run_prompts(dir, &parse_prompts())
 }
 
 fn main() {
