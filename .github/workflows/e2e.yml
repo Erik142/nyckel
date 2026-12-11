@@ -1,0 +1,59 @@
+name: e2e
+
+# E2E on every pull request (NFR-11): SC-78..SC-83 against the three-sshd container with the
+# distribution's OpenSSH client (the runner's ssh). No secrets are used; the container users'
+# passwords are fixtures fixed by the spec.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - name: client under test
+        run: ssh -V
+      - name: start the E2E sshd container
+        run: e2e/run.sh up
+      # PLACEHOLDER TARGET: until T-12 adds tests/e2e.rs, the container probe stands in for the E2E
+      # tests. It checks the container contract (three servers up, sshd settings, users and
+      # passwords) and truncates the sshd logs afterwards. T-12: keep or drop the probe.
+      - name: container probe (placeholder until T-12)
+        run: e2e/probe.sh
+      - name: E2E tests SC-78..SC-83 (skipped until T-12 adds tests/e2e.rs)
+        if: hashFiles('tests/e2e.rs') != ''
+        env:
+          SSH_PASS_E2E: "1"
+        run: cargo test --locked --features test-backend --test e2e -- --ignored --test-threads=1
+      - name: skip notice
+        if: hashFiles('tests/e2e.rs') == ''
+        run: echo "::notice::tests/e2e.rs does not exist yet (T-12); only the container probe ran."
+      - name: upload sshd logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-sshd-logs
+          path: ${{ env.E2E_LOG_DIR }}
+          if-no-files-found: warn
+          retention-days: 7
+      - name: stop the container
+        if: always()
+        run: e2e/run.sh down

@@ -1,0 +1,100 @@
+name: native
+
+# Native-backend tests on every pull request (NFR-13).
+#   macOS: SC-64, SC-86 with a temporary default keychain  -> tests/native_keychain.rs (T-04)
+#   Linux: SC-65, SC-87 under dbus-run-session + gnome-keyring-daemon --unlock
+#                                                          -> tests/native_secret_service.rs (T-05)
+# Each test step skips cleanly (with a notice) until its test target exists. No secrets are used;
+# the keychain / keyring passwords below are generated per run and are throwaway.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  macos-keychain:
+    runs-on: macos-14
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - name: skip notice
+        if: hashFiles('tests/native_keychain.rs') == ''
+        run: echo "::notice::tests/native_keychain.rs does not exist yet (T-04); macOS native job skipped."
+      - name: create temporary default keychain
+        if: hashFiles('tests/native_keychain.rs') != ''
+        run: |
+          set -euo pipefail
+          kc="$RUNNER_TEMP/ssh-pass-ci.keychain-db"
+          pw="$(uuidgen)"
+          echo "::add-mask::$pw"
+          security create-keychain -p "$pw" "$kc"
+          security set-keychain-settings -t 3600 -u "$kc"   # no auto-lock timeout during the run
+          security unlock-keychain -p "$pw" "$kc"
+          security default-keychain -d user -s "$kc"
+          security list-keychains -d user -s "$kc"
+          # Contract for tests/native_keychain.rs: SC-86 locks this keychain itself.
+          echo "SSH_PASS_CI_KEYCHAIN=$kc" >> "$GITHUB_ENV"
+          echo "SSH_PASS_CI_KEYCHAIN_PASSWORD=$pw" >> "$GITHUB_ENV"
+      - name: build
+        if: hashFiles('tests/native_keychain.rs') != ''
+        run: cargo test --locked --test native_keychain --no-run
+      - name: native keychain tests (SC-64, SC-86)
+        if: hashFiles('tests/native_keychain.rs') != ''
+        run: cargo test --locked --test native_keychain -- --ignored --test-threads=1
+      - name: remove temporary keychain
+        if: always() && hashFiles('tests/native_keychain.rs') != ''
+        run: |
+          if [ -n "${SSH_PASS_CI_KEYCHAIN:-}" ]; then
+            security delete-keychain "$SSH_PASS_CI_KEYCHAIN" || true
+          fi
+
+  linux-secret-service:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - name: skip notice
+        if: hashFiles('tests/native_secret_service.rs') == ''
+        run: echo "::notice::tests/native_secret_service.rs does not exist yet (T-05); Linux native job skipped."
+      - name: install gnome-keyring and D-Bus
+        if: hashFiles('tests/native_secret_service.rs') != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gnome-keyring dbus dbus-user-session libsecret-tools
+      - name: build
+        if: hashFiles('tests/native_secret_service.rs') != ''
+        run: cargo test --locked --test native_secret_service --no-run
+      - name: Secret Service tests under dbus-run-session (SC-65, SC-87)
+        if: hashFiles('tests/native_secret_service.rs') != ''
+        run: |
+          set -euo pipefail
+          inner="$RUNNER_TEMP/in-session.sh"
+          cat >"$inner" <<'INNER'
+          set -euo pipefail
+          # Unlock (creating if needed) the login keyring with a throwaway password read from stdin;
+          # only the secrets component is started. The daemon stays up for the rest of this session.
+          eval "$(printf '%s' 'ci-throwaway-keyring-pw' | gnome-keyring-daemon --unlock --components=secrets)"
+          export GNOME_KEYRING_CONTROL
+          cargo test --locked --test native_secret_service -- --ignored --test-threads=1
+          INNER
+          dbus-run-session -- bash "$inner"

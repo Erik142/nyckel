@@ -1,0 +1,181 @@
+name: ci
+
+# Pull-request gate (T-06): fmt, clippy, fake-backend tests on macOS and Linux with the network
+# disabled (NFR-04, NFR-08), glibc 2.31 build (NFR-08), MSRV 1.85 (NFR-09), release-build checks
+# (NFR-05, NFR-10). No secrets are used. Actions are pinned by commit SHA; no build cache is used,
+# so nothing a fork PR writes can be read back by a protected run.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  fmt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  clippy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - name: clippy (fake backend, all targets)
+        run: cargo clippy --locked --all-targets --features test-backend -- -D warnings
+      - name: clippy (release configuration, default features)
+        run: cargo clippy --locked -- -D warnings
+
+  test:
+    name: test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-arm64, os: macos-14 }
+          - { name: linux-x86_64, os: ubuntu-24.04 }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      # Dependencies are fetched and everything is compiled while the network is still up.
+      - name: build tests (network allowed)
+        run: cargo test --locked --features test-backend --no-run
+
+      # NFR-04: the suite runs with no network, no native keychain / Secret Service and no sshd.
+      # Native (#[ignore]) and E2E tests are separate targets (native.yml, e2e.yml).
+      - name: tests, network disabled (Linux network namespace)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          off() { sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+            env "PATH=$PATH" "HOME=$HOME" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "$@"; }
+          # Sanity: the sandbox really has no route out.
+          if off bash -c 'exec 3<>/dev/tcp/1.1.1.1/53' 2>/dev/null; then
+            echo "network is reachable inside the sandbox" >&2; exit 1
+          fi
+          off cargo test --locked --offline --features test-backend
+      - name: tests, network disabled (macOS sandbox-exec)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          profile='(version 1)(allow default)(deny network-outbound (remote ip))(deny network-inbound (local ip))(deny network-bind (local ip))'
+          if sandbox-exec -p "$profile" bash -c 'exec 3<>/dev/tcp/1.1.1.1/53' 2>/dev/null; then
+            echo "network is reachable inside the sandbox" >&2; exit 1
+          fi
+          sandbox-exec -p "$profile" cargo test --locked --offline --features test-backend
+
+  glibc-231:
+    # NFR-08: the release binary must run on glibc 2.31 (Ubuntu 20.04 is the oldest supported base).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: ubuntu:20.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: install build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential curl ca-certificates git pkg-config
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: install Rust (rustup)
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: glibc version
+        run: ldd --version | head -1 | tee /dev/stderr | grep -q ' 2\.31$'
+      - name: build and test on glibc 2.31
+        run: |
+          cargo build --locked --release
+          cargo test --locked --features test-backend
+
+  msrv:
+    # NFR-09: minimum supported Rust version 1.85 (rust-version in Cargo.toml).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: "1.85.0"
+      - run: cargo +1.85.0 check --locked --all-targets --features test-backend
+      - run: cargo +1.85.0 build --locked --release
+
+  release-checks:
+    # NFR-05 (no fake backend in a release build) and NFR-10 (no networking dependencies).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - name: build release, default features
+        run: cargo build --locked --release
+      - name: NFR-05, no fake backend symbols or strings in the release binary
+        run: |
+          set -euo pipefail
+          bin=target/release/ssh-pass
+          # Feature-gated names must be absent. `canary-7f3a9c` is the fake backend's preloaded secret.
+          for pat in SSH_PASS_TEST_BACKEND canary-7f3a9c FakeBackend fake_backend; do
+            if strings -a "$bin" | grep -q -- "$pat"; then
+              echo "release binary contains '$pat'" >&2; exit 1
+            fi
+          done
+          if nm -C "$bin" 2>/dev/null | grep -qi 'fake'; then
+            echo "release binary has fake-backend symbols" >&2; exit 1
+          fi
+          # Behaviour: SSH_PASS_TEST_BACKEND must be ignored (native backend; no state file created).
+          state="$RUNNER_TEMP/must-not-be-used"
+          rm -f "$state"
+          SSH_PASS_TEST_BACKEND="$state" "$bin" ls >"$RUNNER_TEMP/ls.out" 2>&1 || true
+          [ ! -e "$state" ] || { echo "release binary used SSH_PASS_TEST_BACKEND" >&2; exit 1; }
+          if grep -q '^router$' "$RUNNER_TEMP/ls.out"; then
+            echo "release binary listed the fake backend's preloaded entry" >&2; exit 1
+          fi
+      - name: NFR-10, no networking crates in the dependency tree
+        run: |
+          set -euo pipefail
+          cargo tree --locked -e normal --prefix none --target all | sort -u | tee "$RUNNER_TEMP/tree.txt"
+          # D-Bus over Unix sockets (e.g. zbus / dbus / secret-service crates) is permitted; HTTP/TLS
+          # stacks and socket-level network clients are not.
+          if grep -Eiq '^(reqwest|hyper|h2|ureq|isahc|surf|attohttpc|curl|curl-sys|openssl|openssl-sys|native-tls|rustls|tungstenite|trust-dns|hickory)[ -]' "$RUNNER_TEMP/tree.txt"; then
+            echo "networking crate in the dependency tree" >&2
+            grep -Ei '^(reqwest|hyper|h2|ureq|isahc|surf|attohttpc|curl|curl-sys|openssl|openssl-sys|native-tls|rustls|tungstenite|trust-dns|hickory)[ -]' "$RUNNER_TEMP/tree.txt" >&2
+            exit 1
+          fi
