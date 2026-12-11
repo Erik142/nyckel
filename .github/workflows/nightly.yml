@@ -44,19 +44,14 @@ jobs:
         run: e2e/build-openssh-8.4.sh "$RUNNER_TEMP/openssh-8.4p1"
       - name: start the E2E sshd container
         run: e2e/run.sh up
-      - name: container probe (placeholder until T-12)
+      - name: container probe
         run: e2e/probe.sh
-      - name: skip notice
-        if: hashFiles('tests/e2e.rs') == ''  # TODO(T-12): remove guard
-        run: echo "::notice::tests/e2e.rs does not exist yet (T-12); only the container probe ran."
 
-      # Contract proposed for T-12 (the tests may ignore what they do not need):
-      #   SSH_PASS_E2E=1                       enables the ignored E2E tests
-      #   SSH_PASS_E2E_CLIENT=openssh-8.4p1|distro   which client is on PATH (names the SC-85 fixtures)
-      #   SSH_PASS_E2E_RECORD_DIR=<dir>        SC-85 writes prompt fixtures here
+      # tests/e2e.rs contract: SSH_PASS_E2E=1 enables the ignored tests (without it they fail);
+      # SSH_PASS_E2E_CLIENT=openssh-8.4p1|distro declares which client is first on PATH (the
+      # test checks `ssh -V`); SSH_PASS_E2E_RECORD_DIR is where SC-85 writes prompt fixtures.
       # The 8.4p1 client is found first on PATH via E2E_OPENSSH84_BIN.
       - name: SC-78..SC-85 with OpenSSH 8.4p1
-        if: hashFiles('tests/e2e.rs') != ''  # TODO(T-12): remove guard
         env:
           SSH_PASS_E2E: "1"
           SSH_PASS_E2E_CLIENT: openssh-8.4p1
@@ -68,10 +63,8 @@ jobs:
           ssh -V 2>&1 | grep -q '^OpenSSH_8\.4p1'
           cargo test --locked --features test-backend --test e2e -- --ignored --test-threads=1
       - name: reset sshd logs
-        if: hashFiles('tests/e2e.rs') != ''  # TODO(T-12): remove guard
         run: e2e/run.sh reset-logs
       - name: SC-85 with the distribution client
-        if: hashFiles('tests/e2e.rs') != ''  # TODO(T-12): remove guard
         env:
           SSH_PASS_E2E: "1"
           SSH_PASS_E2E_CLIENT: distro
@@ -83,7 +76,7 @@ jobs:
           cargo test --locked --features test-backend --test e2e sc_85 -- --ignored --test-threads=1
 
       - name: upload recorded prompt fixtures
-        if: always() && hashFiles('tests/e2e.rs') != ''  # TODO(T-12): remove guard
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: prompt-fixtures

@@ -48,9 +48,10 @@ impl Pty {
         cmd.stdin(stdio(&slave))
             .stdout(stdio(&slave))
             .stderr(stdio(&slave));
-        // SAFETY: the closure only calls setsid and ioctl, both async-signal-safe.
+        // SAFETY: the closure only calls signal, setsid and ioctl, all async-signal-safe.
         unsafe {
             cmd.pre_exec(|| {
+                reset_inherited_signal_dispositions();
                 if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -119,6 +120,19 @@ impl Pty {
             status.is_some()
         });
         status
+    }
+}
+
+/// A test runner started in the background, under `nohup` or by a CI agent can hand down
+/// ignored SIGINT/SIGHUP/SIGQUIT/SIGTERM. A shell cannot trap a signal that was ignored on
+/// entry, so the harness would then fail for a reason that has nothing to do with the program
+/// under test. The child starts with default dispositions, like under a real terminal login.
+///
+/// Async-signal-safe: only `signal` is called (this runs between fork and exec).
+fn reset_inherited_signal_dispositions() {
+    for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT, libc::SIGTERM] {
+        // SAFETY: SIG_DFL is a valid disposition for these signals; no memory is involved.
+        unsafe { libc::signal(signal, libc::SIG_DFL) };
     }
 }
 
