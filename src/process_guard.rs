@@ -28,7 +28,16 @@ static REGION_LEN: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS]
 static ECHO_FD: AtomicI32 = AtomicI32::new(-1);
 /// The terminal's `c_lflag` from before echo was disabled.
 static ECHO_ORIGINAL: AtomicU64 = AtomicU64::new(0);
+/// PID of the bound requester while a release runs (BR-22 a); 0 when none.
+static REQUESTER_PID: AtomicI32 = AtomicI32::new(0);
+/// Its pidfd where the kernel has one; -1 when none.
+static REQUESTER_PIDFD: AtomicI32 = AtomicI32::new(-1);
 static SIGINT_EXIT: AtomicU8 = AtomicU8::new(SIGINT_STATUS);
+
+/// The diagnostic text when `SignalGuard::install` fails (E-43, E-45, E-46).
+pub fn install_failure(error: &io::Error) -> String {
+    format!("cannot install the signal handlers: {error}")
+}
 
 /// Sets the soft core-dump size limit to 0 so a crash cannot write a secret to disk (FR-48).
 /// On Linux the process also becomes non-dumpable, so a same-user process cannot read its
@@ -169,6 +178,74 @@ impl Drop for EchoWatch {
     }
 }
 
+/// Makes the handler end the bound requester `pid` with SIGTERM before askpass exits, for as
+/// long as the watch lives. Used in the release state only: ssh waits for askpass, and when
+/// askpass dies of a signal without an answer, ssh sends an empty password (C-07) and so
+/// breaks the one-attempt rule (A-04). Residual risk: this is SIGTERM only, with no SIGKILL
+/// escalation as in the abort action (BR-13 f); an ssh process that ignores SIGTERM goes on
+/// with the empty answer.
+pub struct RequesterWatch;
+
+pub fn watch_requester(pid: libc::pid_t, pidfd: Option<libc::c_int>) -> RequesterWatch {
+    REQUESTER_PIDFD.store(pidfd.unwrap_or(-1), Ordering::SeqCst);
+    REQUESTER_PID.store(pid, Ordering::SeqCst);
+    RequesterWatch
+}
+
+impl Drop for RequesterWatch {
+    fn drop(&mut self) {
+        REQUESTER_PID.store(0, Ordering::SeqCst);
+        REQUESTER_PIDFD.store(-1, Ordering::SeqCst);
+    }
+}
+
+/// Blocks the four handled signals in the calling thread. The abort action (BR-13) runs with
+/// them blocked: a signal must not end askpass before SIGTERM or SIGKILL has reached ssh,
+/// or ssh would send an empty password (C-07). The abort bounds itself (about 2 s) and ends
+/// in exit 1, so nothing stays blocked.
+pub fn block_handled_signals() {
+    // SAFETY: an all-zero sigset_t is valid input for sigemptyset, which initialises it; the
+    // pointers are valid for the calls.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for signal in SIGNALS {
+            libc::sigaddset(&mut set, signal);
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+    }
+}
+
+/// Async-signal-safe: `getppid`, `kill` and `pidfd_send_signal` are plain system calls. Only
+/// while `getppid()` is still the requester: when it died, askpass was handed to another
+/// parent and the PID may belong to someone else.
+fn terminate_requester() {
+    let pid = REQUESTER_PID.load(Ordering::SeqCst);
+    // SAFETY: getppid cannot fail and takes no arguments.
+    if pid <= 0 || unsafe { libc::getppid() } != pid {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let pidfd = REQUESTER_PIDFD.load(Ordering::SeqCst);
+        if pidfd >= 0 {
+            // SAFETY: descriptor, signal number, no siginfo (null), flags 0.
+            unsafe {
+                libc::syscall(
+                    libc::SYS_pidfd_send_signal,
+                    pidfd,
+                    libc::SIGTERM,
+                    std::ptr::null::<libc::siginfo_t>(),
+                    0u32,
+                );
+            }
+            return;
+        }
+    }
+    // SAFETY: kill takes a PID and a signal number; no memory is involved.
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+}
+
 /// Installed signal handlers for SIGINT, SIGTERM, SIGHUP and SIGQUIT; dropping puts back what
 /// was there before.
 pub struct SignalGuard {
@@ -233,6 +310,7 @@ fn replace_handler(signal: libc::c_int) -> io::Result<Option<libc::sigaction>> {
 }
 
 extern "C" fn on_signal(signal: libc::c_int) {
+    terminate_requester();
     zero_registered_regions();
     restore_echo();
     write_notice(signal);

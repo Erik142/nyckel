@@ -15,6 +15,8 @@ use std::os::fd::RawFd;
 use std::time::Duration;
 
 use crate::binding::Requester;
+use crate::delegate::display_one_line;
+use crate::process_guard;
 use crate::procinfo::{self, Pid};
 
 /// Exit status of askpass after an abort (BR-13 g).
@@ -144,6 +146,8 @@ fn pidfd_send_signal(pidfd: &std::os::fd::OwnedFd, signal: Signal) -> io::Result
 
 /// Reports `reason`, closes stdout, stops the ssh process and ends askpass with status 1.
 pub fn abort_connection(requester: &Requester, entry: &OsStr, reason: &str) -> ! {
+    // A signal during the abort must not end askpass before ssh has been signalled.
+    process_guard::block_handled_signals();
     let status = run_abort(&Live(requester), entry, reason, &mut io::stderr());
     std::process::exit(status)
 }
@@ -153,7 +157,7 @@ fn run_abort(os: &impl Os, entry: &OsStr, reason: &str, err: &mut impl Write) ->
     let _ = writeln!(
         err,
         "ssh-pass: {reason} (entry '{}'); aborting connection",
-        entry.to_string_lossy()
+        display_one_line(entry)
     );
     os.close_stdout();
     stop_requester(os, err);

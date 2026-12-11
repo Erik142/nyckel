@@ -254,3 +254,24 @@ fn the_action_exits_1_after_sigkill() {
     assert_eq!(*os.events.borrow(), ["close stdout", "sigterm", "sigkill"]);
     assert_eq!(status, 1);
 }
+
+#[test]
+fn the_entry_in_the_abort_line_is_in_display_form_with_lf_as_caret_j() {
+    // BR-13 a, BR-21 g: the line stays one line and holds no raw control character.
+    let os = Script::matching_for(0);
+    let mut err = Vec::new();
+
+    run_abort(
+        &os,
+        OsStr::new("a\nb\x1b[2Jc\x07"),
+        "invalid entry name",
+        &mut err,
+    );
+
+    let err = String::from_utf8(err).unwrap();
+    assert_eq!(
+        err.lines().next(),
+        Some("ssh-pass: invalid entry name (entry 'a^Jb^[[2Jc^G'); aborting connection")
+    );
+    assert_eq!(err.lines().count(), 2, "abort line plus gone line: {err:?}");
+}

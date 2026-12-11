@@ -98,6 +98,8 @@ fn sigterm_while_the_secret_is_being_fetched_exits_143_without_an_answer() {
         unsafe { libc::kill(askpass as libc::pid_t, libc::SIGTERM) };
     });
     let mut cmd = wrapper(&sandbox, "router", PASSWORD_PROMPT);
+    // The signal now also ends ssh (SIGTERM); fake-ssh survives it, so its record stays.
+    cmd.env("FAKE_SSH_SIGTERM", "catch");
 
     let output = sandbox.run(&mut cmd);
     killed.join().unwrap();

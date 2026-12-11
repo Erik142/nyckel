@@ -2,6 +2,8 @@
 
 mod input;
 
+use std::io;
+
 use crate::backend::{Backend, BackendError, EntryName, WriteMode, WriteRequest};
 use crate::cli::MgmtCommand;
 use crate::error::Failure;
@@ -25,14 +27,24 @@ pub fn run(command: MgmtCommand, backend: &dyn Backend) -> Result<(), Failure> {
     }
 }
 
+/// Hardening, then signal handlers, both before any prompt or input (FR-92, E-43). The first
+/// failure ends the run with exit 1 and the second step is not tried. Injected so tests can
+/// fail either step.
+fn protect(
+    harden: impl FnOnce() -> io::Result<()>,
+    install: impl FnOnce() -> io::Result<SignalGuard>,
+) -> Result<SignalGuard, Failure> {
+    harden().map_err(|e| Failure::general(format!("cannot disable core dumps: {e}")))?;
+    install().map_err(|e| Failure::general(process_guard::install_failure(&e)))
+}
+
 /// Reads the secret and writes it. Core dumps are off before the first byte is read (FR-48) and
 /// the signal guard is installed before any buffer exists, so a signal zeroes the buffers,
 /// restores the terminal and stores nothing (FR-70 to FR-72).
 fn store(backend: &dyn Backend, entry: &EntryName, mode: WriteMode) -> Result<(), Failure> {
-    process_guard::limit_core_dump()
-        .map_err(|e| Failure::general(format!("cannot disable core dumps: {e}")))?;
-    let _guard = SignalGuard::install(process_guard::SIGINT_STATUS)
-        .map_err(|e| Failure::general(format!("cannot install the signal handlers: {e}")))?;
+    let _guard = protect(process_guard::limit_core_dump, || {
+        SignalGuard::install(process_guard::SIGINT_STATUS)
+    })?;
     // The answer stays in its signal-registered buffer until the write returns, so a signal
     // during an unlock dialog inside the backend still zeroes it (A-18 b).
     let answer = input::read_secret(entry)?;
@@ -62,6 +74,38 @@ mod tests {
     use std::ffi::OsStr;
 
     use super::*;
+
+    #[test]
+    fn failed_hardening_is_exit_1_with_the_core_dump_line_and_no_handler_setup() {
+        // E-43
+        let tried = std::cell::Cell::new(false);
+
+        let result = protect(
+            || Err(io::Error::other("prctl refused")),
+            || {
+                tried.set(true);
+                SignalGuard::install(process_guard::SIGINT_STATUS)
+            },
+        );
+
+        let failure = result.err().expect("a failure");
+        assert_eq!(failure.code, 1);
+        assert_eq!(failure.message, "cannot disable core dumps: prctl refused");
+        assert!(!tried.get(), "no handler setup after a failed hardening");
+    }
+
+    #[test]
+    fn failed_handler_setup_is_exit_1_with_the_handler_line() {
+        // E-43
+        let result = protect(|| Ok(()), || Err(io::Error::other("sigaction refused")));
+
+        let failure = result.err().expect("a failure");
+        assert_eq!(failure.code, 1);
+        assert_eq!(
+            failure.message,
+            "cannot install the signal handlers: sigaction refused"
+        );
+    }
 
     #[test]
     fn label_is_the_prefix_and_the_entry_name() {
