@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Supply SSH passwords from the OS secret store"
+license = "MIT OR Apache-2.0"
 
 [features]
 # Enables the fake backend and the test helper executables. Never part of a release build.
