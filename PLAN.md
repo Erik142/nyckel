@@ -81,7 +81,7 @@ Spikes (time-boxed, output is a decision record in `docs/decisions/`, no product
 - Verification: `cargo test --features test-backend --test fixtures_selftest` (Linux-only options are `#[cfg(target_os = "linux")]`; on macOS they are reported as not run)
 - Gate: host (Linux-only options: CONDITIONAL on EG-3)    Risk/notes: Resist implementing product behaviour here. If a fixture needs product code (e.g. start time), use the independent code path in `testbins` (a second implementation of DN-01), not `src/procinfo`.
 
-#### T-03 — Process identity primitives: start time, executable path, parent PID, boot ID, self-path resolution          [ ] todo
+#### T-03 — Process identity primitives: start time, executable path, parent PID, boot ID, self-path resolution          [x] done (CONDITIONAL: Linux runtime on CI)
 - Type: enabling (it supplies BR-15/16/17/18 to the wrapper and to binding; verified by unit tests on both platforms)
 - Requirements: BR-15, BR-16, BR-17, BR-18; supports FR-14, FR-67, FR-20 (DN-01 to DN-03)
 - Agent: rust-engineer    Priority: P0    Size: M    Parallel group: G1
@@ -335,4 +335,5 @@ Scenario coverage (all 90 numbered scenarios): SC-01 T-07; SC-02 T-11; SC-03 T-0
 (orchestrator updates checkboxes; never delete history)
 - 2026-12-11: plan created, all tasks `[ ] todo`.
 - 2026-12-11: Gate B approved by user. Local per-task commits on feat/ssh-pass-v0.1 approved (never pushed). Starting T-01.
-- 2026-12-11: T-01 done. qa-verifier PASS (46/46 tests, AC 8/8, MSRV 1.85 check ok). Low notes carried to T-02: N1 no Drop-zeroize test (SC-67), N2 version test should assert the regex shape (SC-06). Env: cargo needs DEVELOPER_DIR=/Library/Developer/CommandLineTools until the Xcode license is accepted.
+- 2026-12-11: T-01 done. qa-verifier PASS (46/46 tests, AC 8/8, MSRV 1.85 check ok). Low notes carried to T-02: N1 no Drop-zeroize test (SC-67), N2 version test should assert the regex shape (SC-06). Env: Xcode license accepted by user; plain cargo links (DEVELOPER_DIR workaround no longer needed).
+- 2026-12-11: T-03 done, merged (ca4f57b, 506600e). qa-verifier CONDITIONAL: Linux runtime (/proc readers, EACCES/non-dumpable) to confirm on Linux CI (EG-3); F-1 non-UTF-8 comm fixed in 506600e and re-checked (57+12 tests, Linux clippy clean).
