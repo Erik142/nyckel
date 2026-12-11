@@ -143,3 +143,38 @@ fn core_dumps_are_off_while_askpass_waits_for_the_backend() {
         .split_whitespace();
     assert_eq!(soft.clone().next(), Some("0"), "{line}");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn askpass_memory_cannot_be_opened_by_another_process_of_the_same_user() {
+    // SC-97, FR-75: while askpass waits in the backend read, /proc/<pid>/mem refuses us.
+    // Root is exempt from the kernel check, so the scenario needs a non-root test user.
+    // SAFETY: geteuid cannot fail and takes no arguments.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("SC-97 needs a non-root user; skipped");
+        return;
+    }
+    let sandbox = Sandbox::new();
+    sandbox.fake_store().configure().block_read().save();
+    let store = sandbox.fake_store();
+    let fake_ssh_pid = sandbox.records_dir().join("pid");
+    let opened = when_record_exists(sandbox.release_record_dir(), move |_| {
+        let ssh: u32 = std::fs::read_to_string(fake_ssh_pid)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let askpass = only_child_of(ssh);
+        let opened = std::fs::File::open(format!("/proc/{askpass}/mem"));
+        store.release_read();
+        opened.map(drop)
+    });
+    let mut cmd = wrapper(&sandbox, "router", PASSWORD_PROMPT);
+
+    sandbox.run(&mut cmd);
+
+    let error = opened
+        .join()
+        .unwrap()
+        .expect_err("/proc/<pid>/mem is closed");
+    assert_eq!(error.raw_os_error(), Some(libc::EACCES), "{error}");
+}

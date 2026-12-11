@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::os::unix::process::CommandExt;
 use std::process::Output;
 
 use common::{CANARY, Sandbox, run, run_with_stdin};
@@ -284,4 +285,31 @@ fn entry_name_of_128_characters_is_accepted() {
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     assert_eq!(sandbox.fake_store().secret_of(&name).as_deref(), Some("pw"));
+}
+
+// SC-98: mlock is best effort (FR-77). The limit is set in the child, between fork and exec,
+// with one async-signal-safe call. Runs on every Unix host: any refusal must stay silent.
+#[test]
+fn set_with_no_lockable_memory_succeeds_silently() {
+    let sandbox = Sandbox::new();
+    let mut cmd = sandbox.ssh_pass(&["set", "sw1"]);
+    // SAFETY: the closure only calls setrlimit, which is async-signal-safe.
+    unsafe {
+        cmd.pre_exec(|| {
+            let none = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            match libc::setrlimit(libc::RLIMIT_MEMLOCK, &none) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        });
+    }
+
+    let output = run_with_stdin(&mut cmd, b"pw\n");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    assert_eq!(stderr_of(&output), "");
+    assert_eq!(sandbox.fake_store().secret_of("sw1").as_deref(), Some("pw"));
 }
