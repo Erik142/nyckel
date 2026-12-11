@@ -98,10 +98,20 @@ fn sc20_unrecognised_client_is_exit_6_quoting_its_output() {
     assert_refused_before_backend(&sandbox, &output, &["dropbear"]);
 }
 
-/// Whether a process with this PID still exists (a zombie counts as existing).
-fn process_exists(pid: i32) -> bool {
-    // SAFETY: signal 0 only checks that the process exists; no signal is delivered.
-    unsafe { libc::kill(pid, 0) == 0 }
+/// Waits up to 3 s for `pid` to be gone or a zombie (an orphan waits for init to reap it).
+fn is_dead_soon(pid: i32) -> bool {
+    for _ in 0..30 {
+        let state = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        let state = String::from_utf8_lossy(&state.stdout);
+        if state.trim().is_empty() || state.trim().starts_with('Z') {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
 }
 
 #[test]
@@ -109,7 +119,8 @@ fn sc20_version_probe_that_hangs_is_killed_after_five_seconds() {
     let sandbox = Sandbox::new();
     sandbox.install_script(
         "ssh",
-        r#"echo $$ > "$FAKE_SSH_RECORD_DIR/probe_pid"; exec sleep 30"#,
+        r#"sleep 30 & echo $! > "$FAKE_SSH_RECORD_DIR/grandchild_pid"
+echo $$ > "$FAKE_SSH_RECORD_DIR/probe_pid"; wait"#,
     );
     let started = Instant::now();
 
@@ -121,12 +132,14 @@ fn sc20_version_probe_that_hangs_is_killed_after_five_seconds() {
         started.elapsed()
     );
     assert_refused_before_backend(&sandbox, &output, &["timed out"]);
-    let pid: i32 = String::from_utf8(sandbox.record("probe_pid"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    assert!(!process_exists(pid), "probe {pid} still exists");
+    for record in ["probe_pid", "grandchild_pid"] {
+        let pid: i32 = String::from_utf8(sandbox.record(record))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(is_dead_soon(pid), "{record} {pid} still running");
+    }
 }
 
 #[test]
@@ -240,19 +253,32 @@ fn sc25_target_without_execute_permission_is_exit_126() {
 fn sc26_target_exit_status_passes_through_after_one_askpass_run() {
     let sandbox = Sandbox::new();
     // fake-ssh has no exit-status setting, so a script plays ssh: probe answer, one askpass
-    // call, then status 255. Its askpass output goes nowhere, so no secret reaches a record.
+    // call, then status 255.
     sandbox.install_script(
         "ssh",
         r#"if [ "$1" = -V ]; then echo OpenSSH_9.9p1 >&2; exit 0; fi
-"$SSH_ASKPASS" "admin@h's password: " >/dev/null 2>&1
-echo run >> "$FAKE_SSH_RECORD_DIR/askpass_runs"
+out=$("$SSH_ASKPASS" "admin@h's password: " 2>/dev/null)
+echo $? > "$FAKE_SSH_RECORD_DIR/askpass_status"
+printf '%s' "$out" | wc -c > "$FAKE_SSH_RECORD_DIR/askpass_bytes"
 exit 255"#,
     );
 
     let output = run_wrapper(&sandbox, &["--pass", "router", "h"], None);
 
     assert_eq!(output.status.code(), Some(255), "{}", stderr_of(&output));
-    assert_eq!(sandbox.record("askpass_runs"), b"run\n");
+    // Only the byte count of askpass's answer is recorded: the secret must stay out of records.
+    let bytes: usize = String::from_utf8(sandbox.record("askpass_bytes"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        bytes,
+        "canary-7f3a9c".len(),
+        "command substitution drops the LF"
+    );
+    assert_eq!(sandbox.record("askpass_status"), b"0\n");
+    assert_eq!(sandbox.fake_store().count("read", "router"), 1);
 }
 
 #[test]
