@@ -1,0 +1,53 @@
+# cargo-deny policy (ci.yml `deny` job on every PR; advisories.yml weekly, advisories only).
+# Shipped targets: macOS and Linux x86_64/aarch64. Reproduce locally: `cargo deny check`.
+
+[graph]
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+all-features = false
+
+[advisories]
+# Vulnerabilities are always errors. Unmaintained and yanked are denied for every crate.
+unmaintained = "all"
+yanked = "deny"
+# All three are the zbus 5.x split-crate notices. No safe upgrade exists inside the MSRV 1.85 pins
+# (`zbus =5.13.2`, `secret-service =5.1.0`); the fix is zbus 6.x. Re-evaluate when the pins move.
+ignore = [
+    { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained; superseded by zbus 6.x, blocked by MSRV pin" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained; superseded by zbus 6.x, blocked by MSRV pin" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained; superseded by zbus 6.x, blocked by MSRV pin" },
+]
+
+[licenses]
+confidence-threshold = 0.93
+# Licenses present in the tree (cargo metadata, all targets), plus common permissive ones.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "Unicode-3.0",
+    "LicenseRef-ssh-pass",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
+
+# The ssh-pass crate itself declares no `license` and no `publish = false` in Cargo.toml. Remove this
+# once Cargo.toml sets either (then `[licenses.private] ignore = true` or its real license suffices).
+[[licenses.clarify]]
+crate = "ssh-pass"
+expression = "LicenseRef-ssh-pass"
+license-files = []

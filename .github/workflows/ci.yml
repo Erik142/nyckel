@@ -134,6 +134,20 @@ jobs:
       - run: cargo +1.85.0 check --locked --all-targets --features test-backend
       - run: cargo +1.85.0 build --locked --release
 
+  deny:
+    # Dependency policy (deny.toml): advisories, licenses, bans, sources. The action fetches the
+    # advisory DB; no secrets, no build cache.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+          arguments: --locked
+
   release-checks:
     # NFR-05 (no fake backend in a release build) and NFR-10 (no networking dependencies).
     runs-on: ubuntu-24.04
