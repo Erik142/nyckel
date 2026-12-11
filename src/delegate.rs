@@ -10,7 +10,7 @@ use std::process::{Command, ExitStatus};
 
 use crate::classify::{Hint, is_host_key_confirmation};
 use crate::error::{Failure, code};
-use crate::process_guard::{ProtectedLine, SignalGuard};
+use crate::process_guard::{ProtectedLine, SignalGuard, install_failure};
 use crate::selfpath::resolves_to_self;
 use crate::tty::{Echo, Tty};
 
@@ -33,11 +33,20 @@ pub fn delegate(request: &Request<'_>, out: &mut impl Write) -> Result<u8, Failu
     if let Some(program) = usable_original(request.orig_askpass) {
         return run_original(program, request.prompt);
     }
-    let mut tty =
-        Tty::open().map_err(|e| Failure::general(format!("cannot open /dev/tty: {e}")))?;
-    let _guard = SignalGuard::install(TERMINAL_SIGINT_STATUS)
-        .map_err(|e| Failure::general(format!("cannot install the signal handlers: {e}")))?;
+    let (mut tty, _guard) =
+        open_guarded(Tty::open, || SignalGuard::install(TERMINAL_SIGINT_STATUS))?;
     answer_on_terminal(&mut tty, request, out).map(|()| 0)
+}
+
+/// Opens the terminal, then installs the signal handlers, before anything is written to it
+/// (FR-89, BR-22 c). Both steps are injected so a test can fail the second one.
+fn open_guarded(
+    open: impl FnOnce() -> std::io::Result<Tty>,
+    install: impl FnOnce() -> std::io::Result<SignalGuard>,
+) -> Result<(Tty, SignalGuard), Failure> {
+    let tty = open().map_err(|e| Failure::general(format!("cannot open /dev/tty: {e}")))?;
+    let guard = install().map_err(|e| Failure::general(install_failure(&e)))?;
+    Ok((tty, guard))
 }
 
 /// An original askpass is usable when it is set, not empty and not ssh-pass itself (E-32).
@@ -88,6 +97,12 @@ fn display_safe(prompt: &OsStr) -> String {
         }
     }
     shown
+}
+
+/// The display form of BR-21 for one line of diagnostic text: LF is shown as `^J` as well
+/// (BR-21 g), so the line stays one line.
+pub fn display_one_line(text: &OsStr) -> String {
+    display_safe(text).replace('\n', "^J")
 }
 
 fn answer_on_terminal(
@@ -164,6 +179,35 @@ mod tests {
         let text = "Password:\tfor \u{e9}\u{2018}x\u{2019} \u{65e5}\u{672c}\n";
 
         assert_eq!(display_safe(OsStr::new(text)), text);
+    }
+
+    #[test]
+    fn one_line_form_shows_lf_as_caret_j_and_keeps_the_rest_of_the_display_form() {
+        // BR-21 g.
+        let shown = display_one_line(OsStr::from_bytes(b"a\nb\x1bc\td"));
+
+        assert_eq!(shown, "a^Jb^[c\td");
+    }
+
+    #[test]
+    fn failed_handler_setup_after_open_is_exit_1_and_nothing_reaches_the_terminal() {
+        // SC-102 setup row, E-46: the handlers come before every write to /dev/tty.
+        let (tty, mut master) = pair();
+
+        let result = open_guarded(
+            || Ok(tty),
+            || Err(std::io::Error::other("sigaction refused")),
+        );
+
+        let failure = result.err().expect("a failure");
+        assert_eq!(failure.code, 1);
+        assert_eq!(
+            failure.message,
+            "cannot install the signal handlers: sigaction refused"
+        );
+        let mut screen = Vec::new();
+        drain(&mut master, &mut screen);
+        assert!(screen.is_empty(), "{screen:?}");
     }
 
     #[test]

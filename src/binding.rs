@@ -27,6 +27,19 @@ pub struct Requester {
     pub pidfd: Option<std::os::fd::OwnedFd>,
 }
 
+impl Requester {
+    /// The pidfd as a plain descriptor number, for the signal handler (which cannot own it).
+    pub fn raw_pidfd(&self) -> Option<std::os::fd::RawFd> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            self.pidfd.as_ref().map(AsRawFd::as_raw_fd)
+        }
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+}
+
 #[cfg(test)]
 impl Requester {
     /// A requester without an OS handle, for tests of code that only reads PID and start time.

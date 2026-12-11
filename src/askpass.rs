@@ -110,12 +110,29 @@ fn relay(status: u8) -> Result<(), Failure> {
     }
 }
 
+/// The release under the signal handlers of BR-22 a. Without them nothing is created or read:
+/// ssh would send an empty password (C-07), so the connection is aborted instead (FR-88). The
+/// caller passes the result of the installation and keeps the guard alive until the abort ends.
+fn release_guarded(
+    guard: &io::Result<SignalGuard>,
+    release: &Release<'_>,
+    entry: &OsStr,
+    out: &mut impl Write,
+) -> Result<(), ReleaseError> {
+    if let Err(e) = guard {
+        return Err(abort(process_guard::install_failure(e)));
+    }
+    release.run(entry, out)
+}
+
 /// Releases the secret to the bound `requester`, or aborts its connection.
 fn release_to_bound(release: &Release<'_>, entry: &OsStr, mut out: File) -> Result<(), Failure> {
     // Installed before the backend read, so a signal zeroes and exits cleanly (FR-70).
-    let _guard = SignalGuard::install(process_guard::SIGINT_STATUS)
-        .map_err(|e| Failure::general(format!("cannot install the signal handlers: {e}")))?;
-    match release.run(entry, &mut out) {
+    // A signal ends the bound ssh process too, before askpass exits (see `RequesterWatch`).
+    let _watch =
+        process_guard::watch_requester(release.requester.pid, release.requester.raw_pidfd());
+    let guard = SignalGuard::install(process_guard::SIGINT_STATUS);
+    match release_guarded(&guard, release, entry, &mut out) {
         Ok(()) => Ok(()),
         Err(ReleaseError::Failed(failure)) => Err(failure),
         Err(ReleaseError::Abort(reason)) => {

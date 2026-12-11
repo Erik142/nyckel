@@ -320,6 +320,7 @@ fn hardening_failure() -> io::Result<()> {
     Err(io::Error::other("prctl refused"))
 }
 
+// SC-100
 #[test]
 fn failed_hardening_on_a_bound_prompt_aborts_instead_of_exiting() {
     let world = world();
@@ -334,6 +335,7 @@ fn failed_hardening_on_a_bound_prompt_aborts_instead_of_exiting() {
     assert_eq!(reason, "cannot disable core dumps: prctl refused");
 }
 
+// SC-100
 #[test]
 fn failed_hardening_on_a_delegated_prompt_exits_1_without_asking() {
     let route = route(hardening_failure(), None);
@@ -354,4 +356,44 @@ fn successful_hardening_keeps_the_binding_decision() {
         Route::Release(_)
     ));
     assert!(matches!(route(Ok(()), None), Route::Delegate));
+}
+
+// SC-100
+#[test]
+fn hardening_failure_is_neither_a_release_nor_a_delegation() {
+    let world = world();
+
+    let bound = route(hardening_failure(), Some(world.requester));
+    let unbound = route(hardening_failure(), None);
+
+    assert!(matches!(bound, Route::Abort(..)), "{bound:?}");
+    assert!(matches!(unbound, Route::Fail(_)), "{unbound:?}");
+}
+
+#[test]
+fn failed_handler_setup_aborts_without_a_record_a_read_or_an_answer() {
+    // E-45, FR-88
+    let world = world();
+    let backend = Stub::answering(CANARY);
+    let guard = Err(io::Error::other("sigaction refused"));
+
+    let result = release_guarded(
+        &guard,
+        &Release {
+            requester: &world.requester,
+            records: &world.records,
+            backend: &backend,
+        },
+        OsStr::new("router"),
+        &mut Calls::default(),
+    );
+
+    assert_eq!(
+        result,
+        Err(abort(
+            "cannot install the signal handlers: sigaction refused"
+        ))
+    );
+    assert_eq!(backend.reads.get(), 0);
+    assert_eq!(world.record_count(), 0);
 }
