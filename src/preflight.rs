@@ -29,13 +29,9 @@ struct Version {
 
 const MIN_VERSION: Version = Version { major: 8, minor: 4 };
 
-/// Runs the pre-flight in BR-14 order and returns the `ssh` executable that passed the version
-/// check, so the wrapper can exec that very file (SC-09).
-pub fn run(
-    entry: &EntryName,
-    backend: &dyn Backend,
-    path_var: Option<&OsStr>,
-) -> Result<PathBuf, Failure> {
+/// Step 2 of BR-14: finds `ssh` in `path_var` and checks its version. Returns the executable
+/// that passed, so the wrapper can exec that very file (SC-09).
+pub fn check_ssh(path_var: Option<&OsStr>) -> Result<PathBuf, Failure> {
     let ssh = find_ssh(path_var).ok_or_else(|| {
         Failure::new(
             code::SSH_UNUSABLE,
@@ -43,6 +39,17 @@ pub fn run(
         )
     })?;
     verify_ssh_version(&ssh, PROBE_TIMEOUT)?;
+    Ok(ssh)
+}
+
+/// Runs the plain-wrapper pre-flight in BR-14 order (steps 2 and 5) and returns the `ssh`
+/// executable that passed the version check.
+pub fn run(
+    entry: &EntryName,
+    backend: &dyn Backend,
+    path_var: Option<&OsStr>,
+) -> Result<PathBuf, Failure> {
+    let ssh = check_ssh(path_var)?;
     check_entry_exists(entry, backend)?;
     Ok(ssh)
 }
@@ -55,7 +62,8 @@ fn find_ssh(path_var: Option<&OsStr>) -> Option<PathBuf> {
         .find(|candidate| is_executable_file(candidate))
 }
 
-fn check_entry_exists(entry: &EntryName, backend: &dyn Backend) -> Result<(), Failure> {
+/// Step 5 of BR-14, including the unlock request of a locked backend (FR-08).
+pub fn check_entry_exists(entry: &EntryName, backend: &dyn Backend) -> Result<(), Failure> {
     match backend.exists(entry) {
         Ok(true) => Ok(()),
         Ok(false) => Err(Failure::new(
