@@ -30,7 +30,9 @@
 //!
 //! The C-07 reader: at most 1023 bytes until end of file, close the pipe, wait for exit, cut at
 //! the first CR or LF, empty answer when askpass fails or is killed. Reading stops after the
-//! 1023rd byte without waiting for end of file, so a longer output hits a closed pipe.
+//! 1023rd byte without waiting for end of file, so a longer output hits a closed pipe: an askpass
+//! that is still writing then dies of SIGPIPE (or sees EPIPE), non-deterministically for a single
+//! write that is only a little longer, and the answer is empty.
 
 #[path = "support.rs"]
 mod support;
