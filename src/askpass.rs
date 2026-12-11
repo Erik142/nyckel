@@ -136,11 +136,37 @@ fn delegate_prompt(prompt: &OsStr, hint: Hint, out: &mut File) -> Result<(), Fai
     relay(delegate(&request, out)?)
 }
 
+/// Where a prompt goes, once the process hardening (FR-48, FR-75) and the binding are known.
+#[derive(Debug)]
+enum Route {
+    /// A password prompt from the bound ssh process: release the secret once.
+    Release(Requester),
+    /// Hardening failed on a bound prompt: abort (BR-13) with this reason. Exiting 1 without
+    /// the abort would let ssh send an empty password (C-07) and break "at most one attempt"
+    /// (A-04); the stored secret is not read, so nothing is lost by stopping here.
+    Abort(Requester, String),
+    /// Any other prompt, or a prompt from another process: ask the operator.
+    Delegate,
+    /// Hardening failed on a delegated prompt: exit 1 before anything is asked.
+    Fail(Failure),
+}
+
+fn route(hardening: io::Result<()>, requester: Option<Requester>) -> Route {
+    let failure = |e: io::Error| format!("cannot disable core dumps: {e}");
+    match (hardening, requester) {
+        (Ok(()), Some(requester)) => Route::Release(requester),
+        (Ok(()), None) => Route::Delegate,
+        (Err(e), Some(requester)) => Route::Abort(requester, failure(e)),
+        (Err(e), None) => Route::Fail(Failure::general(failure(e))),
+    }
+}
+
 /// Routing (FR-19, FR-20): a password prompt from the bound ssh process is released from the
 /// backend; every other prompt, and every prompt from another process, is delegated.
 pub fn run(entry: &OsStr, prompt: &OsStr, backend: &dyn Backend) -> Result<(), Failure> {
-    process_guard::limit_core_dump()
-        .map_err(|e| Failure::general(format!("cannot disable core dumps: {e}")))?;
+    // Applied before anything else, but judged only once the prompt is classified: its failure
+    // means abort for a bound password prompt and exit 1 for the rest (see `Route`).
+    let hardening = process_guard::limit_core_dump();
     let hint = Hint::from_env(std::env::var_os("SSH_ASKPASS_PROMPT").as_deref());
     let mut stdout =
         raw_stdout().map_err(|e| Failure::general(format!("cannot open stdout: {e}")))?;
@@ -151,8 +177,8 @@ pub fn run(entry: &OsStr, prompt: &OsStr, backend: &dyn Backend) -> Result<(), F
         PromptClass::Password => binding::bind(),
         PromptClass::Other => None,
     };
-    match requester {
-        Some(requester) => {
+    match route(hardening, requester) {
+        Route::Release(requester) => {
             let release = Release {
                 requester: &requester,
                 records: &records,
@@ -160,7 +186,13 @@ pub fn run(entry: &OsStr, prompt: &OsStr, backend: &dyn Backend) -> Result<(), F
             };
             release_to_bound(&release, entry, stdout)
         }
-        None => delegate_prompt(prompt, hint, &mut stdout),
+        Route::Abort(requester, reason) => {
+            // Our copy of stdout goes first, so that the abort closes the last one (BR-13 b).
+            drop(stdout);
+            abort::abort_connection(&requester, entry, &reason)
+        }
+        Route::Delegate => delegate_prompt(prompt, hint, &mut stdout),
+        Route::Fail(failure) => Err(failure),
     }
 }
 

@@ -315,3 +315,43 @@ fn secret_that_breaks_the_length_rule_is_refused_not_truncated() {
 fn relayed_status_zero_is_success_and_nothing_else_is_reported_by_us() {
     assert_eq!(relay(0), Ok(()));
 }
+
+fn hardening_failure() -> io::Result<()> {
+    Err(io::Error::other("prctl refused"))
+}
+
+#[test]
+fn failed_hardening_on_a_bound_prompt_aborts_instead_of_exiting() {
+    let world = world();
+    let pid = world.requester.pid;
+
+    let route = route(hardening_failure(), Some(world.requester));
+
+    let Route::Abort(requester, reason) = route else {
+        panic!("expected an abort, got {route:?}");
+    };
+    assert_eq!(requester.pid, pid);
+    assert_eq!(reason, "cannot disable core dumps: prctl refused");
+}
+
+#[test]
+fn failed_hardening_on_a_delegated_prompt_exits_1_without_asking() {
+    let route = route(hardening_failure(), None);
+
+    let Route::Fail(failure) = route else {
+        panic!("expected a failure, got {route:?}");
+    };
+    assert_eq!(failure.code, 1);
+    assert_eq!(failure.message, "cannot disable core dumps: prctl refused");
+}
+
+#[test]
+fn successful_hardening_keeps_the_binding_decision() {
+    let world = world();
+
+    assert!(matches!(
+        route(Ok(()), Some(world.requester)),
+        Route::Release(_)
+    ));
+    assert!(matches!(route(Ok(()), None), Route::Delegate));
+}
