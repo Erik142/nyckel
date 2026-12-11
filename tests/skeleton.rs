@@ -73,18 +73,21 @@ fn askpass_releases_secret_and_lf_for_a_password_prompt() {
 }
 
 #[test]
-fn askpass_does_not_answer_a_host_key_prompt_yet() {
+fn askpass_never_releases_the_secret_for_a_host_key_prompt() {
     let sandbox = Sandbox::new();
-    let mut cmd = sandbox.ssh_pass(&["--pass", "router", "admin@10.0.0.1"]);
-    cmd.env(
-        "FAKE_SSH_PROMPT",
-        "Are you sure you want to continue connecting (yes/no)? ",
+    // The original askpass answers, so the test never opens a terminal.
+    sandbox.install("orig-askpass", env!("CARGO_BIN_EXE_orig-askpass"));
+    let mut cmd = sandbox.ssh_pass(&["Are you sure you want to continue connecting (yes/no)? "]);
+    cmd.env("SSH_PASS_ENTRY", "router").env(
+        "SSH_PASS_ORIG_ASKPASS",
+        sandbox.bin_dir().join("orig-askpass"),
     );
 
-    run(&mut cmd);
+    let output = run(&mut cmd);
 
-    assert_eq!(sandbox.record("askpass_stdout"), b"");
-    assert_eq!(sandbox.record("askpass_status"), b"exit 1");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"orig-answer\n");
+    assert_eq!(sandbox.fake_store().count("read", "router"), 0);
 }
 
 #[test]

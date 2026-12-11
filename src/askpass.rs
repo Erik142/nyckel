@@ -1,5 +1,5 @@
-//! Askpass mode. Minimal: every password-looking prompt is released, there is no binding, no
-//! release record and no delegation yet (later tasks).
+//! Askpass mode. Password prompts are released from the backend; every other prompt is
+//! delegated. There is no binding and no release record yet (later tasks).
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -7,19 +7,14 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 
 use crate::backend::{self, Backend, EntryName};
+use crate::classify::{Hint, PromptClass, classify};
+use crate::delegate::{Request, delegate};
 use crate::error::{Failure, code};
+use crate::process_guard::{self, SignalGuard};
 use crate::secret::Secret;
 
 fn failure(message: impl Into<String>) -> Failure {
     Failure::new(code::FAILURE, message)
-}
-
-/// TEMPORARY placeholder for the prompt classification of BR-03. TODO(T-07): replace with `classify::classify`; must not ship.
-fn looks_like_password_prompt(prompt: &OsStr) -> bool {
-    prompt
-        .to_string_lossy()
-        .to_ascii_lowercase()
-        .contains("password")
 }
 
 /// Unbuffered handle to stdout: the secret goes to the file descriptor in one `write`, and
@@ -42,15 +37,41 @@ fn release(backend: &dyn Backend, entry: &EntryName, out: &mut impl Write) -> Re
         .map_err(|e| failure(format!("cannot write the answer to stdout: {e}")))
 }
 
+/// Ends the process with the original askpass program's status when it is not 0 (FR-51). The
+/// status is relayed silently (BR-09), which a `Failure` cannot do because it always writes a
+/// diagnostic. Nothing is buffered on our side, so exiting here loses no output.
+fn relay(status: u8) -> Result<(), Failure> {
+    match status {
+        0 => Ok(()),
+        other => std::process::exit(i32::from(other)),
+    }
+}
+
+/// Routing (FR-19): a password prompt is released from the backend; every other prompt is
+/// delegated to the operator.
 pub fn run(entry: &OsStr, prompt: &OsStr) -> Result<(), Failure> {
     let entry = EntryName::parse(entry).map_err(|_| failure("invalid entry name"))?;
-    if !looks_like_password_prompt(prompt) {
-        return Err(failure(
-            "prompt delegation is not implemented yet; no answer given",
-        ));
-    }
+    process_guard::limit_core_dump()
+        .map_err(|e| failure(format!("cannot disable core dumps: {e}")))?;
+    let hint = Hint::from_env(std::env::var_os("SSH_ASKPASS_PROMPT").as_deref());
     let mut stdout = raw_stdout().map_err(|e| failure(format!("cannot open stdout: {e}")))?;
-    release(backend::open().as_ref(), &entry, &mut stdout)
+    match classify(prompt, hint) {
+        PromptClass::Password => {
+            // Installed before the backend read, so a signal zeroes and exits cleanly (FR-70).
+            let _guard = SignalGuard::install(process_guard::SIGINT_STATUS)
+                .map_err(|e| failure(format!("cannot install the signal handlers: {e}")))?;
+            release(backend::open().as_ref(), &entry, &mut stdout)
+        }
+        PromptClass::Other => {
+            let orig_askpass = std::env::var_os("SSH_PASS_ORIG_ASKPASS");
+            let request = Request {
+                prompt,
+                hint,
+                orig_askpass: orig_askpass.as_deref(),
+            };
+            relay(delegate(&request, &mut stdout)?)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -133,20 +154,8 @@ mod tests {
     }
 
     #[test]
-    fn password_prompt_forms_are_recognised() {
-        for prompt in [
-            "admin@10.0.0.1's password: ",
-            "(admin@h) Password: ",
-            "Password:",
-        ] {
-            assert!(looks_like_password_prompt(OsStr::new(prompt)), "{prompt}");
-        }
-    }
-
-    #[test]
-    fn other_prompts_are_not_password_prompts() {
-        let prompt = "Are you sure you want to continue connecting (yes/no)? ";
-        assert!(!looks_like_password_prompt(OsStr::new(prompt)));
+    fn relayed_status_zero_is_success_and_nothing_else_is_reported_by_us() {
+        assert_eq!(relay(0), Ok(()));
     }
 
     #[test]
