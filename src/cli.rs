@@ -183,7 +183,12 @@ mod tests {
 
     #[test]
     fn empty_entry_variable_does_not_select_askpass() {
-        assert!(parse_with(&["prompt"], Some("")).is_err());
+        let failure = parse_with(&["prompt"], Some("")).unwrap_err();
+
+        assert_eq!(
+            failure,
+            Failure::new(code::USAGE, format!("unrecognised arguments\n{USAGE}"))
+        );
     }
 
     #[test]
@@ -201,7 +206,12 @@ mod tests {
 
     #[test]
     fn help_with_extra_argument_is_a_usage_error() {
-        assert!(parse_with(&["--help", "x"], None).is_err());
+        let failure = parse_with(&["--help", "x"], None).unwrap_err();
+
+        assert_eq!(
+            failure,
+            Failure::new(code::USAGE, format!("unrecognised arguments\n{USAGE}"))
+        );
     }
 
     #[test]

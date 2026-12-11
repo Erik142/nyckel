@@ -152,8 +152,24 @@ mod tests {
 
     #[test]
     fn accepts_length_boundaries() {
-        assert!(parse("a").is_ok());
-        assert!(parse(&"a".repeat(128)).is_ok());
+        assert_eq!(parse("a").unwrap().as_str(), "a");
+        let longest = "a".repeat(128);
+        assert_eq!(parse(&longest).unwrap().as_str(), longest);
+    }
+
+    #[test]
+    fn accepts_128_bytes_mixing_every_allowed_character_class() {
+        let name: String = "aZ0._@/+-".chars().cycle().take(128).collect();
+
+        assert_eq!(name.len(), 128);
+        assert_eq!(parse(&name).unwrap().as_str(), name);
+    }
+
+    #[test]
+    fn rejects_129_bytes_mixing_every_allowed_character_class() {
+        let name: String = "aZ0._@/+-".chars().cycle().take(129).collect();
+
+        assert_eq!(parse(&name), Err(InvalidEntryName));
     }
 
     #[test]

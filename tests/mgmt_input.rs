@@ -141,6 +141,34 @@ fn pipe_input_of_1023_bytes_is_stored_whole() {
 }
 
 #[test]
+fn pipe_input_of_multibyte_characters_filling_1023_bytes_is_stored_whole() {
+    let sandbox = Sandbox::new();
+    let secret = "\u{20ac}".repeat(341);
+    let input = format!("{secret}\n");
+
+    let output = run_with_stdin(&mut sandbox.ssh_pass(&["set", "sw1"]), input.as_bytes());
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    assert_eq!(sandbox.fake_store().secret_of("sw1"), Some(secret));
+}
+
+#[test]
+fn pipe_input_whose_last_character_crosses_the_1023_byte_limit_exits_8() {
+    let sandbox = Sandbox::new();
+    // 1021 bytes, then a 3-byte character that would end at byte 1024.
+    let input = format!("{}\u{20ac}\n", "a".repeat(1021));
+
+    let output = run_with_stdin(&mut sandbox.ssh_pass(&["set", "sw1"]), input.as_bytes());
+
+    assert_eq!(output.status.code(), Some(8));
+    assert_eq!(
+        stderr_of(&output),
+        "ssh-pass: the secret is longer than 1023 bytes\n"
+    );
+    assert_eq!(sandbox.fake_store().count("write", "sw1"), 0);
+}
+
+#[test]
 fn pipe_input_of_1023_bytes_with_crlf_is_stored_without_the_cr() {
     let sandbox = Sandbox::new();
     let input = [vec![b'a'; 1023], b"\r\n".to_vec()].concat();

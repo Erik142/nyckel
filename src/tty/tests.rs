@@ -136,7 +136,7 @@ fn echo_is_restored_when_the_read_fails() {
     let result = pair.tty.read_line(&mut line);
     drop(echo);
 
-    assert!(result.is_err());
+    assert!(matches!(result, Err(ReadError::EndOfInput)), "{result:?}");
     assert!(pair.echo_on());
 }
 

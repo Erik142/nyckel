@@ -163,6 +163,26 @@ mod tests {
     }
 
     #[test]
+    fn multibyte_secret_of_exactly_1023_bytes_is_valid() {
+        let secret = "\u{20ac}".repeat(341);
+        assert_eq!(secret.len(), 1023);
+
+        assert_eq!(outcome(secret.as_bytes()), Ok(secret.into_bytes()));
+    }
+
+    #[test]
+    fn multibyte_secret_whose_last_character_crosses_the_1023_byte_limit_is_refused() {
+        // 1021 bytes, then a 3-byte character that would end at byte 1024.
+        let secret = format!("{}\u{20ac}", "a".repeat(1021));
+        assert_eq!(secret.len(), 1024);
+
+        assert_eq!(
+            outcome(secret.as_bytes()),
+            Err((8, "the secret is longer than 1023 bytes".to_owned()))
+        );
+    }
+
+    #[test]
     fn secrets_over_1023_bytes_are_refused() {
         let (status, _) = outcome(&[b'a'; 1024]).unwrap_err();
 
