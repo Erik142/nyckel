@@ -1,7 +1,7 @@
-//! Native Linux Secret Service tests (SC-65, SC-87, E-11). CI only: they need a session such as
+//! Native Linux Secret Service tests (SC-65, SC-87, SC-99, E-11). CI only: they need a session such as
 //! `dbus-run-session -- bash -c 'printf "" | gnome-keyring-daemon --unlock --components=secrets
 //! && cargo test --features test-backend --test native_secret_service -- --ignored'`.
-//! Backend-level tests plus the CLI assertions of SC-65/SC-87 (the built `ssh-pass` binary).
+//! Backend-level tests plus the CLI assertions of SC-65, SC-87 and SC-99 (the built `ssh-pass` binary).
 //!
 //! The collection-state scenarios run in one ordered test because the locked scenario leaves
 //! the shared collection locked and must come last.
@@ -28,7 +28,7 @@ mod session;
 use std::ffi::OsStr;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Barrier, mpsc};
 use std::time::Duration;
 
 use backend::{Backend, BackendError, EntryName, WriteMode, WriteRequest};
@@ -158,6 +158,51 @@ fn missing_entry_is_not_found() {
     assert_eq!(backend.exists(&entry("it-test-absent")), Ok(false));
 }
 
+/// SC-99, FR-79, E-41, DN-09: eight `add` calls for one entry start together. At most one stores
+/// its secret (exit 0), every other one exits 7, and at most one item of the entry exists.
+fn concurrent_add_stores_at_most_one_secret() {
+    const CALLERS: usize = 8;
+    let start = Arc::new(Barrier::new(CALLERS));
+    let callers: Vec<_> = (1..=CALLERS)
+        .map(|n| {
+            let start = Arc::clone(&start);
+            std::thread::spawn(move || {
+                start.wait();
+                let password = format!("pw{n}\n");
+                ssh_pass(
+                    &["add", "race-1"],
+                    password.as_bytes(),
+                    runner::TEST_TIMEOUT,
+                )
+                .status
+                .code()
+            })
+        })
+        .collect();
+    let codes: Vec<_> = callers.into_iter().map(|c| c.join().unwrap()).collect();
+
+    let winners: Vec<usize> = (1..=CALLERS).filter(|n| codes[n - 1] == Some(0)).collect();
+    assert!(winners.len() <= 1, "more than one add stored: {codes:?}");
+    assert!(
+        codes.iter().all(|c| matches!(c, Some(0 | 7))),
+        "unexpected status: {codes:?}"
+    );
+    let items = session::ssh_pass_labels("race-1").len();
+    assert_eq!(items, winners.len(), "items of race-1 after {codes:?}");
+    match winners.first() {
+        Some(n) => assert_eq!(
+            read_text(backend::open().as_ref(), "race-1").unwrap(),
+            format!("pw{n}").into_bytes()
+        ),
+        None => {
+            let retry = ssh_pass(&["add", "race-1"], b"pw9\n", runner::TEST_TIMEOUT);
+            assert_eq!(retry.status.code(), Some(0), "{:?}", retry.stderr);
+        }
+    }
+    let rm = ssh_pass(&["rm", "race-1"], b"", runner::TEST_TIMEOUT);
+    assert_eq!(rm.status.code(), Some(0), "{:?}", rm.stderr);
+}
+
 /// SC-87, FR-65, E-10, A-17: a locked collection ends as `Locked` once the unlock prompt is
 /// dismissed. Leaves the collection locked, so it runs last.
 fn locked_collection_without_prompter_is_locked() {
@@ -199,6 +244,7 @@ fn secret_service_backend_against_real_provider() {
     foreign_item_is_invisible();
     create_only_refuses_existing_entry();
     missing_entry_is_not_found();
+    concurrent_add_stores_at_most_one_secret();
     locked_collection_without_prompter_is_locked();
     locked_collection_cli_ls_exits_4();
 }

@@ -107,6 +107,11 @@ impl Pty {
         String::from_utf8_lossy(&self.output.lock().unwrap()).into_owned()
     }
 
+    /// The raw bytes of `output`, for checks that a lossy text would hide.
+    pub fn output_bytes(&self) -> Vec<u8> {
+        self.output.lock().unwrap().clone()
+    }
+
     /// Waits until the output contains `needle`; false after `timeout`.
     pub fn wait_for_output(&self, needle: &str, timeout: Duration) -> bool {
         poll_until(timeout, || self.output().contains(needle))

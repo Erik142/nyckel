@@ -17,6 +17,7 @@ const MAX_PARENT_STEPS: usize = 64;
 const SSH_NAME: &str = "ssh";
 
 /// The bound ssh process: the requester that may receive one release.
+#[derive(Debug)]
 pub struct Requester {
     pub pid: Pid,
     pub start: StartTime,

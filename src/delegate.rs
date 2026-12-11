@@ -70,8 +70,8 @@ fn relayed_status(status: ExitStatus) -> u8 {
 
 /// The prompt as it is shown on `/dev/tty`. The server controls the text, so control characters
 /// that could move the cursor, rewrite the screen or fake a prompt become visible: C0 controls
-/// and DEL in caret form (ESC is `^[`), C1 controls and bytes that are not UTF-8 as `?`. TAB and
-/// LF stay. Classification and the original askpass work on the raw prompt, never on this.
+/// and DEL in caret form (ESC is `^[`), C1 controls as `?`, and each run of bytes that is not
+/// UTF-8 as U+FFFD (BR-21 a). TAB and LF stay. Classification and the original askpass work on the raw prompt, never on this.
 fn display_safe(prompt: &OsStr) -> String {
     let mut shown = String::new();
     for ch in String::from_utf8_lossy(prompt.as_bytes()).chars() {
