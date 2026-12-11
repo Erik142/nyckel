@@ -233,7 +233,12 @@ fn every_test_file_that_runs_ssh_pass_is_under_the_canary_guard() {
         let source = fs::read_to_string(entry.path()).expect("read test source");
         let runs_ssh_pass =
             source.contains("ssh_pass_exe") || source.contains("CARGO_BIN_EXE_ssh-pass");
-        let guarded = source.contains("Sandbox") || source.contains("canary::");
+        let code: String = source
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let guarded = code.contains("Sandbox::new(") || code.contains("canary::assert_clean(");
         if runs_ssh_pass && !guarded {
             unguarded.push(name);
         }

@@ -27,7 +27,16 @@ pub fn record(world: &World, server: Server) -> Vec<RecordedPrompt> {
     let recorder = world.script("recorder", RECORDER);
     let file = world.tmp_dir().join(format!("{}.prompts", server.name()));
     let port = server.port().to_string();
-    let mut cmd = world.plain_ssh(&["-p", &port, "admin@localhost", "true"]);
+    let (method, accepted) = match server {
+        Server::Ki => (
+            "keyboard-interactive",
+            "Accepted keyboard-interactive/pam for admin",
+        ),
+        _ => ("password", "Accepted password for admin"),
+    };
+    let preferred = format!("PreferredAuthentications={method}");
+    let log = world.log(server);
+    let mut cmd = world.plain_ssh(&["-o", &preferred, "-p", &port, "admin@localhost", "true"]);
     cmd.env("SSH_ASKPASS", recorder)
         .env("SSH_ASKPASS_REQUIRE", "force")
         .env("E2E_RECORD_FILE", &file)
@@ -42,6 +51,8 @@ pub fn record(world: &World, server: Server) -> Vec<RecordedPrompt> {
         server.name(),
         String::from_utf8_lossy(&output.stderr)
     );
+    // The method is forced, and the server's log proves it was the one that logged in.
+    log.assert_counts(&[(accepted, 1)]);
     parse_recording(&fs::read(&file).expect("the recorder wrote no file: no prompt was asked"))
 }
 
@@ -111,6 +122,12 @@ pub fn record_fixture(world: &World, server: Server) -> Vec<RecordedPrompt> {
     let banner = client_banner();
     let prompts = record(world, server);
     assert!(!prompts.is_empty(), "{}: no prompt recorded", server.name());
+    if server == Server::Ki {
+        assert!(
+            prompts.iter().all(|p| !p.prompt.contains("'s password:")),
+            "sshd-ki recording holds a password-method prompt: {prompts:?}"
+        );
+    }
     if let Some(path) = fixture_path(&world.env, &banner, server) {
         fs::create_dir_all(path.parent().expect("fixture has a directory")).unwrap();
         fs::write(&path, fixture_text(&banner, server, &prompts)).expect("write fixture");

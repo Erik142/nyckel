@@ -50,8 +50,11 @@ entry="ssh-pass-bench-$$"
 secret="bench-password-$$"
 unset SSH_PASS_TEST_BACKEND
 
+entry_created=0
 cleanup() {
-    "$ssh_pass" rm "$entry" 2>/dev/null || echo "bench.sh: remove the entry by hand: ssh-pass rm $entry" >&2
+    if [ "$entry_created" = 1 ]; then
+        "$ssh_pass" rm "$entry" 2>/dev/null || echo "bench.sh: remove the entry by hand: ssh-pass rm $entry" >&2
+    fi
     rm -rf "$work"
 }
 trap cleanup EXIT
@@ -62,6 +65,7 @@ printf '#!/bin/sh\n[ "$1" = "-V" ] && echo "OpenSSH_9.9p1, bench stub" >&2\nexit
 chmod 0755 "$work/stub/ssh"
 cp "$fake_ssh" "$work/bin/ssh"
 printf '%s\n' "$secret" | TMPDIR="$work/tmp" "$ssh_pass" set "$entry"
+entry_created=1
 
 # time_runs <n> <command...>: one elapsed time in ms per line; fails when a run exits non-zero.
 time_runs() {
