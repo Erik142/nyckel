@@ -1,0 +1,302 @@
+//! Native macOS Keychain backend tests (SC-64, SC-86 at backend level; FR-38..42).
+//!
+//! Every test is `#[ignore]` and runs only on a CI macOS runner:
+//! `SSH_PASS_NATIVE_TESTS=1 cargo test --features test-backend --test native_keychain -- --ignored`
+//! Each test enters a `KeychainGuard`, which makes a temporary keychain the default one and
+//! restores the previous default and search list afterwards. Never run these on a machine
+//! whose keychain setup matters. The guard's own tests (fake `security`) run without `--ignored`.
+//!
+//! The package is a binary crate, so the backend is compiled into this test through `#[path]`
+//! and used through its public entry `backend::open()`, exactly as `main` does.
+//! The CLI assertions of SC-64 and SC-86 are PENDING-T-11: they need the management commands.
+#![cfg(target_os = "macos")]
+
+#[allow(
+    dead_code,
+    reason = "only part of the modules is used by this test crate"
+)]
+#[path = "../src/secret.rs"]
+mod secret;
+
+#[path = "../src/backend/mod.rs"]
+mod backend;
+
+#[path = "common/keychain_guard.rs"]
+mod keychain_guard;
+
+use backend::{Backend, BackendError, EntryName, WriteMode, WriteRequest};
+use keychain_guard::KeychainGuard;
+use secret::Secret;
+use security_framework::os::macos::keychain::SecKeychain;
+
+/// A guarded native backend: the default keychain is the temporary one while this lives.
+struct Fixture {
+    guard: KeychainGuard,
+    backend: Box<dyn Backend>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        assert!(
+            std::env::var_os("SSH_PASS_TEST_BACKEND").is_none(),
+            "SSH_PASS_TEST_BACKEND would select the fake backend"
+        );
+        let guard = KeychainGuard::enter().expect("enter keychain guard (SSH_PASS_NATIVE_TESTS=1)");
+        // A panic here drops `guard`, which restores the previous default and search list.
+        assert_in_process_default_is(guard.keychain_path());
+        Self {
+            guard,
+            backend: backend::open(),
+        }
+    }
+
+    fn keychain(&self) -> &str {
+        self.guard.keychain_path().to_str().unwrap()
+    }
+
+    /// Output of `security find-generic-password` (attributes only) for service/account.
+    fn find(&self, service: &str, account: &str) -> Result<String, keychain_guard::GuardError> {
+        let keychain = self.keychain().to_owned();
+        self.guard.security(&[
+            "find-generic-password",
+            "-s",
+            service,
+            "-a",
+            account,
+            &keychain,
+        ])
+    }
+
+    fn add_foreign(&self, service: &str, account: &str) {
+        let keychain = self.keychain().to_owned();
+        self.guard
+            .security(&[
+                "add-generic-password",
+                "-s",
+                service,
+                "-a",
+                account,
+                "-w",
+                "foreign-pw",
+                &keychain,
+            ])
+            .expect("add foreign item");
+    }
+
+    fn write(&self, name: &str, secret: &str, mode: WriteMode) -> Result<(), BackendError> {
+        let entry = entry(name);
+        let secret = Secret::new(secret.as_bytes().to_vec());
+        let label = format!("ssh-pass: {name}");
+        self.backend.write(&WriteRequest {
+            entry: &entry,
+            secret: &secret,
+            mode,
+            label: &label,
+        })
+    }
+
+    fn read(&self, name: &str) -> Result<Vec<u8>, BackendError> {
+        self.backend
+            .read(&entry(name))
+            .map(|s| s.as_bytes().to_vec())
+    }
+}
+
+// Declared here because `security-framework` does not wrap `SecKeychainGetPath`.
+unsafe extern "C" {
+    fn SecKeychainGetPath(
+        keychain: *mut std::ffi::c_void,
+        io_path_length: *mut u32,
+        path_name: *mut std::ffi::c_char,
+    ) -> i32;
+}
+
+/// Fails unless the default keychain as this process resolves it (not as `security` reports
+/// it) is `expected`. Catches a default that was cached before the guard switched it.
+fn assert_in_process_default_is(expected: &std::path::Path) {
+    use core_foundation::base::TCFType;
+    let keychain = SecKeychain::default().expect("resolve default keychain");
+    let mut buf = vec![0u8; 4096];
+    let mut len = u32::try_from(buf.len()).unwrap();
+    // SAFETY: `keychain` is a valid SecKeychainRef for the call; `buf` is writable for `len`
+    // bytes and the callee sets `len` to the number of bytes it wrote.
+    let code = unsafe {
+        SecKeychainGetPath(
+            keychain.as_concrete_TypeRef().cast(),
+            &raw mut len,
+            buf.as_mut_ptr().cast(),
+        )
+    };
+    assert_eq!(code, 0, "SecKeychainGetPath failed");
+    buf.truncate(len as usize);
+    let actual = std::path::PathBuf::from(String::from_utf8(buf).expect("utf-8 keychain path"));
+    let resolve = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+    assert_eq!(
+        resolve(&actual),
+        resolve(expected),
+        "in-process default keychain is not the temporary one"
+    );
+}
+
+fn entry(name: &str) -> EntryName {
+    EntryName::parse(std::ffi::OsStr::new(name)).expect("valid entry name")
+}
+
+#[test]
+#[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
+fn create_read_replace_delete_round_trip() {
+    let fx = Fixture::new();
+
+    fx.write("it-test-1", "first", WriteMode::CreateOnly)
+        .unwrap();
+    assert_eq!(fx.read("it-test-1").unwrap(), b"first");
+    fx.write("it-test-1", "second", WriteMode::Replace).unwrap();
+    assert_eq!(fx.read("it-test-1").unwrap(), b"second");
+    assert_eq!(fx.backend.exists(&entry("it-test-1")), Ok(true));
+    fx.backend.delete(&entry("it-test-1")).unwrap();
+
+    assert_eq!(fx.backend.exists(&entry("it-test-1")), Ok(false));
+    assert_eq!(fx.read("it-test-1"), Err(BackendError::NotFound));
+}
+
+#[test]
+#[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
+fn stored_item_has_service_account_and_label() {
+    let fx = Fixture::new();
+
+    fx.write("it-test-1", "pw", WriteMode::CreateOnly).unwrap();
+
+    let attributes = fx.find("ssh-pass", "it-test-1").unwrap();
+    assert!(
+        attributes.contains(r#""labl"<blob>="ssh-pass: it-test-1""#),
+        "{attributes}"
+    );
+    assert!(
+        attributes.contains(r#""svce"<blob>="ssh-pass""#),
+        "{attributes}"
+    );
+    assert!(
+        attributes.contains(r#""acct"<blob>="it-test-1""#),
+        "{attributes}"
+    );
+}
+
+#[test]
+#[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
+fn replace_refreshes_label_and_creates_a_missing_item() {
+    let fx = Fixture::new();
+
+    fx.write("fresh", "pw", WriteMode::Replace).unwrap();
+
+    assert_eq!(fx.read("fresh").unwrap(), b"pw");
+    assert!(
+        fx.find("ssh-pass", "fresh")
+            .unwrap()
+            .contains("ssh-pass: fresh")
+    );
+}
+
+#[test]
+#[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
+fn create_only_on_an_existing_entry_is_exists_and_keeps_the_secret() {
+    let fx = Fixture::new();
+    fx.write("it-test-1", "original", WriteMode::CreateOnly)
+        .unwrap();
+
+    let result = fx.write("it-test-1", "other", WriteMode::CreateOnly);
+
+    assert_eq!(result, Err(BackendError::Exists));
+    assert_eq!(fx.read("it-test-1").unwrap(), b"original");
+}
+
+#[test]
+#[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
+fn missing_entry_is_not_found_for_read_and_delete() {
+    let fx = Fixture::new();
+
+    assert_eq!(fx.read("nope"), Err(BackendError::NotFound));
+    assert_eq!(
+        fx.backend.delete(&entry("nope")),
+        Err(BackendError::NotFound)
+    );
+    assert_eq!(fx.backend.exists(&entry("nope")), Ok(false));
+}
+
+#[test]
+#[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
+fn list_is_empty_for_a_keychain_without_ssh_pass_items() {
+    let fx = Fixture::new();
+    fx.add_foreign("other", "it-test-1");
+
+    assert_eq!(fx.backend.list(), Ok(Vec::new()));
+}
+
+#[test]
+#[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
+fn foreign_items_are_never_listed_read_or_deleted() {
+    let fx = Fixture::new();
+    fx.add_foreign("other", "it-test-1");
+    fx.add_foreign("other", "foreign-only");
+    fx.write("it-test-1", "pw", WriteMode::CreateOnly).unwrap();
+
+    assert_eq!(fx.backend.list(), Ok(vec!["it-test-1".to_owned()]));
+    assert_eq!(fx.read("foreign-only"), Err(BackendError::NotFound));
+    assert_eq!(
+        fx.backend.delete(&entry("foreign-only")),
+        Err(BackendError::NotFound)
+    );
+    fx.backend.delete(&entry("it-test-1")).unwrap();
+
+    assert!(
+        fx.find("other", "it-test-1").is_ok(),
+        "foreign item was removed"
+    );
+    assert!(
+        fx.find("other", "foreign-only").is_ok(),
+        "foreign item was removed"
+    );
+    assert!(
+        fx.find("ssh-pass", "it-test-1").is_err(),
+        "ssh-pass item remained"
+    );
+}
+
+#[test]
+#[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
+fn entries_that_differ_only_in_case_are_distinct() {
+    let fx = Fixture::new();
+    fx.write("Router", "upper", WriteMode::CreateOnly).unwrap();
+    fx.write("router", "lower", WriteMode::CreateOnly).unwrap();
+
+    assert_eq!(fx.read("Router").unwrap(), b"upper");
+    assert_eq!(fx.read("router").unwrap(), b"lower");
+    assert_eq!(
+        fx.backend.list(),
+        Ok(vec!["Router".to_owned(), "router".to_owned()])
+    );
+}
+
+#[test]
+#[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
+fn locked_keychain_without_interaction_is_locked_for_every_operation() {
+    let fx = Fixture::new();
+    fx.write("it-test-2", "pw", WriteMode::CreateOnly).unwrap();
+    fx.guard.lock().unwrap();
+    // Keeps the system from showing its unlock dialog, as in a session without a GUI.
+    let _no_dialog = SecKeychain::disable_user_interaction().unwrap();
+
+    assert_eq!(fx.backend.list(), Err(BackendError::Locked));
+    assert_eq!(fx.read("it-test-2"), Err(BackendError::Locked));
+    assert_eq!(
+        fx.backend.exists(&entry("it-test-2")),
+        Err(BackendError::Locked)
+    );
+    assert_eq!(
+        fx.write("x", "pw", WriteMode::CreateOnly),
+        Err(BackendError::Locked)
+    );
+    assert_eq!(
+        fx.backend.delete(&entry("it-test-2")),
+        Err(BackendError::Locked)
+    );
+}
