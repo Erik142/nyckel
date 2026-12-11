@@ -124,10 +124,23 @@ fn version_prints_name_and_semver_and_exits_0() {
     let output = run(&mut sandbox.ssh_pass(&["--version"]));
 
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        format!("ssh-pass {}\n", env!("CARGO_PKG_VERSION"))
-    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(is_version_line(&stdout), "{stdout:?}");
+}
+
+/// Matches `^ssh-pass [0-9]+\.[0-9]+\.[0-9]+\n$` (SC-06) without a regex dependency.
+fn is_version_line(text: &str) -> bool {
+    let Some(version) = text
+        .strip_prefix("ssh-pass ")
+        .and_then(|rest| rest.strip_suffix('\n'))
+    else {
+        return false;
+    };
+    let parts: Vec<&str> = version.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 #[test]

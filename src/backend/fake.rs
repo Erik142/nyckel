@@ -1,20 +1,39 @@
 //! Fake backend for tests (NFR-05: compiled only with the `test-backend` feature).
 //!
-//! State file format: one line per entry, `<name>TAB<secret>LF`. A missing state file means
-//! the preloaded state: entry `router` holding the canary. Every operation holds an exclusive
-//! advisory lock on `<state file>.lock`, so several ssh-pass processes can share one file.
+//! State file, one record per line, fields separated by TAB:
+//! - `<name>TAB<secret>`: an entry in the `ssh-pass` namespace;
+//! - `!labelTAB<name>TAB<label>`: item label of an entry (default `ssh-pass: <name>`);
+//! - `!foreignTAB<service>TAB<account>TAB<secret>`: an item of another service (invisible);
+//! - `!modeTAB<unlocked|locked-unlock-succeeds|locked-unlock-cancelled|unavailable>`;
+//! - `!block-read`: `read` waits until the file `<state file>.go` exists;
+//! - `!countTAB<operation>TAB<entry>TAB<n>`: operations seen so far (`list` and a whole-store
+//!   `unlock` use the entry `*`).
+//!
+//! A missing state file means the preloaded state: entry `router` holding the canary. Every
+//! operation holds an exclusive advisory lock on `<state file>.lock`, so several ssh-pass
+//! processes can share one file. Test-only code: secrets are zeroed where cheap, not everywhere.
 
-use std::fs::{File, OpenOptions};
-use std::io::{self, Read};
+use std::fs::{self, File, OpenOptions};
+use std::io;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
 
 use zeroize::Zeroizing;
 
-use super::{Backend, BackendError, EntryName, WriteRequest};
+use super::{Backend, BackendError, EntryName, WriteMode, WriteRequest};
 use crate::secret::Secret;
+use state::{Item, Op, State};
+
+mod state;
+#[cfg(test)]
+mod tests;
 
 const PRELOADED_STATE: &[u8] = b"router\tcanary-7f3a9c\n";
+const GO_POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// Counter key for operations that do not name an entry (`list`, whole-store unlock).
+const WHOLE_STORE: &str = "*";
 
 pub struct FakeBackend {
     state_file: PathBuf,
@@ -25,13 +44,11 @@ struct StateLock(File);
 
 impl StateLock {
     fn acquire(state_file: &Path) -> io::Result<Self> {
-        let mut path = state_file.to_path_buf().into_os_string();
-        path.push(".lock");
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(path)?;
+            .open(sibling(state_file, ".lock"))?;
         // SAFETY: `file` owns a valid open descriptor for the whole call; flock reads no memory.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
             return Err(io::Error::last_os_error());
@@ -40,140 +57,107 @@ impl StateLock {
     }
 }
 
-impl FakeBackend {
-    pub fn new(state_file: PathBuf) -> Self {
-        Self { state_file }
-    }
-
-    /// Reads the whole state under the lock. The buffer holds secrets, so it is preallocated
-    /// to avoid reallocation (which would leave unzeroed copies) and zeroed on drop.
-    fn load(&self) -> Result<Zeroizing<Vec<u8>>, BackendError> {
-        let _lock = StateLock::acquire(&self.state_file).map_err(unavailable)?;
-        match File::open(&self.state_file) {
-            Ok(mut file) => {
-                let size = file.metadata().map_err(unavailable)?.len();
-                let capacity = usize::try_from(size).unwrap_or(0) + 1;
-                let mut buf = Zeroizing::new(Vec::with_capacity(capacity));
-                file.read_to_end(&mut buf).map_err(unavailable)?;
-                Ok(buf)
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                Ok(Zeroizing::new(PRELOADED_STATE.to_vec()))
-            }
-            Err(e) => Err(unavailable(e)),
-        }
-    }
+fn sibling(state_file: &Path, suffix: &str) -> PathBuf {
+    let mut path = state_file.to_path_buf().into_os_string();
+    path.push(suffix);
+    path.into()
 }
 
 fn unavailable(e: io::Error) -> BackendError {
     BackendError::Unavailable(format!("fake backend state file: {e}"))
 }
 
-fn not_implemented<T>(operation: &str) -> Result<T, BackendError> {
-    Err(BackendError::Unavailable(format!(
-        "fake backend: {operation} not implemented yet"
-    )))
-}
+impl FakeBackend {
+    pub fn new(state_file: PathBuf) -> Self {
+        Self { state_file }
+    }
 
-/// Returns the secret bytes of `entry` in `state`, if present.
-fn find_secret<'a>(state: &'a [u8], entry: &EntryName) -> Option<&'a [u8]> {
-    state.split(|b| *b == b'\n').find_map(|line| {
-        let tab = line.iter().position(|b| *b == b'\t')?;
-        (&line[..tab] == entry.as_str().as_bytes()).then(|| &line[tab + 1..])
-    })
+    fn load(&self) -> Result<State, BackendError> {
+        match fs::read(&self.state_file) {
+            Ok(raw) => Ok(State::parse(&Zeroizing::new(raw))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(State::parse(PRELOADED_STATE)),
+            Err(e) => Err(unavailable(e)),
+        }
+    }
+
+    /// Replaces the state file atomically (write a sibling, then rename).
+    fn save(&self, state: &State) -> Result<(), BackendError> {
+        let tmp = sibling(&self.state_file, ".tmp");
+        fs::write(&tmp, state.render().as_slice()).map_err(unavailable)?;
+        fs::rename(&tmp, &self.state_file).map_err(unavailable)
+    }
+
+    /// One locked, counted operation: gate, run `body`, persist counters and changes. The
+    /// operation is counted even when it fails.
+    fn transact<T>(
+        &self,
+        op: Op,
+        entry: &str,
+        body: impl FnOnce(&mut State) -> Result<T, BackendError>,
+    ) -> Result<T, BackendError> {
+        let _lock = StateLock::acquire(&self.state_file).map_err(unavailable)?;
+        let mut state = self.load()?;
+        state.count(op, entry);
+        let result = state.gate(entry).and_then(|()| body(&mut state));
+        self.save(&state)?;
+        result
+    }
+
+    /// Waits for `<state file>.go`, without holding the lock so other processes can proceed.
+    fn wait_for_go(&self) {
+        let go = sibling(&self.state_file, ".go");
+        while !go.exists() {
+            thread::sleep(GO_POLL_INTERVAL);
+        }
+    }
 }
 
 impl Backend for FakeBackend {
     fn exists(&self, entry: &EntryName) -> Result<bool, BackendError> {
-        Ok(find_secret(&self.load()?, entry).is_some())
+        self.transact(Op::Exists, entry.as_str(), |s| {
+            Ok(s.position(entry).is_some())
+        })
     }
 
     fn read(&self, entry: &EntryName) -> Result<Secret, BackendError> {
+        let block = self.transact(Op::Read, entry.as_str(), |s| Ok(s.block_read))?;
+        if block {
+            self.wait_for_go();
+        }
+        let _lock = StateLock::acquire(&self.state_file).map_err(unavailable)?;
         let state = self.load()?;
-        let secret = find_secret(&state, entry).ok_or(BackendError::NotFound)?;
-        Ok(Secret::new(secret.to_vec()))
+        let index = state.position(entry).ok_or(BackendError::NotFound)?;
+        Ok(Secret::new(state.items[index].secret.to_vec()))
     }
 
-    fn write(&self, _request: &WriteRequest<'_>) -> Result<(), BackendError> {
-        not_implemented("write")
+    fn write(&self, request: &WriteRequest<'_>) -> Result<(), BackendError> {
+        let entry = request.entry;
+        self.transact(Op::Write, entry.as_str(), |s| {
+            let item = Item {
+                name: entry.as_str().to_owned(),
+                secret: Zeroizing::new(request.secret.as_bytes().to_vec()),
+                label: Some(request.label.to_owned()),
+            };
+            match (s.position(entry), request.mode) {
+                (Some(_), WriteMode::CreateOnly) => return Err(BackendError::Exists),
+                (Some(index), WriteMode::Replace) => s.items[index] = item,
+                (None, _) => s.items.push(item),
+            }
+            Ok(())
+        })
     }
 
-    fn delete(&self, _entry: &EntryName) -> Result<(), BackendError> {
-        not_implemented("delete")
+    fn delete(&self, entry: &EntryName) -> Result<(), BackendError> {
+        self.transact(Op::Delete, entry.as_str(), |s| {
+            let index = s.position(entry).ok_or(BackendError::NotFound)?;
+            s.items.remove(index);
+            Ok(())
+        })
     }
 
     fn list(&self) -> Result<Vec<String>, BackendError> {
-        not_implemented("list")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::ffi::OsStr;
-    use std::fs;
-
-    use super::*;
-
-    fn entry(name: &str) -> EntryName {
-        EntryName::parse(OsStr::new(name)).unwrap()
-    }
-
-    fn backend_with(dir: &tempfile::TempDir, content: &[u8]) -> FakeBackend {
-        let path = dir.path().join("state");
-        fs::write(&path, content).unwrap();
-        FakeBackend::new(path)
-    }
-
-    #[test]
-    fn missing_state_file_is_preloaded_with_router_canary() {
-        let dir = tempfile::tempdir().unwrap();
-        let backend = FakeBackend::new(dir.path().join("absent"));
-
-        assert_eq!(
-            backend.read(&entry("router")).unwrap().as_bytes(),
-            b"canary-7f3a9c"
-        );
-    }
-
-    #[test]
-    fn exists_distinguishes_present_and_absent_entries() {
-        let dir = tempfile::tempdir().unwrap();
-        let backend = backend_with(&dir, b"a\tone\nb\ttwo\n");
-
-        assert_eq!(backend.exists(&entry("b")), Ok(true));
-        assert_eq!(backend.exists(&entry("c")), Ok(false));
-    }
-
-    #[test]
-    fn read_of_missing_entry_is_not_found() {
-        let dir = tempfile::tempdir().unwrap();
-        let backend = backend_with(&dir, b"a\tone\n");
-
-        assert_eq!(
-            backend.read(&entry("b")).err(),
-            Some(BackendError::NotFound)
-        );
-    }
-
-    #[test]
-    fn read_keeps_tabs_inside_the_secret_and_does_not_match_name_prefixes() {
-        let dir = tempfile::tempdir().unwrap();
-        let backend = backend_with(&dir, b"ab\twrong\na\tx\ty\n");
-
-        assert_eq!(backend.read(&entry("a")).unwrap().as_bytes(), b"x\ty");
-    }
-
-    #[test]
-    fn unreadable_state_file_is_unavailable() {
-        let dir = tempfile::tempdir().unwrap();
-        // A directory in place of the state file cannot be read as a file.
-        let state = dir.path().join("state");
-        fs::create_dir(&state).unwrap();
-        let backend = FakeBackend::new(state);
-
-        assert!(matches!(
-            backend.exists(&entry("a")),
-            Err(BackendError::Unavailable(_))
-        ));
+        self.transact(Op::List, WHOLE_STORE, |s| {
+            Ok(s.items.iter().map(|i| i.name.clone()).collect())
+        })
     }
 }
