@@ -18,15 +18,22 @@ const START_TIME_INDEX: usize = 19;
 
 /// Field 2 (the command name) may contain spaces and parentheses, so fields are counted after
 /// the last `)` of the line (DN-01).
-fn parse_stat(text: &str) -> Result<Stat, Unreadable> {
-    let rest = &text[text.rfind(')').ok_or(Unreadable)? + 1..];
-    let fields: Vec<&str> = rest.split_ascii_whitespace().collect();
-    let ppid = fields.get(PPID_INDEX).ok_or(Unreadable)?;
-    let start = fields.get(START_TIME_INDEX).ok_or(Unreadable)?;
+/// Works on bytes because the command name need not be valid UTF-8.
+fn parse_stat(bytes: &[u8]) -> Result<Stat, Unreadable> {
+    let close = bytes.iter().rposition(|&b| b == b')').ok_or(Unreadable)?;
+    let fields: Vec<&[u8]> = bytes[close + 1..]
+        .split(u8::is_ascii_whitespace)
+        .filter(|field| !field.is_empty())
+        .collect();
     Ok(Stat {
-        ppid: ppid.parse().map_err(|_| Unreadable)?,
-        start_time: start.parse().map_err(|_| Unreadable)?,
+        ppid: parse_field(&fields, PPID_INDEX)?,
+        start_time: parse_field(&fields, START_TIME_INDEX)?,
     })
+}
+
+fn parse_field<T: std::str::FromStr>(fields: &[&[u8]], index: usize) -> Result<T, Unreadable> {
+    let text = std::str::from_utf8(fields.get(index).ok_or(Unreadable)?).map_err(|_| Unreadable)?;
+    text.parse().map_err(|_| Unreadable)
 }
 
 /// Removes exactly one trailing ` (deleted)` marker (BR-16).
@@ -53,7 +60,7 @@ mod proc_fs {
     use crate::procinfo::{BootId, StartTime};
 
     fn read_stat(pid: Pid) -> Result<super::Stat, Unreadable> {
-        let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).map_err(|_| Unreadable)?;
+        let text = std::fs::read(format!("/proc/{pid}/stat")).map_err(|_| Unreadable)?;
         parse_stat(&text)
     }
 
@@ -97,7 +104,7 @@ mod tests {
     fn stat_commands_with_spaces_and_parentheses_parse() {
         for comm in ["sh", "a b", "a) b (c", ")", "(", "x) S 1 2 3 (y", "a  b"] {
             assert_eq!(
-                parse_stat(&stat_line(comm)),
+                parse_stat(stat_line(comm).as_bytes()),
                 Ok(Stat {
                     ppid: 77,
                     start_time: 123_456
@@ -108,22 +115,35 @@ mod tests {
     }
 
     #[test]
+    fn stat_with_non_utf8_command_name_parses() {
+        let mut line = b"42 (\xff\xfe) ".to_vec();
+        line.extend_from_slice(TAIL.as_bytes());
+        assert_eq!(
+            parse_stat(&line),
+            Ok(Stat {
+                ppid: 77,
+                start_time: 123_456
+            })
+        );
+    }
+
+    #[test]
     fn stat_without_parenthesis_is_unreadable() {
-        assert_eq!(parse_stat("42 sh S 77"), Err(Unreadable));
+        assert_eq!(parse_stat(b"42 sh S 77"), Err(Unreadable));
     }
 
     #[test]
     fn stat_with_too_few_fields_is_unreadable() {
-        assert_eq!(parse_stat("42 (sh) S 77 5"), Err(Unreadable));
-        assert_eq!(parse_stat(""), Err(Unreadable));
+        assert_eq!(parse_stat(b"42 (sh) S 77 5"), Err(Unreadable));
+        assert_eq!(parse_stat(b""), Err(Unreadable));
     }
 
     #[test]
     fn stat_with_non_numeric_values_is_unreadable() {
         let bad_start = "42 (sh) S 77 5 5 0 -1 4194304 100 0 0 0 1 2 0 0 20 0 1 0 abc 1";
         let bad_ppid = "42 (sh) S x 5 5 0 -1 4194304 100 0 0 0 1 2 0 0 20 0 1 0 9 1";
-        assert_eq!(parse_stat(bad_start), Err(Unreadable));
-        assert_eq!(parse_stat(bad_ppid), Err(Unreadable));
+        assert_eq!(parse_stat(bad_start.as_bytes()), Err(Unreadable));
+        assert_eq!(parse_stat(bad_ppid.as_bytes()), Err(Unreadable));
     }
 
     #[test]
