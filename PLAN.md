@@ -685,3 +685,4 @@ Scenario coverage (SC-109..SC-157, 49 ids, plus the SC-04 row change): SC-109, S
 (orchestrator updates checkboxes; never delete history)
 - 2026-12-11: v0.2 plan created from spec 2.0, all V2 tasks `[ ] todo`. Awaiting plan approval (Gate B).
 - 2026-12-11: Gate B approved by user (parallel groups in worktrees, local commit per verified task on claude/angry-tereshkova-ffdd53, never pushed). Starting G0: V2-01, V2-05.
+- 2026-12-11: V2-05 done (README generic-mode section = BR-37, verified byte-identical by orchestrator diff; SC-153 test lands in V2-02).
