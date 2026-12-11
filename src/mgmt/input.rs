@@ -10,10 +10,13 @@ use crate::backend::EntryName;
 use crate::error::{Failure, code};
 use crate::process_guard::ProtectedLine;
 use crate::secret::Secret;
-use crate::tty::{Echo, ReadError, Tty};
+use crate::tty::{Echo, LineEnd, ReadError, Tty};
 
 /// Exit status for an invalid secret: BR-07, differing answers, end of input (BR-09).
 const INVALID_SECRET: u8 = 8;
+
+/// Longest valid secret in bytes (BR-07).
+const MAX_SECRET_LEN: usize = 1023;
 
 fn invalid(message: impl Into<String>) -> Failure {
     Failure::new(INVALID_SECRET, message)
@@ -43,20 +46,21 @@ fn from_terminal(entry: &EntryName) -> Result<Secret, Failure> {
     let _echo = tty
         .quiet(Echo::Off)
         .map_err(|e| failure(format!("cannot turn off the terminal echo: {e}")))?;
-    ask(&mut tty, &format!("Secret for {entry}: "), &mut first)?;
+    let end = ask(&mut tty, &format!("Secret for {entry}: "), &mut first)?;
     ask(&mut tty, "Repeat secret: ", &mut second)?;
     if first.as_bytes() != second.as_bytes() {
         return Err(invalid("the two answers differ"));
     }
-    secret_from(&first)
+    secret_from(&first, end)
 }
 
-fn ask(tty: &mut Tty, prompt: &str, line: &mut ProtectedLine) -> Result<(), Failure> {
+fn ask(tty: &mut Tty, prompt: &str, line: &mut ProtectedLine) -> Result<LineEnd, Failure> {
     let terminal_error = |e: io::Error| failure(format!("cannot write to /dev/tty: {e}"));
     tty.write_all(prompt.as_bytes()).map_err(terminal_error)?;
-    tty.read_line(line).map_err(read_failure)?;
+    let end = tty.read_line_with_end(line).map_err(read_failure)?;
     // The operator's Enter was not echoed; end the prompt line for them.
-    tty.write_all(b"\n").map_err(terminal_error)
+    tty.write_all(b"\n").map_err(terminal_error)?;
+    Ok(end)
 }
 
 fn from_pipe() -> Result<Secret, Failure> {
@@ -67,10 +71,10 @@ fn from_pipe() -> Result<Secret, Failure> {
         .map_err(|e| failure(format!("cannot open stdin: {e}")))?;
     let mut line = new_line()?;
     // `Tty` is only the byte-wise line reader here; nothing is written and echo is untouched.
-    Tty::from_file(File::from(stdin))
-        .read_line(&mut line)
+    let end = Tty::from_file(File::from(stdin))
+        .read_line_with_end(&mut line)
         .map_err(read_failure)?;
-    secret_from(&line)
+    secret_from(&line, end)
 }
 
 fn read_failure(error: ReadError) -> Failure {
@@ -81,13 +85,19 @@ fn read_failure(error: ReadError) -> Failure {
     }
 }
 
-/// Applies FR-64 and BR-07 to a line read without its LF. The 1023-byte limit is enforced by
-/// the buffer capacity while reading (`ReadError::TooLong`).
-fn secret_from(line: &ProtectedLine) -> Result<Secret, Failure> {
+/// Applies FR-64 and BR-07 to a line read without its LF. FR-64 removes one CR only when it
+/// directly precedes the LF, so a CR at the end of input stays and is then refused.
+fn secret_from(line: &ProtectedLine, end: LineEnd) -> Result<Secret, Failure> {
     let bytes = line.as_bytes();
-    let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
+    let bytes = match end {
+        LineEnd::Lf => bytes.strip_suffix(b"\r").unwrap_or(bytes),
+        LineEnd::EndOfInput => bytes,
+    };
     if bytes.is_empty() {
         return Err(invalid("the secret is empty"));
+    }
+    if bytes.len() > MAX_SECRET_LEN {
+        return Err(invalid("the secret is longer than 1023 bytes"));
     }
     if bytes.iter().any(|b| matches!(b, 0 | b'\r' | b'\n')) {
         return Err(invalid("the secret contains a NUL, CR or LF byte"));
@@ -107,7 +117,11 @@ mod tests {
     }
 
     fn outcome(bytes: &[u8]) -> Result<Vec<u8>, (u8, String)> {
-        secret_from(&line_of(bytes))
+        outcome_ended(bytes, LineEnd::Lf)
+    }
+
+    fn outcome_ended(bytes: &[u8], end: LineEnd) -> Result<Vec<u8>, (u8, String)> {
+        secret_from(&line_of(bytes), end)
             .map(|s| s.as_bytes().to_vec())
             .map_err(|f| (f.code, f.message))
     }
@@ -120,6 +134,28 @@ mod tests {
     #[test]
     fn one_cr_before_the_line_end_is_removed() {
         assert_eq!(outcome(b"pw1\r"), Ok(b"pw1".to_vec()));
+    }
+
+    #[test]
+    fn cr_at_the_end_of_input_is_not_removed_and_is_refused() {
+        let (status, message) = outcome_ended(b"pw\r", LineEnd::EndOfInput).unwrap_err();
+
+        assert_eq!(status, INVALID_SECRET);
+        assert_eq!(message, "the secret contains a NUL, CR or LF byte");
+    }
+
+    #[test]
+    fn crlf_after_1023_bytes_is_a_valid_secret() {
+        let raw = [vec![b'a'; 1023], b"\r".to_vec()].concat();
+
+        assert_eq!(outcome(&raw), Ok(vec![b'a'; 1023]));
+    }
+
+    #[test]
+    fn secrets_over_1023_bytes_are_refused() {
+        let (status, _) = outcome(&[b'a'; 1024]).unwrap_err();
+
+        assert_eq!(status, INVALID_SECRET);
     }
 
     #[test]

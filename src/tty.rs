@@ -5,6 +5,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 
+use zeroize::Zeroizing;
+
 use crate::process_guard::{self, EchoWatch, ProtectedLine};
 
 /// Terminal echo while an answer is read.
@@ -116,19 +118,57 @@ impl Tty {
     pub fn read_line(&mut self, line: &mut ProtectedLine) -> Result<(), ReadError> {
         read_answer(&mut self.file, line)
     }
+
+    /// Like `read_line`, but the line may fill the whole buffer (1024 bytes, so a CR can follow
+    /// 1023 secret bytes) and the caller learns whether an LF ended it. The caller applies
+    /// the length limit and strips the CR of a CR LF ending.
+    pub fn read_line_with_end(&mut self, line: &mut ProtectedLine) -> Result<LineEnd, ReadError> {
+        read_to_lf(&mut self.file, line)
+    }
+}
+
+/// How a line ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineEnd {
+    Lf,
+    /// End of input after at least one byte, with no LF.
+    EndOfInput,
 }
 
 /// Reads one line into `line` without its LF, at most 1023 bytes. Stops at the line end, so a
-/// typed-ahead next line stays in the terminal's queue. The line is read one byte at a time
-/// straight into the protected buffer, so no copy of the answer exists elsewhere.
+/// typed-ahead next line stays in the terminal's queue.
 fn read_answer(reader: &mut impl Read, line: &mut ProtectedLine) -> Result<(), ReadError> {
+    read_to_lf(reader, line)?;
+    // The last byte of the capacity is reserved for the LF of the answer (`finish_with_lf`).
+    if line.remaining() < 1 {
+        return Err(ReadError::TooLong);
+    }
+    Ok(())
+}
+
+/// Reads one byte into the next free slot of `line`, or into a scratch byte (zeroed on drop)
+/// when the buffer is full. Returns the read result and the byte.
+fn read_byte(reader: &mut impl Read, line: &mut ProtectedLine) -> (io::Result<usize>, u8) {
+    let mut overflow = Zeroizing::new([0u8; 1]);
+    let target = if line.remaining() == 0 {
+        &mut overflow[..]
+    } else {
+        &mut line.spare()[..1]
+    };
+    (reader.read(target), target[0])
+}
+
+/// Reads up to the first LF, which is not stored, into the whole capacity of `line`. The line is
+/// read one byte at a time straight into the protected buffer, so no copy of the answer exists
+/// elsewhere; a byte that does not fit goes through a scratch byte that is zeroed again.
+fn read_to_lf(reader: &mut impl Read, line: &mut ProtectedLine) -> Result<LineEnd, ReadError> {
     loop {
-        match reader.read(&mut line.spare()[..1]) {
+        let (result, byte) = read_byte(reader, line);
+        match result {
             Ok(0) if line.as_bytes().is_empty() => return Err(ReadError::EndOfInput),
-            Ok(0) => return Ok(()),
-            Ok(_) if line.spare()[0] == b'\n' => return Ok(()),
-            // The last byte of the capacity is reserved for the LF of the answer.
-            Ok(_) if line.remaining() <= 1 => return Err(ReadError::TooLong),
+            Ok(0) => return Ok(LineEnd::EndOfInput),
+            Ok(_) if byte == b'\n' => return Ok(LineEnd::Lf),
+            Ok(_) if line.remaining() == 0 => return Err(ReadError::TooLong),
             Ok(_) => line.advance(1),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(ReadError::Io(e)),
@@ -300,5 +340,39 @@ mod tests {
 
         assert!(result.is_err());
         assert!(pair.echo_on());
+    }
+
+    #[test]
+    fn with_end_accepts_a_full_buffer_followed_by_lf() {
+        let mut input = vec![b'a'; 1023];
+        input.extend_from_slice(b"\r\n");
+        let mut line = ProtectedLine::new().expect("slot");
+
+        let end = read_to_lf(&mut input.as_slice(), &mut line).expect("read");
+
+        assert_eq!(end, LineEnd::Lf);
+        assert_eq!(line.as_bytes().len(), 1024);
+        assert_eq!(line.as_bytes()[1023], b'\r');
+    }
+
+    #[test]
+    fn with_end_refuses_more_than_the_capacity_before_the_lf() {
+        let mut input = vec![b'a'; 1023];
+        input.extend_from_slice(b"\r\r\n");
+        let mut line = ProtectedLine::new().expect("slot");
+
+        let error = read_to_lf(&mut input.as_slice(), &mut line).unwrap_err();
+
+        assert!(matches!(error, ReadError::TooLong), "{error}");
+    }
+
+    #[test]
+    fn with_end_reports_end_of_input_without_lf() {
+        let mut line = ProtectedLine::new().expect("slot");
+
+        let end = read_to_lf(&mut &b"pw\r"[..], &mut line).expect("read");
+
+        assert_eq!(end, LineEnd::EndOfInput);
+        assert_eq!(line.as_bytes(), b"pw\r");
     }
 }

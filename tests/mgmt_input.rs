@@ -103,7 +103,11 @@ fn terminal_end_of_input_at_the_first_prompt_exits_8() {
 #[test]
 fn invalid_pipe_input_exits_8_and_stores_nothing() {
     let too_long = [vec![b'a'; 1024], b"\n".to_vec()].concat();
-    let cases: [(&str, &[u8]); 7] = [
+    let cr_at_end = b"pw\r";
+    let cr_cr_lf = [vec![b'a'; 1023], b"\r\r\n".to_vec()].concat();
+    let cases: [(&str, &[u8]); 9] = [
+        ("CR at end of input", cr_at_end),
+        ("1023 bytes and two CRs", &cr_cr_lf),
         ("empty line", b"\n"),
         ("empty input", b""),
         ("1024 bytes", &too_long),
@@ -132,6 +136,19 @@ fn pipe_input_of_1023_bytes_is_stored_whole() {
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     let stored = sandbox.fake_store().secret_of("sw1").expect("stored");
+    assert_eq!(stored.len(), 1023);
+    assert!(stored.bytes().all(|b| b == b'a'));
+}
+
+#[test]
+fn pipe_input_of_1023_bytes_with_crlf_is_stored_without_the_cr() {
+    let sandbox = Sandbox::new();
+    let input = [vec![b'a'; 1023], b"\r\n".to_vec()].concat();
+
+    let output = run_with_stdin(&mut sandbox.ssh_pass(&["set", "big"]), &input);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    let stored = sandbox.fake_store().secret_of("big").expect("stored");
     assert_eq!(stored.len(), 1023);
     assert!(stored.bytes().all(|b| b == b'a'));
 }
