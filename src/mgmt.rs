@@ -40,11 +40,13 @@ fn store(backend: &dyn Backend, entry: &EntryName, mode: WriteMode) -> Result<()
         .map_err(|e| failure(format!("cannot disable core dumps: {e}")))?;
     let _guard = SignalGuard::install(process_guard::SIGINT_STATUS)
         .map_err(|e| failure(format!("cannot install the signal handlers: {e}")))?;
-    let secret = input::read_secret(entry)?;
+    // The answer stays in its signal-registered buffer until the write returns, so a signal
+    // during an unlock dialog inside the backend still zeroes it (A-18 b).
+    let answer = input::read_secret(entry)?;
     backend
         .write(&WriteRequest {
             entry,
-            secret: &secret,
+            secret: answer.as_bytes(),
             mode,
             label: &label(entry),
         })

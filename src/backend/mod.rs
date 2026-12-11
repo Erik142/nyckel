@@ -74,7 +74,9 @@ pub enum WriteMode {
 /// Parameters of `Backend::write`.
 pub struct WriteRequest<'a> {
     pub entry: &'a EntryName,
-    pub secret: &'a Secret,
+    /// The secret bytes. A slice, not an owned `Secret`, so the caller keeps them in its own
+    /// signal-registered buffer until the write returns (A-18).
+    pub secret: &'a [u8],
     pub mode: WriteMode,
     /// Human-readable item label, `ssh-pass: <entry>` (FR-38).
     pub label: &'a str,

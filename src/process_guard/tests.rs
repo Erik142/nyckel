@@ -93,11 +93,21 @@ fn fill_page(page: &SharedPage) {
     unsafe { page.0.write_bytes(0xA5, LINE_CAPACITY) };
 }
 
+/// A test runner started in the background may have SIGINT or SIGHUP ignored; the child must
+/// not depend on that.
+fn reset_to_default() {
+    for signal in SIGNALS {
+        // SAFETY: SIG_DFL is valid for these signals.
+        unsafe { libc::signal(signal, libc::SIG_DFL) };
+    }
+}
+
 fn deliver(signal: libc::c_int, sigint_status: u8) -> (ChildResult, SharedPage) {
     let page = SharedPage::new();
     fill_page(&page);
     let result = in_child(|| {
         register_page(&page);
+        reset_to_default();
         let _guard = SignalGuard::install(sigint_status).ok();
         // SAFETY: raising a signal that the guard handles.
         unsafe { libc::raise(signal) };
@@ -111,6 +121,7 @@ fn signals_zero_the_registered_buffer_and_exit_with_128_plus_signal() {
         (libc::SIGHUP, 129, "ssh-pass: terminated by SIGHUP\n"),
         (libc::SIGINT, 130, "ssh-pass: interrupted by SIGINT\n"),
         (libc::SIGTERM, 143, "ssh-pass: terminated by SIGTERM\n"),
+        (libc::SIGQUIT, 131, "ssh-pass: terminated by SIGQUIT\n"),
     ] {
         let (result, page) = deliver(signal, SIGINT_STATUS);
 
@@ -151,6 +162,7 @@ fn signal_restores_a_changed_echo_state() {
         termios.c_lflag &= !libc::ECHO;
         unsafe { libc::tcsetattr(slave, libc::TCSANOW, &termios) };
         let _watch = watch_echo(slave, original);
+        reset_to_default();
         let _guard = SignalGuard::install(SIGINT_STATUS).ok();
         unsafe { libc::raise(libc::SIGTERM) };
     });
@@ -209,4 +221,69 @@ fn core_soft_limit() -> libc::rlim_t {
     // SAFETY: valid out-pointer.
     unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut limit) };
     limit.rlim_cur
+}
+
+/// The handler address of `signal`, or `SIG_DFL`/`SIG_IGN`.
+fn disposition(signal: libc::c_int) -> libc::sighandler_t {
+    // SAFETY: all-zero is a valid `sigaction`; a null new action only queries.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    unsafe { libc::sigaction(signal, std::ptr::null(), &mut action) };
+    action.sa_sigaction
+}
+
+fn set_disposition(signal: libc::c_int, handler: libc::sighandler_t) {
+    // SAFETY: the handler is SIG_DFL, SIG_IGN or a function with the handler signature.
+    unsafe { libc::signal(signal, handler) };
+}
+
+extern "C" fn other_handler(_: libc::c_int) {}
+
+#[test]
+fn drop_restores_the_previous_handler_not_the_default() {
+    let other = other_handler as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    let result = in_child(|| {
+        reset_to_default();
+        set_disposition(libc::SIGHUP, other);
+        let guard = SignalGuard::install(SIGINT_STATUS).expect("install");
+        let installed = disposition(libc::SIGHUP) != other;
+        drop(guard);
+        let restored =
+            disposition(libc::SIGHUP) == other && disposition(libc::SIGINT) == libc::SIG_DFL;
+        // SAFETY: `_exit` is async-signal-safe.
+        unsafe { libc::_exit(if installed && restored { 0 } else { 3 }) };
+    });
+
+    assert_eq!(exited_with(&result), Some(0));
+}
+
+#[test]
+fn an_inherited_ignore_is_kept_and_survives_the_guard() {
+    let result = in_child(|| {
+        reset_to_default();
+        set_disposition(libc::SIGHUP, libc::SIG_IGN);
+        let guard = SignalGuard::install(SIGINT_STATUS).expect("install");
+        let kept = disposition(libc::SIGHUP) == libc::SIG_IGN;
+        // SAFETY: raising an ignored signal does nothing.
+        unsafe { libc::raise(libc::SIGHUP) };
+        drop(guard);
+        let after = disposition(libc::SIGHUP) == libc::SIG_IGN;
+        // SAFETY: `_exit` is async-signal-safe.
+        unsafe { libc::_exit(if kept && after { 0 } else { 3 }) };
+    });
+
+    assert_eq!(exited_with(&result), Some(0));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn core_limit_helper_makes_the_process_non_dumpable_on_linux() {
+    let result = in_child(|| {
+        let ok = limit_core_dump().is_ok();
+        // SAFETY: as above.
+        let after = unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) };
+        // SAFETY: `_exit` is async-signal-safe.
+        unsafe { libc::_exit(if ok && after == 0 { 0 } else { 3 }) };
+    });
+
+    assert_eq!(exited_with(&result), Some(0));
 }

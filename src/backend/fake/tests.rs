@@ -24,7 +24,7 @@ fn count_of(backend: &FakeBackend, op: &str, entry: &str) -> u64 {
 fn write_request<'a>(name: &'a EntryName, secret: &'a Secret, mode: WriteMode) -> WriteRequest<'a> {
     WriteRequest {
         entry: name,
-        secret,
+        secret: secret.as_bytes(),
         mode,
         label: "ssh-pass: x",
     }

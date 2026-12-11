@@ -1,10 +1,10 @@
-//! macOS sources (DN-01, DN-02, DN-03): `proc_pidinfo`, `proc_pidpath`, `sysctl kern.boottime`.
+//! macOS sources (DN-01, DN-02, DN-03): `proc_pidinfo`, `proc_pidpath`, `sysctl kern.bootsessionuuid`.
 
 use std::ffi::{OsString, c_int, c_void};
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
-use super::{BootId, Pid, StartTime, Unreadable};
+use super::{BootId, Pid, StartLookup, StartTime, Unreadable, means_gone};
 
 /// `<sec>.<usec as 6 digits>`; a microsecond field of one million or more is not a valid time.
 fn format_time(sec: u64, usec: u64) -> Result<String, Unreadable> {
@@ -15,8 +15,13 @@ fn format_time(sec: u64, usec: u64) -> Result<String, Unreadable> {
 }
 
 fn bsd_info(pid: Pid) -> Result<libc::proc_bsdinfo, Unreadable> {
+    query_bsd_info(pid).map_err(|_| Unreadable)
+}
+
+/// The error is the errno of the failed call, `None` when the call set none.
+fn query_bsd_info(pid: Pid) -> Result<libc::proc_bsdinfo, Option<i32>> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
-    let size = c_int::try_from(size_of::<libc::proc_bsdinfo>()).map_err(|_| Unreadable)?;
+    let size = c_int::try_from(size_of::<libc::proc_bsdinfo>()).map_err(|_| None)?;
     // SAFETY: `info` is a writable buffer of exactly `size` bytes; the kernel writes at most
     // `size` bytes and returns the byte count, which is checked before the value is used.
     let written = unsafe {
@@ -29,7 +34,8 @@ fn bsd_info(pid: Pid) -> Result<libc::proc_bsdinfo, Unreadable> {
         )
     };
     if written != size {
-        return Err(Unreadable);
+        // proc_pidinfo returns 0 and sets errno (ESRCH for a missing process).
+        return Err(std::io::Error::last_os_error().raw_os_error());
     }
     // SAFETY: the kernel filled the whole struct (`written == size`); it is plain integers.
     Ok(unsafe { info.assume_init() })
@@ -38,6 +44,17 @@ fn bsd_info(pid: Pid) -> Result<libc::proc_bsdinfo, Unreadable> {
 pub(super) fn start_time(pid: Pid) -> Result<StartTime, Unreadable> {
     let info = bsd_info(pid)?;
     format_time(info.pbi_start_tvsec, info.pbi_start_tvusec).map(StartTime::new)
+}
+
+pub(super) fn start_lookup(pid: Pid) -> StartLookup {
+    match query_bsd_info(pid) {
+        Ok(info) => format_time(info.pbi_start_tvsec, info.pbi_start_tvusec)
+            .map_or(StartLookup::Unknown, |text| {
+                StartLookup::Found(StartTime::new(text))
+            }),
+        Err(errno) if means_gone(errno) => StartLookup::Gone,
+        Err(_) => StartLookup::Unknown,
+    }
 }
 
 pub(super) fn parent_pid(pid: Pid) -> Result<Pid, Unreadable> {
@@ -57,29 +74,37 @@ pub(super) fn executable_path(pid: Pid) -> Result<PathBuf, Unreadable> {
     Ok(PathBuf::from(OsString::from_vec(buf)))
 }
 
+/// `kern.bootsessionuuid`, not `kern.boottime`: the kernel moves `kern.boottime` when the wall
+/// clock is stepped (NTP, manual change), which would make every record of this boot look like
+/// it belongs to another one. The session UUID is fixed at boot.
 pub(super) fn boot_id() -> Result<BootId, Unreadable> {
-    let mut boot = libc::timeval {
-        tv_sec: 0,
-        tv_usec: 0,
-    };
-    let mut len: libc::size_t = size_of::<libc::timeval>();
-    // SAFETY: the name is NUL-terminated; `boot` is writable for `len` bytes and `len` holds
-    // its size, so the kernel writes within the struct; no new value is set (null, 0).
+    let mut buf = [0u8; 64];
+    let mut len: libc::size_t = buf.len();
+    // SAFETY: the name is NUL-terminated; `buf` is writable for `len` bytes and `len` holds its
+    // size, so the kernel writes within it; no new value is set (null, 0).
     let status = unsafe {
         libc::sysctlbyname(
-            c"kern.boottime".as_ptr(),
-            std::ptr::from_mut(&mut boot).cast::<c_void>(),
+            c"kern.bootsessionuuid".as_ptr(),
+            buf.as_mut_ptr().cast::<c_void>(),
             &raw mut len,
             std::ptr::null_mut(),
             0,
         )
     };
-    if status != 0 || len != size_of::<libc::timeval>() {
+    if status != 0 || len > buf.len() {
         return Err(Unreadable);
     }
-    let sec = u64::try_from(boot.tv_sec).map_err(|_| Unreadable)?;
-    let usec = u64::try_from(boot.tv_usec).map_err(|_| Unreadable)?;
-    format_time(sec, usec).map(BootId::new)
+    parse_session_uuid(&buf[..len])
+}
+
+/// The sysctl string without its terminating NUL; empty or non-UTF-8 text is unreadable.
+fn parse_session_uuid(raw: &[u8]) -> Result<BootId, Unreadable> {
+    let text = raw.strip_suffix(&[0]).unwrap_or(raw);
+    let text = std::str::from_utf8(text).map_err(|_| Unreadable)?;
+    if text.is_empty() {
+        return Err(Unreadable);
+    }
+    Ok(BootId::new(text.to_owned()))
 }
 
 #[cfg(test)]
@@ -102,16 +127,30 @@ mod tests {
     }
 
     #[test]
-    fn start_and_boot_text_have_sec_dot_six_digits_form() {
+    fn start_text_has_sec_dot_six_digits_form() {
         let start = start_time(Pid::try_from(std::process::id()).expect("pid")).expect("start");
-        for text in [
-            start.as_str().to_owned(),
-            boot_id().expect("boot").to_string(),
-        ] {
-            let (sec, usec) = text.split_once('.').expect("dot");
-            assert!(sec.parse::<u64>().is_ok(), "{text}");
-            assert_eq!(usec.len(), 6, "{text}");
-            assert!(usec.bytes().all(|b| b.is_ascii_digit()), "{text}");
-        }
+        let (sec, usec) = start.as_str().split_once('.').expect("dot");
+        assert!(sec.parse::<u64>().is_ok(), "{start}");
+        assert_eq!(usec.len(), 6, "{start}");
+        assert!(usec.bytes().all(|b| b.is_ascii_digit()), "{start}");
+    }
+
+    #[test]
+    fn session_uuid_drops_the_trailing_nul() {
+        let id = parse_session_uuid(b"6C2F0F52-0000-4000-8000-0123456789AB\0").expect("uuid");
+        assert_eq!(id.as_str(), "6C2F0F52-0000-4000-8000-0123456789AB");
+    }
+
+    #[test]
+    fn empty_or_non_utf8_session_uuid_is_unreadable() {
+        assert_eq!(parse_session_uuid(b"\0"), Err(Unreadable));
+        assert_eq!(parse_session_uuid(b""), Err(Unreadable));
+        assert_eq!(parse_session_uuid(b"\xff\0"), Err(Unreadable));
+    }
+
+    #[test]
+    fn boot_id_is_a_uuid_string() {
+        let id = boot_id().expect("boot id");
+        assert_eq!(id.as_str().len(), 36, "{id}");
     }
 }

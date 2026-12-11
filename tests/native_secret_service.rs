@@ -48,7 +48,7 @@ fn write(backend: &dyn Backend, name: &str, pw: &str, mode: WriteMode) -> Result
     let label = format!("ssh-pass: {name}");
     backend.write(&WriteRequest {
         entry: &entry,
-        secret: &secret,
+        secret: secret.as_bytes(),
         mode,
         label: &label,
     })

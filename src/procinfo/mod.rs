@@ -66,6 +66,29 @@ impl fmt::Display for BootId {
     }
 }
 
+/// Outcome of a start-time query that tells "the process is gone" from "could not find out".
+/// Only `Gone` is proof of absence; a resource or permission error must not be taken for it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StartLookup {
+    Found(StartTime),
+    /// The OS says there is no such process (ENOENT or ESRCH).
+    Gone,
+    /// Any other failure (EMFILE, ENOMEM, EACCES, unparsable data).
+    Unknown,
+}
+
+/// True for the errno values that mean "no such process".
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn means_gone(errno: Option<i32>) -> bool {
+    matches!(errno, Some(libc::ENOENT | libc::ESRCH))
+}
+
+/// Start time of `pid`, keeping "gone" apart from other failures.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn start_lookup(pid: Pid) -> StartLookup {
+    os::start_lookup(pid)
+}
+
 /// Start time of `pid`.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn start_time(pid: Pid) -> Result<StartTime, Unreadable> {
@@ -135,6 +158,25 @@ mod tests {
         assert!(!first.as_str().is_empty());
         assert!(!first.as_str().ends_with('\n'));
         assert_eq!(boot_id().expect("boot id again"), first);
+    }
+
+    #[test]
+    fn only_no_such_process_errors_mean_gone() {
+        assert!(means_gone(Some(libc::ENOENT)));
+        assert!(means_gone(Some(libc::ESRCH)));
+        for other in [libc::EMFILE, libc::ENOMEM, libc::EACCES, libc::EPERM] {
+            assert!(!means_gone(Some(other)), "errno {other}");
+        }
+        assert!(!means_gone(None));
+    }
+
+    #[test]
+    fn lookup_finds_own_process_and_reports_a_missing_one_as_gone() {
+        assert_eq!(
+            start_lookup(own_pid()),
+            StartLookup::Found(start_time(own_pid()).expect("start time"))
+        );
+        assert_eq!(start_lookup(Pid::MAX), StartLookup::Gone);
     }
 
     #[test]

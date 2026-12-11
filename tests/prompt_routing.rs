@@ -311,3 +311,46 @@ fn original_askpass_naming_ssh_pass_itself_falls_back_to_the_terminal() {
 
     assert_eq!(sandbox.record("askpass_stdout"), b"pp\n");
 }
+
+/// SC-91, Linux only: the macOS terminal driver holds at most 1024 bytes of a canonical input
+/// line, so these lines cannot be typed there. The line reader's 1023/1024 boundary is also
+/// covered by unit tests on both platforms.
+#[cfg(target_os = "linux")]
+mod answer_length_limit {
+    use super::*;
+
+    fn type_line(sandbox: &Sandbox, length: usize) -> Pty {
+        let cmd = fake_ssh(sandbox, PASSPHRASE_PROMPT);
+        let mut pty = on_terminal(cmd, PASSPHRASE_PROMPT, None);
+        pty.send(&format!("{}\n", "a".repeat(length)));
+        pty
+    }
+
+    #[test]
+    fn terminal_answer_of_1023_bytes_is_passed_on_with_its_lf() {
+        let sandbox = Sandbox::new();
+        let mut pty = type_line(&sandbox, 1023);
+
+        assert_eq!(finish(&mut pty), Some(0));
+
+        assert_eq!(
+            sandbox.record("askpass_stdout"),
+            format!("{}\n", "a".repeat(1023)).as_bytes()
+        );
+        assert_eq!(sandbox.record("askpass_status"), b"exit 0");
+    }
+
+    #[test]
+    fn terminal_answer_of_1024_bytes_is_refused_with_no_stdout() {
+        let sandbox = Sandbox::new();
+        let mut pty = type_line(&sandbox, 1024);
+
+        assert_eq!(finish(&mut pty), Some(0), "fake-ssh itself succeeds");
+
+        assert_eq!(sandbox.record("askpass_stdout"), b"");
+        assert_eq!(sandbox.record("askpass_status"), b"exit 1");
+        assert_eq!(sandbox.record("answer"), b"");
+        assert!(pty.output().contains("ssh-pass: "), "{:?}", pty.output());
+        assert!(pty.echo_enabled(), "echo must be back on");
+    }
+}

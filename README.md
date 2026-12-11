@@ -12,3 +12,12 @@ cargo test --features test-backend       # fake-backend suite (no keychain touch
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
 ```
+
+## Generic mode (`--`): trusted commands only
+
+`ssh-pass --pass <entry> -- <command> ...` runs any command and hands the entry's secret to
+every outermost `ssh` process that the command starts, one password attempt per process
+(for example `git` over SSH, `scp`, or a script that calls `ssh` several times). The secret is
+not tied to a host: if the command connects to a server other than the one you meant, that
+server receives the password too. Use generic mode only with commands you trust. Binding the
+entry to a host is planned for v0.2.

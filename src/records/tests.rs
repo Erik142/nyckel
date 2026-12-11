@@ -288,3 +288,71 @@ fn record_names_split_at_the_first_dash_and_need_a_positive_numeric_pid() {
         assert_eq!(parse_name(bad), None, "{bad:?}");
     }
 }
+
+/// A process table with fixed answers, so no test depends on which PIDs exist.
+fn table(answer: StartLookup) -> impl Fn(Pid) -> StartLookup {
+    move |_| match &answer {
+        StartLookup::Found(start) => StartLookup::Found(StartTime::new(start.as_str().to_owned())),
+        StartLookup::Gone => StartLookup::Gone,
+        StartLookup::Unknown => StartLookup::Unknown,
+    }
+}
+
+fn found(start: &str) -> StartLookup {
+    StartLookup::Found(StartTime::new(start.to_owned()))
+}
+
+#[test]
+fn purge_keeps_the_record_when_the_process_lookup_failed_for_another_reason() {
+    let tmp = TempDir::new().unwrap();
+    let store = store_with_dir(&tmp);
+    write_record(&store, "41-100", "boot-a\nrouter\n");
+
+    store.purge_with(&table(StartLookup::Unknown));
+
+    assert_eq!(names_in(&store), ["41-100"]);
+}
+
+#[test]
+fn purge_removes_the_record_of_a_process_the_os_reports_gone() {
+    let tmp = TempDir::new().unwrap();
+    let store = store_with_dir(&tmp);
+    write_record(&store, "41-100", "boot-a\nrouter\n");
+
+    store.purge_with(&table(StartLookup::Gone));
+
+    assert!(names_in(&store).is_empty());
+}
+
+#[test]
+fn purge_removes_the_record_when_the_pid_has_a_definitively_different_start_time() {
+    let tmp = TempDir::new().unwrap();
+    let store = store_with_dir(&tmp);
+    write_record(&store, "41-100", "boot-a\nrouter\n");
+
+    store.purge_with(&table(found("101")));
+
+    assert!(names_in(&store).is_empty());
+}
+
+#[test]
+fn purge_keeps_the_record_of_a_live_process_with_the_same_start_and_boot() {
+    let tmp = TempDir::new().unwrap();
+    let store = store_with_dir(&tmp);
+    write_record(&store, "41-100", "boot-a\nrouter\n");
+
+    store.purge_with(&table(found("100")));
+
+    assert_eq!(names_in(&store), ["41-100"]);
+}
+
+#[test]
+fn purge_removes_a_record_of_another_boot_even_when_the_lookup_failed() {
+    let tmp = TempDir::new().unwrap();
+    let store = store_with_dir(&tmp);
+    write_record(&store, "41-100", "boot-old\nrouter\n");
+
+    store.purge_with(&table(StartLookup::Unknown));
+
+    assert!(names_in(&store).is_empty());
+}
