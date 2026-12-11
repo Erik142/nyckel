@@ -126,11 +126,22 @@ fn reader_cuts_the_answer_at_the_first_cr_or_lf_and_keeps_the_raw_output() {
     assert_eq!(sandbox.record("askpass_status"), b"exit 0");
 }
 
+/// A stub that ignores SIGPIPE and writes `width` bytes, `pause` seconds apart, until a write
+/// fails (EPIPE), which can only happen once fake-ssh has closed its end, then exits 0. A plain
+/// `printf` of more than 1023 bytes is racy: the reader may close the pipe while the writer is
+/// still inside its write and kill it with SIGPIPE (status "signal 13", empty answer), which is
+/// correct reader behaviour (C-07).
+fn stub_writing_until_the_pipe_closes(width: usize, pause: &str) -> String {
+    format!("trap '' PIPE; while printf '%0{width}d' 0 2>/dev/null; do sleep {pause}; done; exit 0")
+}
+
 #[test]
 fn reader_stops_at_1023_bytes_and_closes_the_pipe() {
     let sandbox = Sandbox::new();
-    // One write of 1500 bytes: the stub succeeds although the reader stops early.
-    let mut cmd = ssh_with_askpass(&sandbox, r"printf '%01500d' 0");
+    // The stub never stops writing, so reaching its exit proves the reader closed the pipe, and
+    // 1023 bytes proves it did not wait for end of file.
+    let body = stub_writing_until_the_pipe_closes(1500, "0.01");
+    let mut cmd = ssh_with_askpass(&sandbox, &body);
     cmd.env("FAKE_SSH_PROMPT", "p: ");
 
     sandbox.run(&mut cmd);
@@ -141,6 +152,44 @@ fn reader_stops_at_1023_bytes_and_closes_the_pipe() {
     );
     assert_eq!(sandbox.record("answer"), "0".repeat(1023).as_bytes());
     assert_eq!(sandbox.record("askpass_status"), b"exit 0");
+}
+
+#[test]
+fn reader_keeps_reading_until_1023_bytes_when_the_output_arrives_in_small_chunks() {
+    let sandbox = Sandbox::new();
+    // 250-byte writes 50 ms apart: a reader that returns after one read would stop at 250 bytes.
+    let body = stub_writing_until_the_pipe_closes(250, "0.05");
+    let mut cmd = ssh_with_askpass(&sandbox, &body);
+    cmd.env("FAKE_SSH_PROMPT", "p: ");
+
+    sandbox.run(&mut cmd);
+
+    assert_eq!(
+        sandbox.record("askpass_stdout"),
+        "0".repeat(1023).as_bytes()
+    );
+    assert_eq!(sandbox.record("answer"), "0".repeat(1023).as_bytes());
+    assert_eq!(sandbox.record("askpass_status"), b"exit 0");
+}
+
+#[test]
+fn askpass_that_keeps_writing_after_the_1023rd_byte_is_killed_by_sigpipe() {
+    let sandbox = Sandbox::new();
+    // The default SIGPIPE action ends the stub with its first write after the reader closed.
+    let mut cmd = ssh_with_askpass(
+        &sandbox,
+        "printf '%01023d' 0; while :; do printf x; sleep 0.01; done",
+    );
+    cmd.env("FAKE_SSH_PROMPT", "p: ");
+
+    sandbox.run(&mut cmd);
+
+    assert_eq!(
+        sandbox.record("askpass_stdout"),
+        "0".repeat(1023).as_bytes()
+    );
+    assert_eq!(sandbox.record("askpass_status"), b"signal 13");
+    assert_eq!(sandbox.record("answer"), b"");
 }
 
 #[test]
