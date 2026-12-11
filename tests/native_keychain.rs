@@ -42,6 +42,8 @@ impl Fixture {
             "SSH_PASS_TEST_BACKEND would select the fake backend"
         );
         let guard = KeychainGuard::enter().expect("enter keychain guard (SSH_PASS_NATIVE_TESTS=1)");
+        // A panic here drops `guard`, which restores the previous default and search list.
+        assert_in_process_default_is(guard.keychain_path());
         Self {
             guard,
             backend: backend::open(),
@@ -98,6 +100,42 @@ impl Fixture {
             .read(&entry(name))
             .map(|s| s.as_bytes().to_vec())
     }
+}
+
+// Declared here because `security-framework` does not wrap `SecKeychainGetPath`.
+unsafe extern "C" {
+    fn SecKeychainGetPath(
+        keychain: *mut std::ffi::c_void,
+        io_path_length: *mut u32,
+        path_name: *mut std::ffi::c_char,
+    ) -> i32;
+}
+
+/// Fails unless the default keychain as this process resolves it (not as `security` reports
+/// it) is `expected`. Catches a default that was cached before the guard switched it.
+fn assert_in_process_default_is(expected: &std::path::Path) {
+    use core_foundation::base::TCFType;
+    let keychain = SecKeychain::default().expect("resolve default keychain");
+    let mut buf = vec![0u8; 4096];
+    let mut len = u32::try_from(buf.len()).unwrap();
+    // SAFETY: `keychain` is a valid SecKeychainRef for the call; `buf` is writable for `len`
+    // bytes and the callee sets `len` to the number of bytes it wrote.
+    let code = unsafe {
+        SecKeychainGetPath(
+            keychain.as_concrete_TypeRef().cast(),
+            &raw mut len,
+            buf.as_mut_ptr().cast(),
+        )
+    };
+    assert_eq!(code, 0, "SecKeychainGetPath failed");
+    buf.truncate(len as usize);
+    let actual = std::path::PathBuf::from(String::from_utf8(buf).expect("utf-8 keychain path"));
+    let resolve = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+    assert_eq!(
+        resolve(&actual),
+        resolve(expected),
+        "in-process default keychain is not the temporary one"
+    );
 }
 
 fn entry(name: &str) -> EntryName {

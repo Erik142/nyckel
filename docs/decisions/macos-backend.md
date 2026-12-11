@@ -22,7 +22,7 @@ see whether the keychain is locked before a listing (see "Locked state").
 
 | Criterion | Result |
 |---|---|
-| (a) builds on MSRV 1.85 | `rust-version = 1.85` in the crate; `cargo clippy`/`test` pass here on 1.91.1. A run with the 1.85 toolchain itself was not done (not installed). |
+| (a) builds on MSRV 1.85 | `rust-version = 1.85` in the crate; `cargo clippy`/`test` pass here on 1.91.1. Verified with `cargo +1.85.0 check --all-targets --all-features`. |
 | (b) generic password, service `ssh-pass`, account = entry, label `ssh-pass: <entry>` | `ItemAddOptions::{set_service,set_account_name,set_label}` with `ItemClass::generic_password()`. Verified by the native tests on CI only. |
 | (c) list only service `ssh-pass` | Search by class and service, scoped to the default keychain (`keychains(&[default])`), case-sensitive, plus a second service check on each result (FR-42). |
 | (d) locked / denied / other errors | `OSStatus` mapping in `classify`: -25308 `errSecInteractionNotAllowed` to `Locked`; -25293 `errSecAuthFailed` and -128 `errSecUserCanceled` to `AccessDenied`; -25300 to `NotFound`; -25299 to `Exists`; everything else to `Unavailable` with code and system text. Unit-tested. |
