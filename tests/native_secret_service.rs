@@ -1,0 +1,181 @@
+//! Native Linux Secret Service tests (SC-65, SC-87, E-11). CI only: they need a session such as
+//! `dbus-run-session -- bash -c 'printf "" | gnome-keyring-daemon --unlock --components=secrets
+//! && cargo test --features test-backend --test native_secret_service -- --ignored'`.
+//! Backend-level only; the CLI assertions of SC-65/SC-87 are PENDING-T-11.
+//!
+//! The collection-state scenarios run in one ordered test because the locked scenario leaves
+//! the shared collection locked and must come last.
+#![cfg(target_os = "linux")]
+#![allow(
+    dead_code,
+    reason = "the backend module is shared whole with the binary"
+)]
+
+// The package is a binary crate, so the backend is compiled into this test crate directly.
+#[path = "../src/backend/mod.rs"]
+mod backend;
+#[path = "../src/secret.rs"]
+mod secret;
+#[path = "common/secret_service_session.rs"]
+mod session;
+
+use std::ffi::OsStr;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+
+use backend::{Backend, BackendError, EntryName, WriteMode, WriteRequest};
+use secret::Secret;
+
+const NO_BUS_CHILD_VAR: &str = "SSH_PASS_TEST_NO_BUS_CHILD";
+const NO_BUS_ADDRESS: &str = "unix:path=/nonexistent/ssh-pass-test-bus";
+const LOCKED_CALL_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn entry(name: &str) -> EntryName {
+    EntryName::parse(OsStr::new(name)).expect("valid entry name")
+}
+
+fn write(backend: &dyn Backend, name: &str, pw: &str, mode: WriteMode) -> Result<(), BackendError> {
+    let entry = entry(name);
+    let secret = Secret::new(pw.as_bytes().to_vec());
+    let label = format!("ssh-pass: {name}");
+    backend.write(&WriteRequest {
+        entry: &entry,
+        secret: &secret,
+        mode,
+        label: &label,
+    })
+}
+
+fn read_text(backend: &dyn Backend, name: &str) -> Result<Vec<u8>, BackendError> {
+    backend.read(&entry(name)).map(|s| s.as_bytes().to_vec())
+}
+
+/// SC-65 at backend level: create, label, read, replace, list, delete, foreign item untouched.
+fn round_trip_leaves_foreign_item_alone() {
+    let backend = backend::open();
+    session::create_foreign_item("it-test-1");
+
+    write(&*backend, "it-test-1", "pw", WriteMode::CreateOnly).unwrap();
+
+    assert_eq!(
+        session::ssh_pass_labels("it-test-1"),
+        ["ssh-pass: it-test-1"]
+    );
+    assert_eq!(read_text(&*backend, "it-test-1"), Ok(b"pw".to_vec()));
+    write(&*backend, "it-test-1", "pw2", WriteMode::Replace).unwrap();
+    assert_eq!(read_text(&*backend, "it-test-1"), Ok(b"pw2".to_vec()));
+    let listed = backend.list().unwrap();
+    assert_eq!(listed.iter().filter(|n| *n == "it-test-1").count(), 1);
+    assert_eq!(session::ssh_pass_labels("it-test-1").len(), 1);
+    assert_eq!(backend.exists(&entry("it-test-1")), Ok(true));
+    backend.delete(&entry("it-test-1")).unwrap();
+    assert_eq!(backend.exists(&entry("it-test-1")), Ok(false));
+    assert!(session::foreign_item_exists("it-test-1"));
+    session::delete_foreign_item("it-test-1");
+}
+
+/// FR-42, BR-01: an item with another service attribute is invisible to every operation.
+fn foreign_item_is_invisible() {
+    let backend = backend::open();
+    session::create_foreign_item("it-test-3");
+
+    assert_eq!(backend.exists(&entry("it-test-3")), Ok(false));
+    assert_eq!(
+        read_text(&*backend, "it-test-3"),
+        Err(BackendError::NotFound)
+    );
+    assert_eq!(
+        backend.delete(&entry("it-test-3")),
+        Err(BackendError::NotFound)
+    );
+    assert!(!backend.list().unwrap().contains(&"it-test-3".to_owned()));
+    assert!(session::foreign_item_exists("it-test-3"));
+    session::delete_foreign_item("it-test-3");
+}
+
+fn create_only_refuses_existing_entry() {
+    let backend = backend::open();
+    write(&*backend, "it-test-4", "first", WriteMode::CreateOnly).unwrap();
+
+    let again = write(&*backend, "it-test-4", "second", WriteMode::CreateOnly);
+
+    assert_eq!(again, Err(BackendError::Exists));
+    assert_eq!(read_text(&*backend, "it-test-4"), Ok(b"first".to_vec()));
+    assert_eq!(session::ssh_pass_labels("it-test-4").len(), 1);
+    backend.delete(&entry("it-test-4")).unwrap();
+}
+
+fn missing_entry_is_not_found() {
+    let backend = backend::open();
+    assert_eq!(
+        read_text(&*backend, "it-test-absent"),
+        Err(BackendError::NotFound)
+    );
+    assert_eq!(
+        backend.delete(&entry("it-test-absent")),
+        Err(BackendError::NotFound)
+    );
+    assert_eq!(backend.exists(&entry("it-test-absent")), Ok(false));
+}
+
+/// SC-87, FR-65, E-10, A-17: a locked collection ends as `Locked` once the unlock prompt is
+/// dismissed. Leaves the collection locked, so it runs last.
+fn locked_collection_without_prompter_is_locked() {
+    session::lock_default_collection();
+    let stop = Arc::new(AtomicBool::new(false));
+    let dismisser = session::spawn_prompt_dismisser(Arc::clone(&stop));
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || tx.send(backend::open().list()).expect("send result"));
+
+    let outcome = rx.recv_timeout(LOCKED_CALL_TIMEOUT);
+
+    stop.store(true, Ordering::Relaxed);
+    dismisser.join().expect("dismisser thread");
+    assert_eq!(
+        outcome.expect("list returned within the timeout"),
+        Err(BackendError::Locked)
+    );
+}
+
+#[test]
+#[ignore = "needs a Secret Service session; CI only (SSH_PASS_NATIVE_TESTS=1)"]
+fn secret_service_backend_against_real_provider() {
+    session::require_native_guard();
+    round_trip_leaves_foreign_item_alone();
+    foreign_item_is_invisible();
+    create_only_refuses_existing_entry();
+    missing_entry_is_not_found();
+    locked_collection_without_prompter_is_locked();
+}
+
+/// E-11: an unreachable session bus maps to `Unavailable`. The bus address is changed in a
+/// child process because mutating the environment of a running test process is unsound.
+#[test]
+#[ignore = "needs SSH_PASS_NATIVE_TESTS=1; CI only"]
+fn unreachable_session_bus_is_unavailable() {
+    session::require_native_guard();
+    if std::env::var_os(NO_BUS_CHILD_VAR).is_some() {
+        let result = backend::open().exists(&entry("it-test-nobus"));
+        assert!(
+            matches!(result, Err(BackendError::Unavailable(_))),
+            "{result:?}"
+        );
+        return;
+    }
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "unreachable_session_bus_is_unavailable",
+            "--ignored",
+        ])
+        .env(NO_BUS_CHILD_VAR, "1")
+        .env("DBUS_SESSION_BUS_ADDRESS", NO_BUS_ADDRESS)
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "child with unreachable bus failed: {status}"
+    );
+}
