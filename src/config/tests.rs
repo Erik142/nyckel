@@ -1,0 +1,267 @@
+//! Unit tests of the thin config code. They double as the proof of spike S1: the TOML crate
+//! gives a line for every error of BR-28 g.
+
+use super::*;
+
+const PATH: &str = "/cfg/config.toml";
+
+fn parse_text(text: &str) -> Result<Config, Failure> {
+    parse(text.as_bytes(), Path::new(PATH))
+}
+
+fn rejected(text: &str) -> String {
+    let failure = parse_text(text).unwrap_err();
+    assert_eq!(failure.code, code::CONFIG_ERROR, "{text:?}");
+    failure.message
+}
+
+fn destination(user: &str, hostname: &str) -> Destination {
+    Destination {
+        user: user.to_owned(),
+        hostname: hostname.to_owned(),
+    }
+}
+
+#[test]
+fn location_prefers_an_absolute_xdg_config_home() {
+    let found = location(Some(OsStr::new("/xdg")), Some(OsStr::new("/home/u")));
+
+    assert_eq!(found, Some(PathBuf::from("/xdg/ssh-pass/config.toml")));
+}
+
+#[test]
+fn location_falls_back_to_home_when_xdg_is_unset_or_relative() {
+    for xdg in [None, Some(OsStr::new("rel")), Some(OsStr::new(""))] {
+        let found = location(xdg, Some(OsStr::new("/home/u")));
+
+        assert_eq!(
+            found,
+            Some(PathBuf::from("/home/u/.config/ssh-pass/config.toml")),
+            "{xdg:?}"
+        );
+    }
+}
+
+#[test]
+fn location_is_none_without_an_absolute_variable() {
+    assert_eq!(location(None, None), None);
+    assert_eq!(
+        location(Some(OsStr::new("x")), Some(OsStr::new("home"))),
+        None
+    );
+}
+
+#[test]
+fn an_empty_file_and_a_file_without_hosts_pass() {
+    for text in ["", "default = \"router\"\n"] {
+        assert_eq!(parse_text(text).unwrap().rules, [], "{text:?}");
+    }
+}
+
+#[test]
+fn rules_keep_file_order_and_the_first_exact_match_wins() {
+    let config = parse_text(
+        "[[host]]\nmatch = \"admin@h\"\nentry = \"first\"\n\
+         [[host]]\nmatch = \"admin@h\"\nentry = \"second\"\n\
+         [[host]]\nmatch = \"root@h\"\nentry = \"third\"\n",
+    )
+    .unwrap();
+
+    let admin = config.select(&destination("admin", "h")).unwrap();
+    let root = config.select(&destination("root", "h")).unwrap();
+
+    assert_eq!(admin.entry.as_str(), "first");
+    assert_eq!(root.entry.as_str(), "third");
+    assert_eq!(config.select(&destination("bob", "h")), None);
+}
+
+#[test]
+fn a_missing_file_and_no_location_are_empty_configs() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("config.toml");
+
+    let from_missing = load(Some(&missing)).unwrap();
+    let from_nothing = load(None).unwrap();
+
+    assert_eq!(from_missing.source, Source::Missing(missing));
+    assert_eq!(from_nothing.source, Source::NoLocation);
+}
+
+#[test]
+fn a_file_is_read_from_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "[[host]]\nmatch = \"h\"\nentry = \"router\"\n").unwrap();
+
+    let config = load(Some(&path)).unwrap();
+
+    assert_eq!(config.rules.len(), 1);
+    assert_eq!(config.source, Source::Read(path));
+}
+
+#[test]
+fn a_path_that_cannot_be_read_is_a_config_error_without_a_line() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let failure = load(Some(dir.path())).unwrap_err();
+
+    assert_eq!(failure.code, code::CONFIG_ERROR);
+    assert!(
+        failure
+            .message
+            .starts_with(&format!("{}: cannot read: ", dir.path().display())),
+        "{}",
+        failure.message
+    );
+}
+
+#[test]
+fn invalid_utf8_names_the_line_of_the_first_bad_byte() {
+    let failure = parse(b"a = 1\nb = \"\xff\"\n", Path::new(PATH)).unwrap_err();
+
+    assert_eq!(failure.message, format!("{PATH}:2: not valid UTF-8"));
+}
+
+#[test]
+fn invalid_toml_names_the_line_the_parser_reports() {
+    assert_eq!(
+        rejected("default = \"a\"\n\nbroken = = 1\n"),
+        format!("{PATH}:3: not valid TOML")
+    );
+}
+
+#[test]
+fn toml_1_1_syntax_is_not_valid_toml() {
+    // Newline inside an inline table is TOML 1.1; BR-28 e asks for 1.0.
+    assert_eq!(
+        rejected("t = { a = 1,\n b = 2 }\n"),
+        format!("{PATH}:1: not valid TOML")
+    );
+}
+
+#[test]
+fn unknown_keys_and_tables_name_the_line_of_the_key() {
+    assert_eq!(
+        rejected("a = 1\nextra = 2\n"),
+        format!("{PATH}:1: unknown key")
+    );
+    assert_eq!(
+        rejected("[[host]]\nmatch = \"h\"\nentry = \"r\"\n\nbogus = 1\n"),
+        format!("{PATH}:5: unknown key")
+    );
+    assert_eq!(
+        rejected("[other]\nx = 1\n"),
+        format!("{PATH}:1: unknown key")
+    );
+}
+
+#[test]
+fn wrong_value_types_name_the_key_and_its_line() {
+    let cases = [
+        ("\ndefault = 1\n", "2: 'default' has the wrong type"),
+        ("host = 3\n", "1: 'host' has the wrong type"),
+        ("[host.x]\nmatch = \"a\"\n", "1: 'host' has the wrong type"),
+        (
+            "[[host]]\nmatch = 5\nentry = \"r\"\n",
+            "2: 'match' has the wrong type",
+        ),
+        (
+            "[[host]]\nmatch = \"h\"\n\nentry = [\"r\"]\n",
+            "4: 'entry' has the wrong type",
+        ),
+    ];
+    for (text, expected) in cases {
+        assert_eq!(rejected(text), format!("{PATH}:{expected}"), "{text:?}");
+    }
+}
+
+#[test]
+fn a_host_table_without_a_key_names_the_line_of_its_header() {
+    assert_eq!(
+        rejected("[[host]]\nmatch = \"a\"\nentry = \"r\"\n\n[[host]]\nentry = \"r\"\n"),
+        format!("{PATH}:5: [[host]] without 'match'")
+    );
+    assert_eq!(
+        rejected("default = \"d\"\n[[host]]\nmatch = \"a\"\n"),
+        format!("{PATH}:2: [[host]] without 'entry'")
+    );
+}
+
+#[test]
+fn a_bad_match_value_names_the_key_line() {
+    let long = "a".repeat(256);
+    let cases = [
+        ("", "'match' is empty"),
+        (long.as_str(), "'match' is longer than 255 bytes"),
+        ("a\\u0007b", "'match' contains a control character"),
+        ("a\\u007fb", "'match' contains a control character"),
+    ];
+    for (value, reason) in cases {
+        let text = format!("[[host]]\nentry = \"r\"\nmatch = \"{value}\"\n");
+
+        assert_eq!(rejected(&text), format!("{PATH}:3: {reason}"), "{reason}");
+    }
+}
+
+#[test]
+fn a_match_of_exactly_255_bytes_passes() {
+    let text = format!("[[host]]\nmatch = \"{}\"\nentry = \"r\"\n", "a".repeat(255));
+
+    assert_eq!(parse_text(&text).unwrap().rules.len(), 1);
+}
+
+#[test]
+fn invalid_entry_names_name_the_key_line() {
+    assert_eq!(
+        rejected("default = \"-bad\"\n"),
+        format!("{PATH}:1: 'default' is not a valid entry name")
+    );
+    assert_eq!(
+        rejected("[[host]]\nmatch = \"h\"\nentry = \"has space\"\n"),
+        format!("{PATH}:3: 'entry' is not a valid entry name")
+    );
+}
+
+#[test]
+fn the_1001st_rule_names_the_line_of_its_header() {
+    let rule = "[[host]]\nmatch = \"h\"\nentry = \"r\"\n";
+
+    assert!(parse_text(&rule.repeat(1000)).is_ok());
+    assert_eq!(
+        rejected(&rule.repeat(1001)),
+        format!("{PATH}:{}: more than 1000 [[host]] rules", 3 * 1000 + 1)
+    );
+}
+
+#[test]
+fn diagnostics_never_quote_file_content() {
+    let message = rejected("[[host]]\nmatch = \"h\"\nentry = \"r\"\nsecretkey = \"hunter2\"\n");
+
+    assert!(!message.contains("secretkey"), "{message}");
+    assert!(!message.contains("hunter2"), "{message}");
+}
+
+#[test]
+fn no_entry_messages_follow_e52() {
+    let d = destination("admin", "h");
+    let cases = [
+        (
+            Config::empty(Source::NoLocation),
+            "no entry for admin@h: no config file location",
+        ),
+        (
+            Config::empty(Source::Missing(PathBuf::from(PATH))),
+            "no entry for admin@h in /cfg/config.toml (file not found)",
+        ),
+        (
+            Config::empty(Source::Read(PathBuf::from(PATH))),
+            "no entry for admin@h in /cfg/config.toml",
+        ),
+    ];
+    for (config, expected) in cases {
+        let failure = config.no_entry(&d);
+
+        assert_eq!(failure.code, code::NO_ENTRY_FOR_DESTINATION);
+        assert_eq!(failure.message, expected);
+    }
+}

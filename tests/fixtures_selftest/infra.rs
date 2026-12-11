@@ -89,6 +89,7 @@ fn sandbox_environment_contains_exactly_the_documented_variables() {
         "PATH",
         "SSH_PASS_TEST_BACKEND",
         "TMPDIR",
+        "XDG_CONFIG_HOME",
     ];
     if cfg!(target_os = "linux") {
         expected.push("XDG_RUNTIME_DIR");

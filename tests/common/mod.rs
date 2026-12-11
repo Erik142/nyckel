@@ -46,7 +46,7 @@ const FAKES: [(&str, &str); 3] = [
 /// One test's private directories under a temporary root:
 /// - `bin/`: first in `PATH`; holds fake `ssh`, `scp`, `git`;
 /// - `records/`: fake-ssh output, with `scp/`, `git/`, `orig/` and `child/` for the others;
-/// - `home/`, `tmp/`, `xdg/`: `HOME`, `TMPDIR`, `XDG_RUNTIME_DIR`;
+/// - `home/`, `tmp/`, `xdg/`, `config/`: `HOME`, `TMPDIR`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`;
 /// - `state`: the fake-backend state file (absent = preloaded `router` entry).
 pub struct Sandbox {
     root: TempDir,
@@ -59,7 +59,7 @@ impl Sandbox {
             root: tempfile::tempdir().expect("create sandbox"),
             stderr_log: RefCell::new(Vec::new()),
         };
-        for dir in ["bin", "home", "tmp", "xdg"] {
+        for dir in ["bin", "home", "tmp", "xdg", "config"] {
             fs::create_dir(sandbox.path(dir)).unwrap();
         }
         for sub in ["", "scp", "git", "orig", "child"] {
@@ -85,6 +85,24 @@ impl Sandbox {
 
     pub fn home_dir(&self) -> PathBuf {
         self.path("home")
+    }
+
+    /// The config file of ssh-pass inside the sandbox (`XDG_CONFIG_HOME` points at `config/`).
+    pub fn config_path(&self) -> PathBuf {
+        self.path("config").join("ssh-pass").join("config.toml")
+    }
+
+    /// Writes the config file with mode 0600 (BR-28 b accepts it).
+    pub fn write_config(&self, text: &str) {
+        let path = self.config_path();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    /// A config file whose only rule matches every destination and names `entry`.
+    pub fn catch_all_config(&self, entry: &str) {
+        self.write_config(&format!("[[host]]\nmatch = \"*\"\nentry = \"{entry}\"\n"));
     }
 
     pub fn state_file(&self) -> PathBuf {
@@ -130,6 +148,7 @@ impl Sandbox {
             )
             .env("HOME", self.home_dir())
             .env("TMPDIR", self.path("tmp"))
+            .env("XDG_CONFIG_HOME", self.path("config"))
             .env("SSH_PASS_TEST_BACKEND", self.state_file())
             .env("FAKE_SSH_RECORD_DIR", self.records_dir())
             .env(

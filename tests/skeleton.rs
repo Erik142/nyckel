@@ -166,13 +166,8 @@ fn generic_mode_with_unknown_command_exits_127() {
 
 #[test]
 fn usage_errors_exit_2_with_prefixed_diagnostic_and_start_nothing() {
-    let cases: [&[&str]; 5] = [
-        &["foo"],
-        &["--pass"],
-        &[],
-        &["get", "router"],
-        &["--pass", "bad name", "x"],
-    ];
+    // The rows `foo` and `get router` are mapping-mode invocations since v0.2 (see mapping_basic.rs).
+    let cases: [&[&str]; 3] = [&["--pass"], &[], &["--pass", "bad name", "x"]];
     for args in cases {
         let sandbox = Sandbox::new();
 

@@ -10,7 +10,7 @@ use std::process::Command;
 use crate::backend::{Backend, EntryName};
 use crate::cli::Target;
 use crate::error::{Failure, code};
-use crate::{preflight, procinfo, selfpath};
+use crate::{config, destination, preflight, procinfo, selfpath};
 
 const ORIG_ASKPASS_VAR: &str = "SSH_PASS_ORIG_ASKPASS";
 
@@ -110,24 +110,57 @@ fn exec_failure(program: &OsStr, error: &io::Error) -> Failure {
     }
 }
 
-/// Pre-flight (BR-14 steps 2 and 3); returns the `ssh` to exec and the target environment.
+/// Pre-flight of plain wrapper mode and generic mode (BR-14 steps 2 and 5); returns the `ssh`
+/// to exec and the target environment.
 fn prepare(entry: &EntryName, backend: &dyn Backend) -> Result<(PathBuf, AskpassEnv), Failure> {
     let path_var = std::env::var_os("PATH");
     let ssh = preflight::run(entry, backend, path_var.as_deref())?;
     Ok((ssh, AskpassEnv::of_this_process(entry)?))
 }
 
-/// Replaces this process with the target. Returns only when that fails.
-pub fn exec(entry: &EntryName, target: Target, backend: &dyn Backend) -> Failure {
-    let (ssh, env) = match prepare(entry, backend) {
-        Ok(prepared) => prepared,
-        Err(failure) => return failure,
-    };
+/// Pre-flight of mapping mode in the order of BR-14: version check, config file, `ssh -G` with
+/// entry selection, existence check. Returns the `ssh` to exec and the target environment,
+/// which names the selected entry.
+fn prepare_mapping(
+    ssh_args: &[OsString],
+    backend: &dyn Backend,
+) -> Result<(PathBuf, AskpassEnv), Failure> {
+    let path_var = std::env::var_os("PATH");
+    let ssh = preflight::check_ssh(path_var.as_deref())?;
+    let config = config::load(config::location_from_env().as_deref())?;
+    let destination = destination::resolve(&ssh, ssh_args)?;
+    let rule = config
+        .select(&destination)
+        .ok_or_else(|| config.no_entry(&destination))?;
+    preflight::check_entry_exists(&rule.entry, backend)?;
+    Ok((ssh, AskpassEnv::of_this_process(&rule.entry)?))
+}
+
+/// Replaces this process with `target`. Returns only when that fails.
+fn replace_process(target: Target, ssh: PathBuf, env: &AskpassEnv) -> Failure {
     let (program, args) = program_and_args(target, ssh);
     let mut command = Command::new(&program);
     command.args(&args);
     env.apply(&mut command);
     exec_failure(&program, &command.exec())
+}
+
+/// Plain wrapper mode and generic mode: replaces this process with the target. Returns only
+/// when that fails.
+pub fn exec(entry: &EntryName, target: Target, backend: &dyn Backend) -> Failure {
+    match prepare(entry, backend) {
+        Ok((ssh, env)) => replace_process(target, ssh, &env),
+        Err(failure) => failure,
+    }
+}
+
+/// Mapping mode: the config file and `ssh -G` pick the entry, then this process is replaced by
+/// `ssh`. Returns only when that fails.
+pub fn exec_mapping(ssh_args: Vec<OsString>, backend: &dyn Backend) -> Failure {
+    match prepare_mapping(&ssh_args, backend) {
+        Ok((ssh, env)) => replace_process(Target::Ssh { args: ssh_args }, ssh, &env),
+        Err(failure) => failure,
+    }
 }
 
 #[cfg(test)]

@@ -1,7 +1,11 @@
 //! Test double for OpenSSH `ssh`. Compiled, not a script, because BR-04 reads the executable
 //! path. Tests copy it to a temporary directory as `ssh` (or `ssh2`, `notssh`).
 //!
-//! `fake-ssh -V` (exactly one argument) prints `FAKE_SSH_VERSION` to stderr. Otherwise it
+//! `fake-ssh -V` (exactly one argument) prints `FAKE_SSH_VERSION` to stderr. `fake-ssh -G <args>`
+//! (first argument `-G`) prints the default resolution of the destination in `<args>` (`user`,
+//! `hostname` and `port 22` lines, user `fakeuser` unless `user@` or `-l` gives one), records
+//! its arguments as `argv_G` and starts nothing. When `FAKE_SSH_RECORD_DIR` is set, every
+//! invocation appends one line to `invocations`: `V`, `G` or `connect`. Otherwise it
 //! records its invocation and then, in this order: starts the child (if configured), runs
 //! askpass once per prompt. Configuration, all through the environment:
 //!
@@ -306,15 +310,72 @@ fn finish_all(children: Vec<Child>, dir: &Path, next_index: &AtomicUsize) -> Res
     })
 }
 
+/// Options of ssh whose value is the next argument.
+const VALUE_OPTIONS: &str = "BbcDEeFIiJLlmOoPpQRSWw";
+const DEFAULT_USER: &str = "fakeuser";
+
+/// The `user` and `hostname` that `ssh -G <args>` would report for the destination in `args`.
+fn resolve(args: &[OsString]) -> (String, String) {
+    let mut user = None;
+    let mut destination = String::new();
+    let mut iter = args.iter().map(|a| a.to_string_lossy().into_owned());
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-l" => user = iter.next(),
+            option if option.len() == 2 && VALUE_OPTIONS.contains(&option[1..]) => {
+                drop(iter.next());
+            }
+            flag if flag.starts_with('-') => {}
+            _ => {
+                destination = arg;
+                break;
+            }
+        }
+    }
+    match destination.rsplit_once('@') {
+        Some((name, host)) => (name.to_owned(), host.to_owned()),
+        None => (user.unwrap_or_else(|| DEFAULT_USER.into()), destination),
+    }
+}
+
+/// Appends one line to `invocations` (see the header).
+fn log_invocation(dir: &Path, kind: &str) -> Result<(), String> {
+    use std::io::Write;
+    let failed = |e: std::io::Error| format!("cannot log invocation: {e}");
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("invocations"))
+        .map_err(failed)?;
+    writeln!(file, "{kind}").map_err(failed)
+}
+
+fn run_resolution(dir: &Path, args: &[OsString]) -> Result<(), String> {
+    log_invocation(dir, "G")?;
+    let recorded = support::join_nul(args.iter().map(|a| a.as_bytes()));
+    support::write_record(dir, "argv_G", recorded).map_err(|e| format!("cannot record: {e}"))?;
+    let (user, hostname) = resolve(&args[1..]);
+    println!("user {user}\nhostname {hostname}\nport 22");
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
+    let record_dir = env::var_os("FAKE_SSH_RECORD_DIR");
     if args.len() == 1 && args[0] == "-V" {
+        if let Some(dir) = &record_dir {
+            log_invocation(Path::new(dir), "V")?;
+        }
         let version = env::var("FAKE_SSH_VERSION").unwrap_or_else(|_| DEFAULT_VERSION.into());
         eprintln!("{version}");
         return Ok(());
     }
-    let dir = env::var_os("FAKE_SSH_RECORD_DIR").ok_or("FAKE_SSH_RECORD_DIR is not set")?;
+    let dir = record_dir.ok_or("FAKE_SSH_RECORD_DIR is not set")?;
     let dir = Path::new(&dir);
+    if args.first().is_some_and(|a| a == "-G") {
+        return run_resolution(dir, &args);
+    }
+    log_invocation(dir, "connect")?;
     apply_process_options(dir)?;
     if let Some(child) = env::var_os("FAKE_SSH_CHILD") {
         run_child(&child)?;
