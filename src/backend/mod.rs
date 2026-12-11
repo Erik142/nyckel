@@ -1,0 +1,184 @@
+//! Secret-store interface (NFR-06): one trait, one native implementation per platform and a
+//! fake implementation that exists only with the `test-backend` feature (NFR-05).
+// The trait and error classes are fixed here (A3); the callers arrive in later tasks.
+#![allow(
+    dead_code,
+    reason = "backend surface is fixed in T-01, used by later tasks"
+)]
+
+#[cfg(feature = "test-backend")]
+mod fake;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+
+use std::ffi::OsStr;
+use std::fmt;
+
+use crate::secret::Secret;
+
+/// Longest valid entry name in bytes (BR-02).
+const MAX_ENTRY_LEN: usize = 128;
+
+/// A validated entry name (BR-02). Parsed once at the boundary; everything inside takes this type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryName(String);
+
+/// The entry name violates BR-02.
+#[derive(Debug, PartialEq, Eq)]
+pub struct InvalidEntryName;
+
+impl fmt::Display for InvalidEntryName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "invalid entry name: use 1 to {MAX_ENTRY_LEN} characters from A-Z a-z 0-9 . _ @ / + -, \
+             not starting with '-'"
+        )
+    }
+}
+
+impl EntryName {
+    pub fn parse(raw: &OsStr) -> Result<Self, InvalidEntryName> {
+        let name = raw.to_str().ok_or(InvalidEntryName)?;
+        let allowed = |c: char| c.is_ascii_alphanumeric() || ".@_/+-".contains(c);
+        let valid = (1..=MAX_ENTRY_LEN).contains(&name.len())
+            && !name.starts_with('-')
+            && name.chars().all(allowed);
+        if valid {
+            Ok(Self(name.to_owned()))
+        } else {
+            Err(InvalidEntryName)
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for EntryName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Whether `write` may replace an existing item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteMode {
+    CreateOnly,
+    Replace,
+}
+
+/// Parameters of `Backend::write`.
+pub struct WriteRequest<'a> {
+    pub entry: &'a EntryName,
+    pub secret: &'a Secret,
+    pub mode: WriteMode,
+    /// Human-readable item label, `ssh-pass: <entry>` (FR-38).
+    pub label: &'a str,
+}
+
+/// Failure classes of a backend operation (A3). They map to exit codes 3, 7, 4, 4 and 5.
+#[derive(Debug, PartialEq, Eq)]
+pub enum BackendError {
+    NotFound,
+    Exists,
+    /// Locked and not unlocked.
+    Locked,
+    AccessDenied,
+    /// Backend missing or failing; the text names the cause and never holds a secret.
+    Unavailable(String),
+}
+
+impl fmt::Display for BackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("entry not found"),
+            Self::Exists => f.write_str("entry already exists"),
+            Self::Locked => f.write_str("backend locked"),
+            Self::AccessDenied => f.write_str("access denied"),
+            Self::Unavailable(cause) => write!(f, "backend unavailable: {cause}"),
+        }
+    }
+}
+
+impl std::error::Error for BackendError {}
+
+/// The OS secret store. Only items in the `ssh-pass` namespace are visible (BR-01, FR-42).
+/// Unlocking a locked store is part of each implementation.
+pub trait Backend {
+    fn exists(&self, entry: &EntryName) -> Result<bool, BackendError>;
+    fn read(&self, entry: &EntryName) -> Result<Secret, BackendError>;
+    fn write(&self, request: &WriteRequest<'_>) -> Result<(), BackendError>;
+    fn delete(&self, entry: &EntryName) -> Result<(), BackendError>;
+    fn list(&self) -> Result<Vec<String>, BackendError>;
+}
+
+/// Name of the variable that selects the fake backend (test builds only).
+#[cfg(feature = "test-backend")]
+const TEST_BACKEND_VAR: &str = "SSH_PASS_TEST_BACKEND";
+
+/// Opens the backend for this process: the fake one when built with `test-backend` and
+/// `SSH_PASS_TEST_BACKEND` names a state file, else the platform's native one.
+pub fn open() -> Box<dyn Backend> {
+    #[cfg(feature = "test-backend")]
+    if let Some(state_file) = std::env::var_os(TEST_BACKEND_VAR).filter(|v| !v.is_empty()) {
+        return Box::new(fake::FakeBackend::new(state_file.into()));
+    }
+    open_native()
+}
+
+#[cfg(target_os = "macos")]
+fn open_native() -> Box<dyn Backend> {
+    Box::new(macos::Keychain)
+}
+
+#[cfg(target_os = "linux")]
+fn open_native() -> Box<dyn Backend> {
+    Box::new(linux::SecretService)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(raw: &str) -> Result<EntryName, InvalidEntryName> {
+        EntryName::parse(OsStr::new(raw))
+    }
+
+    #[test]
+    fn accepts_every_allowed_character_class() {
+        assert_eq!(parse("Rt_1.x@y/z+w-").unwrap().as_str(), "Rt_1.x@y/z+w-");
+    }
+
+    #[test]
+    fn accepts_length_boundaries() {
+        assert!(parse("a").is_ok());
+        assert!(parse(&"a".repeat(128)).is_ok());
+    }
+
+    #[test]
+    fn rejects_empty_too_long_and_leading_dash() {
+        assert_eq!(parse(""), Err(InvalidEntryName));
+        assert_eq!(parse(&"a".repeat(129)), Err(InvalidEntryName));
+        assert_eq!(parse("-router"), Err(InvalidEntryName));
+    }
+
+    #[test]
+    fn rejects_colon_space_and_non_ascii() {
+        for bad in ["op://x", "a b", "rötuer", "a\nb"] {
+            assert_eq!(parse(bad), Err(InvalidEntryName), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_non_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        assert_eq!(
+            EntryName::parse(OsStr::from_bytes(b"a\xff")),
+            Err(InvalidEntryName)
+        );
+    }
+}

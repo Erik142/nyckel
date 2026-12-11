@@ -45,7 +45,7 @@ Spikes (time-boxed, output is a decision record in `docs/decisions/`, no product
 
 ### Tasks
 
-#### T-01 — Walking skeleton: crate, mode dispatch, fake backend, fake-ssh, wrapper exec, askpass release          [ ] todo
+#### T-01 — Walking skeleton: crate, mode dispatch, fake backend, fake-ssh, wrapper exec, askpass release          [x] done
 - Type: skeleton
 - Requirements: FR-01, FR-02, FR-03 (dispatch only), FR-04, FR-05, FR-09, FR-10, FR-11, FR-12, FR-13, FR-14, FR-21 (minimal release), FR-47, FR-56, FR-57, BR-12, BR-19 (usage/version/release), NFR-05, NFR-06, NFR-09; scenarios SC-03, SC-05, SC-06, SC-28, SC-67
 - Agent: rust-engineer    Priority: P0    Size: M    Parallel group: G0
@@ -335,3 +335,4 @@ Scenario coverage (all 90 numbered scenarios): SC-01 T-07; SC-02 T-11; SC-03 T-0
 (orchestrator updates checkboxes; never delete history)
 - 2026-12-11: plan created, all tasks `[ ] todo`.
 - 2026-12-11: Gate B approved by user. Local per-task commits on feat/ssh-pass-v0.1 approved (never pushed). Starting T-01.
+- 2026-12-11: T-01 done. qa-verifier PASS (46/46 tests, AC 8/8, MSRV 1.85 check ok). Low notes carried to T-02: N1 no Drop-zeroize test (SC-67), N2 version test should assert the regex shape (SC-06). Env: cargo needs DEVELOPER_DIR=/Library/Developer/CommandLineTools until the Xcode license is accepted.

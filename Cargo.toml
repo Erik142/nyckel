@@ -1,0 +1,52 @@
+[package]
+name = "ssh-pass"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Supply SSH passwords from the OS secret store"
+
+[features]
+# Enables the fake backend and the test helper executables. Never part of a release build.
+test-backend = []
+
+[dependencies]
+# libc: used by the fake backend (flock) now, by procinfo and signal code in later tasks.
+libc = "0.2"
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[[bin]]
+name = "ssh-pass"
+path = "src/main.rs"
+
+[[bin]]
+name = "fake-ssh"
+path = "testbins/fake_ssh.rs"
+required-features = ["test-backend"]
+
+[[bin]]
+name = "fake-scp"
+path = "testbins/fake_scp.rs"
+required-features = ["test-backend"]
+
+[[bin]]
+name = "fake-git"
+path = "testbins/fake_git.rs"
+required-features = ["test-backend"]
+
+[[bin]]
+name = "chain"
+path = "testbins/chain.rs"
+required-features = ["test-backend"]
+
+[[bin]]
+name = "orig-askpass"
+path = "testbins/orig_askpass.rs"
+required-features = ["test-backend"]
+
+[lints.clippy]
+cognitive_complexity = "warn"
+too_many_lines = "warn"
+excessive_nesting = "warn"
