@@ -8,7 +8,7 @@
 //!
 //! The package is a binary crate, so the backend is compiled into this test through `#[path]`
 //! and used through its public entry `backend::open()`, exactly as `main` does.
-//! The CLI assertions of SC-64 and SC-86 are PENDING-T-11: they need the management commands.
+//! The CLI assertions of SC-64 and SC-86 run the built `ssh-pass` against the same keychain.
 #![cfg(target_os = "macos")]
 
 #[allow(
@@ -23,6 +23,13 @@ mod backend;
 
 #[path = "common/keychain_guard.rs"]
 mod keychain_guard;
+
+#[allow(
+    dead_code,
+    reason = "only part of the shared runner is used by this test crate"
+)]
+#[path = "common/runner.rs"]
+mod runner;
 
 use backend::{Backend, BackendError, EntryName, WriteMode, WriteRequest};
 use keychain_guard::KeychainGuard;
@@ -140,6 +147,17 @@ fn assert_in_process_default_is(expected: &std::path::Path) {
 
 fn entry(name: &str) -> EntryName {
     EntryName::parse(std::ffi::OsStr::new(name)).expect("valid entry name")
+}
+
+/// Runs the built `ssh-pass` against the real keychain: the fake backend and the askpass
+/// variable are removed from its environment. The temporary keychain is the default one for
+/// the child too, because the guard switched it for the user session.
+fn ssh_pass(args: &[&str], stdin: &[u8]) -> std::process::Output {
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_ssh-pass"));
+    cmd.args(args)
+        .env_remove("SSH_PASS_TEST_BACKEND")
+        .env_remove("SSH_PASS_ENTRY");
+    runner::run_with_stdin(&mut cmd, stdin)
 }
 
 #[test]
@@ -299,4 +317,46 @@ fn locked_keychain_without_interaction_is_locked_for_every_operation() {
         fx.backend.delete(&entry("it-test-2")),
         Err(BackendError::Locked)
     );
+}
+
+/// SC-64 through the CLI: set, ls, rm against the temporary keychain, foreign item untouched.
+#[test]
+#[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
+fn cli_set_ls_rm_round_trip_leaves_foreign_item_alone() {
+    let fx = Fixture::new();
+    fx.add_foreign("other", "it-test-1");
+
+    let set = ssh_pass(&["set", "it-test-1"], b"pw\n");
+
+    assert_eq!(set.status.code(), Some(0), "{:?}", set.stderr);
+    let attributes = fx.find("ssh-pass", "it-test-1").unwrap();
+    assert!(
+        attributes.contains(r#""labl"<blob>="ssh-pass: it-test-1""#),
+        "{attributes}"
+    );
+    let ls = ssh_pass(&["ls"], b"");
+    assert_eq!(ls.status.code(), Some(0), "{:?}", ls.stderr);
+    let listing = String::from_utf8(ls.stdout).unwrap();
+    assert_eq!(listing.lines().filter(|l| *l == "it-test-1").count(), 1);
+    let rm = ssh_pass(&["rm", "it-test-1"], b"");
+    assert_eq!(rm.status.code(), Some(0), "{:?}", rm.stderr);
+    assert!(fx.find("ssh-pass", "it-test-1").is_err(), "item remained");
+    assert!(
+        fx.find("other", "it-test-1").is_ok(),
+        "foreign item removed"
+    );
+}
+
+/// SC-86 through the CLI: a locked keychain and no GUI session give exit 4.
+#[test]
+#[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
+fn cli_ls_on_a_locked_keychain_exits_4() {
+    let fx = Fixture::new();
+    fx.write("it-test-2", "pw", WriteMode::CreateOnly).unwrap();
+    fx.guard.lock().unwrap();
+
+    let ls = ssh_pass(&["ls"], b"");
+
+    assert_eq!(ls.status.code(), Some(4), "{:?}", ls.stderr);
+    assert!(ls.stderr.starts_with(b"ssh-pass: "), "{:?}", ls.stderr);
 }

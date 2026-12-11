@@ -20,11 +20,12 @@ Usage:
 /// Words that never select askpass mode (BR-12).
 const RESERVED_WORDS: [&str; 5] = ["ls", "-h", "--help", "-V", "--version"];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A management command with its validated arguments (FR-37, E-02).
+#[derive(Debug, PartialEq, Eq)]
 pub enum MgmtCommand {
-    Add,
-    Set,
-    Rm,
+    Add(EntryName),
+    Set(EntryName),
+    Rm(EntryName),
     Ls,
 }
 
@@ -51,10 +52,7 @@ pub enum Mode {
         entry: EntryName,
         target: Target,
     },
-    Management {
-        command: MgmtCommand,
-        args: Vec<OsString>,
-    },
+    Management(MgmtCommand),
     Help,
     Version,
 }
@@ -96,11 +94,22 @@ fn wrapper_mode(entry: &OsStr, rest: &[OsString]) -> Result<Mode, Failure> {
     Ok(Mode::Wrapper { entry, target })
 }
 
-fn management_mode(command: MgmtCommand, args: &[OsString]) -> Mode {
-    Mode::Management {
-        command,
-        args: args.to_vec(),
-    }
+fn entry_argument(raw: &OsStr) -> Result<EntryName, Failure> {
+    EntryName::parse(raw).map_err(|e| usage_error(&e.to_string()))
+}
+
+/// `add`, `set` and `rm` take exactly one entry name, `ls` none (FR-37). The message names the
+/// command, never the surplus arguments (E-30).
+fn management_mode(verb: &str, args: &[OsString]) -> Result<Mode, Failure> {
+    let command = match (verb, args) {
+        ("ls", []) => MgmtCommand::Ls,
+        ("add", [entry]) => MgmtCommand::Add(entry_argument(entry)?),
+        ("set", [entry]) => MgmtCommand::Set(entry_argument(entry)?),
+        ("rm", [entry]) => MgmtCommand::Rm(entry_argument(entry)?),
+        ("ls", _) => return Err(usage_error("ls takes no arguments")),
+        _ => return Err(usage_error(&format!("{verb} takes exactly one entry name"))),
+    };
+    Ok(Mode::Management(command))
 }
 
 /// Chooses the mode. `askpass_entry` is the value of `SSH_PASS_ENTRY`, if set.
@@ -120,10 +129,7 @@ pub fn parse(args: &[OsString], askpass_entry: Option<&OsStr>) -> Result<Mode, F
         (Some("--version" | "-V"), []) => Ok(Mode::Version),
         (Some("--pass"), [entry, rest @ ..]) => wrapper_mode(entry, rest),
         (Some("--pass"), []) => Err(usage_error("--pass needs an entry name")),
-        (Some("add"), _) => Ok(management_mode(MgmtCommand::Add, rest)),
-        (Some("set"), _) => Ok(management_mode(MgmtCommand::Set, rest)),
-        (Some("rm"), _) => Ok(management_mode(MgmtCommand::Rm, rest)),
-        (Some("ls"), _) => Ok(management_mode(MgmtCommand::Ls, rest)),
+        (Some(verb @ ("add" | "set" | "rm" | "ls")), _) => management_mode(verb, rest),
         _ => Err(usage_error("unrecognised arguments")),
     }
 }
@@ -160,13 +166,7 @@ mod tests {
     #[test]
     fn reserved_words_never_select_askpass_even_with_entry_set() {
         let cases = [
-            (
-                "ls",
-                Mode::Management {
-                    command: MgmtCommand::Ls,
-                    args: vec![],
-                },
-            ),
+            ("ls", Mode::Management(MgmtCommand::Ls)),
             ("-h", Mode::Help),
             ("--help", Mode::Help),
             ("-V", Mode::Version),
@@ -188,15 +188,9 @@ mod tests {
 
     #[test]
     fn two_arguments_with_entry_set_are_not_askpass() {
-        let mode = parse_with(&["ls", "extra"], Some("router")).unwrap();
+        let failure = parse_with(&["ls", "extra"], Some("router")).unwrap_err();
 
-        assert!(matches!(
-            mode,
-            Mode::Management {
-                command: MgmtCommand::Ls,
-                ..
-            }
-        ));
+        assert_eq!(failure.message, format!("ls takes no arguments\n{USAGE}"));
     }
 
     #[test]
@@ -257,16 +251,53 @@ mod tests {
     }
 
     #[test]
-    fn management_commands_are_dispatched_with_their_arguments() {
-        let mode = parse_with(&["add", "router"], None).unwrap();
+    fn management_commands_carry_their_validated_entry() {
+        let cases = [
+            ("add", MgmtCommand::Add(entry("router"))),
+            ("set", MgmtCommand::Set(entry("router"))),
+            ("rm", MgmtCommand::Rm(entry("router"))),
+        ];
+        for (verb, expected) in cases {
+            let mode = parse_with(&[verb, "router"], None).unwrap();
 
+            assert_eq!(mode, Mode::Management(expected), "{verb}");
+        }
         assert_eq!(
-            mode,
-            Mode::Management {
-                command: MgmtCommand::Add,
-                args: args(&["router"])
-            }
+            parse_with(&["ls"], None).unwrap(),
+            Mode::Management(MgmtCommand::Ls)
         );
+    }
+
+    #[test]
+    fn management_commands_reject_wrong_argument_counts_without_echoing_them() {
+        let cases: [&[&str]; 7] = [
+            &["add"],
+            &["set"],
+            &["rm"],
+            &["add", "a", "hunter2"],
+            &["set", "a", "hunter2"],
+            &["rm", "a", "hunter2"],
+            &["ls", "hunter2"],
+        ];
+        for case in cases {
+            let failure = parse_with(case, None).unwrap_err();
+
+            assert_eq!(failure.code, code::USAGE, "{case:?}");
+            assert!(!failure.message.contains("hunter2"), "{case:?}");
+        }
+    }
+
+    #[test]
+    fn management_commands_reject_invalid_entry_names() {
+        for case in [["set", ""], ["add", "-x"], ["rm", "a\tb"]] {
+            let failure = parse_with(&case, None).unwrap_err();
+
+            assert_eq!(failure.code, code::USAGE, "{case:?}");
+            assert!(
+                failure.message.starts_with("invalid entry name"),
+                "{case:?}"
+            );
+        }
     }
 
     #[test]
