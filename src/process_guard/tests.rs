@@ -171,7 +171,7 @@ fn signal_restores_a_changed_echo_state() {
 fn handler_zeroing_reaches_a_protected_line_and_drop_unregisters_it() {
     // Built before the fork; the child works on its private copy of the registry, so
     // other tests that register lines at the same time cannot disturb the check.
-    let mut line = ProtectedLine::new();
+    let mut line = ProtectedLine::new().expect("slot");
     line.spare()[..3].copy_from_slice(b"abc");
     line.advance(3);
     assert_eq!(line.as_bytes(), b"abc");

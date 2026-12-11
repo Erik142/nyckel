@@ -45,9 +45,10 @@ impl EchoOff {
         let original = get_attributes(fd)?;
         let mut quiet = original;
         quiet.c_lflag &= !libc::ECHO;
-        set_attributes(fd, &quiet)?;
-        // Registered after the change: a signal in between leaves echo as it was.
+        // Registered before the change: a signal between the two steps then restores echo
+        // (FR-71). Restoring an unchanged flag is harmless, so no window is left.
         let _watch = process_guard::watch_echo(fd, original.c_lflag);
+        set_attributes(fd, &quiet)?;
         Ok(Self {
             fd,
             original,
@@ -198,7 +199,7 @@ mod tests {
     #[test]
     fn echo_off_hides_the_typed_answer_and_restores_echo_afterwards() {
         let mut pair = pair();
-        let mut line = ProtectedLine::new();
+        let mut line = ProtectedLine::new().expect("slot");
 
         let echo = pair.tty.quiet(Echo::Off).expect("quiet");
         assert!(!pair.echo_on());
@@ -215,7 +216,7 @@ mod tests {
     fn echo_on_shows_the_typed_answer() {
         let mut pair = pair();
         pair.type_ahead(b"yes\n");
-        let mut line = ProtectedLine::new();
+        let mut line = ProtectedLine::new().expect("slot");
 
         assert!(pair.tty.quiet(Echo::On).expect("quiet").is_none());
         pair.tty.read_line(&mut line).expect("read");
@@ -228,7 +229,10 @@ mod tests {
     fn typed_ahead_second_line_stays_queued() {
         let mut pair = pair();
         pair.type_ahead(b"one\ntwo\n");
-        let (mut first, mut second) = (ProtectedLine::new(), ProtectedLine::new());
+        let (mut first, mut second) = (
+            ProtectedLine::new().expect("slot"),
+            ProtectedLine::new().expect("slot"),
+        );
 
         pair.tty.read_line(&mut first).expect("first");
         pair.tty.read_line(&mut second).expect("second");
@@ -243,7 +247,7 @@ mod tests {
     fn empty_line_is_an_empty_answer() {
         let mut pair = pair();
         pair.type_ahead(b"\n");
-        let mut line = ProtectedLine::new();
+        let mut line = ProtectedLine::new().expect("slot");
 
         pair.tty.read_line(&mut line).expect("read");
 
@@ -254,7 +258,7 @@ mod tests {
     fn end_of_input_on_an_empty_line_is_an_error() {
         let mut pair = pair();
         pair.type_ahead(&[0x04]);
-        let mut line = ProtectedLine::new();
+        let mut line = ProtectedLine::new().expect("slot");
 
         let error = pair.tty.read_line(&mut line).unwrap_err();
 
@@ -265,7 +269,7 @@ mod tests {
     fn answer_of_1023_bytes_is_accepted_and_gets_its_lf_in_the_same_buffer() {
         let mut input = vec![b'a'; 1023];
         input.push(b'\n');
-        let mut line = ProtectedLine::new();
+        let mut line = ProtectedLine::new().expect("slot");
 
         read_answer(&mut input.as_slice(), &mut line).expect("1023 bytes");
 
@@ -277,7 +281,7 @@ mod tests {
     fn answer_of_1024_bytes_is_refused() {
         let mut input = vec![b'a'; 1024];
         input.push(b'\n');
-        let mut line = ProtectedLine::new();
+        let mut line = ProtectedLine::new().expect("slot");
 
         let error = read_answer(&mut input.as_slice(), &mut line).unwrap_err();
 
@@ -288,7 +292,7 @@ mod tests {
     fn echo_is_restored_when_the_read_fails() {
         let mut pair = pair();
         pair.type_ahead(&[0x04]);
-        let mut line = ProtectedLine::new();
+        let mut line = ProtectedLine::new().expect("slot");
 
         let echo = pair.tty.quiet(Echo::Off).expect("quiet");
         let result = pair.tty.read_line(&mut line);

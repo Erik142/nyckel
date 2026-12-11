@@ -93,7 +93,7 @@ fn answer_on_terminal(
         .map_err(|e| failure(format!("cannot turn off the terminal echo: {e}")))?;
     tty.write_all(request.prompt.as_bytes())
         .map_err(terminal_error)?;
-    let mut line = ProtectedLine::new();
+    let mut line = ProtectedLine::new().map_err(|e| failure(e.to_string()))?;
     tty.read_line(&mut line)
         .map_err(|e| failure(e.to_string()))?;
     if quiet.is_some() {

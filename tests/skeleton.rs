@@ -85,6 +85,7 @@ fn askpass_never_releases_the_secret_for_a_host_key_prompt() {
 
     let output = run(&mut cmd);
 
+    assert_eq!(output.status.code(), Some(0));
     assert_eq!(output.stdout, b"orig-answer\n");
     assert_eq!(sandbox.fake_store().count("read", "router"), 0);
 }

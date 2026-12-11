@@ -16,7 +16,7 @@ use zeroize::Zeroize;
 pub const LINE_CAPACITY: usize = 1024;
 /// Registered buffers that can be live at once. Production needs two (the answers of
 /// `add`/`set`, FR-35); the rest is headroom for unit tests that run in parallel.
-const SLOTS: usize = 16;
+const SLOTS: usize = 64;
 /// Exit status for SIGINT when a caller does not choose another one (E-29, E-38).
 pub const SIGINT_STATUS: u8 = 130;
 
@@ -59,10 +59,10 @@ pub struct ProtectedLine {
 impl ProtectedLine {
     /// Allocates and registers the buffer.
     ///
-    /// # Panics
-    /// If more than `SLOTS` lines are live at once. No flow of ssh-pass needs more than two
-    /// (the two answers of `add`/`set`), so this is a programming error.
-    pub fn new() -> Self {
+    /// # Errors
+    /// When `SLOTS` lines are already live. No flow of ssh-pass needs more than two (the two
+    /// answers of `add`/`set`), so this only happens under heavy parallel tests.
+    pub fn new() -> io::Result<Self> {
         let mut bytes = Box::new([0u8; LINE_CAPACITY]);
         let ptr = bytes.as_mut_ptr();
         let slot = REGION_PTR
@@ -76,13 +76,13 @@ impl ProtectedLine {
                 )
                 .is_ok()
             })
-            .expect("at most SLOTS protected lines are live at once");
+            .ok_or_else(|| io::Error::other("too many protected buffers are live"))?;
         REGION_LEN[slot].store(LINE_CAPACITY, Ordering::SeqCst);
-        Self {
+        Ok(Self {
             bytes,
             len: 0,
             slot,
-        }
+        })
     }
 
     /// Bytes still free.
