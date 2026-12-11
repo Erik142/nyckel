@@ -2,7 +2,7 @@
 status:            ready
 priority:          must
 version:           1.7
-quality-pillars:   5,4,4,4,4,4,4,5
+quality-pillars:   5,4,3,4,3,4,4,5
 quality-reviewed:  2026-12-11
 
 ### Problem Statement
