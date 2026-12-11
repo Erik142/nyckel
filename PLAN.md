@@ -215,7 +215,7 @@ Spikes (time-boxed, output is a decision record in `docs/decisions/`, no product
 - Requirements: FR-23, FR-24, FR-58, BR-13, BR-10 (b failures), BR-09 (exit 1 rows), E-14 to E-19, E-31, E-35, E-36, E-37, A-04, A-15, A-16, DN-05; scenarios SC-31, SC-32, SC-35, SC-71, SC-72, SC-73
 - Agent: rust-engineer    Priority: P0    Size: M    Parallel group: -
 - Depends on: T-09
-- Files owned (may modify): `src/abort.rs`, `src/askpass.rs` (replace the T-09 stub calls: second prompt, backend failures, record failures), `src/records.rs` (error classification for E-19 only), `tests/abort_*.rs` (`abort_basic.rs`, `abort_failures.rs`, `abort_timing.rs`, `abort_unit.rs`), `tests/strace_pidfd.rs` (Linux)    Must not touch: `src/mgmt.rs`, `src/wrapper.rs`, `src/binding.rs`
+- Files owned (may modify): `src/abort.rs`, `src/askpass.rs` (replace the T-09 stub calls: second prompt, backend failures, record failures), `src/records.rs` (error classification for E-19 only), `tests/abort_*.rs` (`abort_basic.rs`, `abort_failures.rs`, `abort_timing.rs`, unit tests in `src/abort/tests.rs`), `tests/strace_pidfd.rs` (Linux)    Must not touch: `src/mgmt.rs`, `src/wrapper.rs`, `src/binding.rs`
 - Context: BR-13 steps a to g in this order: stderr line, close stdout, identity check (parent PID equals R and start time equals the recorded value), SIGTERM, poll every 50 ms up to 2000 ms, SIGKILL if still matching, exit 1. On Linux use the pidfd opened in T-09 for identity and signalling (DN-05); on macOS the identity check precedes the signal and A-16 documents the window. Signal sender and identity source are injected traits (A8).
 - Acceptance criteria (verifiable):
   - [ ] Prompts `(admin@h) Password: ` then `admin@h's password: ` from one fake-ssh: first run `canary-7f3a9c\n` exit 0; second writes a stderr line starting `ssh-pass: ` containing `router` and `aborting connection`, fake-ssh is observed terminated by SIGTERM, records no answer for the second prompt, fake backend read count 1 (SC-31, FR-23, E-14)
@@ -225,7 +225,7 @@ Spikes (time-boxed, output is a decision record in `docs/decisions/`, no product
   - [ ] fake-ssh in orphan mode exits at once after starting the second askpass: stderr contains `ssh process <PID> already gone; no signal sent`, exit 1, no signal sent (SC-72, E-36)
   - [ ] Unit test with a signal sender returning EPERM: stderr contains `could not stop ssh process`, exit status 1, the sequence continues to step g (SC-73, E-37); the abort never reads the backend for FR-23 and FR-58 cases; stdout is closed without any write (BR-13 b, unit test)
   - [ ] Linux design-level test under `strace`: `pidfd_open` and `pidfd_send_signal` occur, `kill` does not (DN-05; CONDITIONAL on EG-3)
-- Verification: `cargo test --features test-backend --test abort_basic --test abort_failures --test abort_timing --test abort_unit`; Linux: `cargo test --features test-backend --test strace_pidfd -- --ignored`
+- Verification: `cargo test --features test-backend --test abort_basic --test abort_failures --test abort_timing` plus `cargo test --features test-backend --bin ssh-pass abort::`; Linux: `cargo test --features test-backend --test strace_pidfd -- --ignored`
 - Gate: host (macOS); Linux items CONDITIONAL on EG-3    Risk/notes: R1. Timing assertions use a lower bound (>= 1.9 s) and a generous upper bound to avoid CI flakiness; no sleeps beyond the 2 s protocol.
 
 #### T-11 — Entry management: add, set, rm, ls with terminal and pipe input          [x] done (CONDITIONAL: native CLI SC-64/65/86/87 + Linux runtime on CI)
