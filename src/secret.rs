@@ -42,6 +42,7 @@ mod tests {
 
     const CANARY: &[u8] = b"canary-7f3a9c";
 
+    // SC-67
     #[test]
     fn zeroize_overwrites_every_byte_and_keeps_length() {
         let mut secret = Secret::new(CANARY.to_vec());
@@ -92,6 +93,7 @@ mod tests {
     #[global_allocator]
     static SPY: SpyAllocator = SpyAllocator;
 
+    // SC-67
     #[test]
     fn drop_zeroes_the_storage_before_it_is_freed() {
         let secret = Secret::new(CANARY.to_vec());

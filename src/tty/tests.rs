@@ -103,6 +103,7 @@ fn end_of_input_on_an_empty_line_is_an_error() {
     assert!(matches!(error, ReadError::EndOfInput), "{error}");
 }
 
+// SC-91
 #[test]
 fn answer_of_1023_bytes_is_accepted_and_gets_its_lf_in_the_same_buffer() {
     let mut input = vec![b'a'; 1023];
@@ -115,6 +116,7 @@ fn answer_of_1023_bytes_is_accepted_and_gets_its_lf_in_the_same_buffer() {
     assert_eq!(line.finish_with_lf().len(), 1024);
 }
 
+// SC-91
 #[test]
 fn answer_of_1024_bytes_is_refused() {
     let mut input = vec![b'a'; 1024];

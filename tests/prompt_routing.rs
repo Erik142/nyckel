@@ -63,6 +63,7 @@ fn finish(pty: &mut Pty) -> Option<i32> {
     pty.wait_exit(WAIT).expect("process exits").code()
 }
 
+// SC-01
 #[test]
 fn other_prompt_goes_to_the_original_askpass_and_its_answer_is_relayed() {
     let sandbox = Sandbox::new();
@@ -81,6 +82,7 @@ fn other_prompt_goes_to_the_original_askpass_and_its_answer_is_relayed() {
     assert_eq!(sandbox.fake_store().count("read", "router"), 0);
 }
 
+// SC-37
 #[test]
 fn original_askpass_failure_status_is_relayed_without_output_or_diagnostic() {
     let sandbox = Sandbox::new();
@@ -98,6 +100,7 @@ fn original_askpass_failure_status_is_relayed_without_output_or_diagnostic() {
     assert_eq!(stderr_of(&output), "");
 }
 
+// SC-37
 #[test]
 fn original_askpass_status_other_than_one_is_relayed_unchanged() {
     let sandbox = Sandbox::new();
@@ -115,6 +118,7 @@ fn original_askpass_status_other_than_one_is_relayed_unchanged() {
     assert_eq!(stderr_of(&output), "");
 }
 
+// SC-38
 #[test]
 fn confirm_hint_reaches_the_original_askpass_and_the_store_is_not_read() {
     let sandbox = Sandbox::new();
@@ -157,6 +161,7 @@ fn delegation_creates_no_release_record_and_does_not_touch_the_store() {
     assert_eq!(sandbox.fake_store().total_operations(), 0);
 }
 
+// SC-39
 #[test]
 fn passphrase_prompt_is_answered_at_the_terminal_without_echo() {
     let sandbox = Sandbox::new();
@@ -171,6 +176,7 @@ fn passphrase_prompt_is_answered_at_the_terminal_without_echo() {
     assert!(pty.echo_enabled(), "echo must be back on");
 }
 
+// SC-40
 #[test]
 fn host_key_prompt_is_answered_at_the_terminal_with_echo() {
     let sandbox = Sandbox::new();
@@ -183,6 +189,7 @@ fn host_key_prompt_is_answered_at_the_terminal_with_echo() {
     assert_eq!(sandbox.record("askpass_stdout"), b"yes\n");
 }
 
+// SC-41
 #[test]
 fn notification_without_original_askpass_prints_the_prompt_and_asks_nothing() {
     let sandbox = Sandbox::new();
@@ -200,6 +207,7 @@ fn notification_without_original_askpass_prints_the_prompt_and_asks_nothing() {
     assert_eq!(sandbox.record("askpass_status"), b"exit 0");
 }
 
+// SC-42
 #[test]
 fn without_a_controlling_terminal_askpass_fails_and_ssh_sees_an_empty_answer() {
     let sandbox = Sandbox::new();
@@ -225,6 +233,7 @@ fn without_a_controlling_terminal_askpass_fails_and_ssh_sees_an_empty_answer() {
     );
 }
 
+// SC-43
 #[test]
 fn end_of_input_at_the_terminal_fails_and_restores_echo() {
     let sandbox = Sandbox::new();
@@ -245,6 +254,7 @@ fn end_of_input_at_the_terminal_fails_and_restores_echo() {
     assert!(pty.echo_enabled(), "echo must be back on");
 }
 
+// SC-43
 #[test]
 fn ctrl_c_at_the_terminal_exits_1_with_a_diagnostic_and_restores_echo() {
     let sandbox = Sandbox::new();
@@ -282,6 +292,7 @@ fn sigterm_while_waiting_for_the_answer_exits_143_and_restores_echo() {
     assert!(pty.echo_enabled(), "echo must be back on");
 }
 
+// SC-44
 #[test]
 fn original_askpass_that_cannot_start_fails_without_a_prompt_on_the_terminal() {
     let sandbox = Sandbox::new();
@@ -299,6 +310,7 @@ fn original_askpass_that_cannot_start_fails_without_a_prompt_on_the_terminal() {
     assert!(!screen.contains("Verification code"), "{screen:?}");
 }
 
+// SC-45
 #[test]
 fn original_askpass_naming_ssh_pass_itself_falls_back_to_the_terminal() {
     let sandbox = Sandbox::new();
@@ -326,6 +338,7 @@ mod answer_length_limit {
         pty
     }
 
+    // SC-91
     #[test]
     fn terminal_answer_of_1023_bytes_is_passed_on_with_its_lf() {
         let sandbox = Sandbox::new();
@@ -340,6 +353,7 @@ mod answer_length_limit {
         assert_eq!(sandbox.record("askpass_status"), b"exit 0");
     }
 
+    // SC-91
     #[test]
     fn terminal_answer_of_1024_bytes_is_refused_with_no_stdout() {
         let sandbox = Sandbox::new();
