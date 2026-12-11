@@ -89,14 +89,19 @@ impl AskpassRun {
     /// Records the run under `askpass_stdout`, `askpass_status` and `answer`, each with the
     /// suffix `.<index>` from the second run on.
     pub fn record(&self, dir: &Path, index: usize) -> io::Result<()> {
-        let suffix = if index == 1 {
-            String::new()
-        } else {
-            format!(".{index}")
-        };
+        let suffix = record_suffix(index);
         write_record(dir, &format!("askpass_stdout{suffix}"), &self.raw_stdout)?;
         write_record(dir, &format!("askpass_status{suffix}"), self.status_text())?;
         write_record(dir, &format!("answer{suffix}"), self.answer())
+    }
+}
+
+/// File name suffix of the `index`-th run: none for the first, `.<index>` from the second on.
+pub fn record_suffix(index: usize) -> String {
+    if index == 1 {
+        String::new()
+    } else {
+        format!(".{index}")
     }
 }
 
@@ -116,14 +121,20 @@ pub fn spawn_askpass(
     command.spawn()
 }
 
-/// Reads like ssh (C-07): at most 1023 bytes until end of file, closes the pipe, then waits.
-pub fn finish_askpass(mut child: Child) -> io::Result<AskpassRun> {
+/// Reads like ssh (C-07): at most 1023 bytes until end of file, then closes the pipe. The wait
+/// for askpass to exit is separate, so a caller can record the bytes before it.
+pub fn read_askpass_stdout(child: &mut Child) -> io::Result<Vec<u8>> {
     let mut raw_stdout = Vec::new();
     let mut pipe = child.stdout.take().expect("stdout was requested as piped");
     pipe.by_ref()
         .take(ASKPASS_READ_LIMIT)
         .read_to_end(&mut raw_stdout)?;
-    drop(pipe);
+    Ok(raw_stdout)
+}
+
+/// `read_askpass_stdout`, then waits for the exit.
+pub fn finish_askpass(mut child: Child) -> io::Result<AskpassRun> {
+    let raw_stdout = read_askpass_stdout(&mut child)?;
     let status = child.wait()?;
     Ok(AskpassRun { raw_stdout, status })
 }

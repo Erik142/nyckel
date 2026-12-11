@@ -1,9 +1,6 @@
 //! Release records (BR-05, BR-10, DN-04): created before the backend is read, one per ssh
-//! process, safe against a bad directory, and cleaned up when stale (SC-30, SC-32 record rows,
-//! SC-34, SC-35, SC-36, SC-76, SC-90, E-19, E-31, E-34).
-//!
-//! The abort itself belongs to the abort task; here it is observed as its stderr line, exit
-//! status 1 and an empty answer.
+//! process, accepted behind a symbolic link in a parent, and cleaned up when stale (SC-30, SC-34,
+//! SC-36, SC-76, SC-90, E-34). Refusals (SC-32 record rows, SC-35) are in `abort_*.rs`.
 #![cfg(feature = "test-backend")]
 
 mod common;
@@ -11,7 +8,7 @@ mod common;
 mod support;
 
 use std::fs::{self, DirBuilder};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 
 use common::{CANARY, Sandbox};
@@ -132,27 +129,6 @@ fn records_of_exited_processes_are_removed_by_the_next_askpass_run() {
     assert_eq!(record_names(&records), Vec::<String>::new());
 }
 
-#[test]
-fn concurrent_askpass_runs_for_one_ssh_process_release_once() {
-    // SC-35, E-31, BR-05: exclusive create lets exactly one run through. The loser is aborted
-    // (BR-13); fake-ssh ignores SIGTERM so that it stays alive to be observed.
-    let sandbox = Sandbox::new();
-    let mut cmd = wrapper(&sandbox, "router", PASSWORD_PROMPT);
-    cmd.env("FAKE_SSH_CONCURRENT", "1")
-        .env("FAKE_SSH_SIGTERM", "ignore");
-
-    sandbox.run(&mut cmd);
-
-    let answers = [sandbox.record("answer"), sandbox.record("answer.2")];
-    let released = answers.iter().filter(|a| a.as_slice() == CANARY.as_bytes());
-    assert_eq!(released.count(), 1, "{} answers differ", answers.len());
-    assert!(
-        answers.iter().any(Vec::is_empty),
-        "the loser gave no answer"
-    );
-    assert_eq!(sandbox.fake_store().count("read", "router"), 1);
-}
-
 fn current_boot_id() -> String {
     let sandbox = Sandbox::new();
     let mut cmd = wrapper(&sandbox, "router", PASSWORD_PROMPT);
@@ -254,68 +230,4 @@ fn symbolic_link_in_a_parent_of_the_record_directory_is_accepted() {
 
     assert_eq!(sandbox.record("askpass_stdout"), CANARY_LINE);
     assert_eq!(record_names(&private.join("base")).len(), 1);
-}
-
-/// Runs a password prompt with the record directory prepared by `prepare`, and checks the
-/// attempt was refused (FR-58, E-19): reason on stderr, no answer, backend never read.
-fn assert_refused_for(prepare: impl FnOnce(&Path), tidy: impl FnOnce(&Path)) {
-    let sandbox = Sandbox::new();
-    let dir = sandbox.release_record_dir();
-    prepare(&dir);
-    let mut cmd = wrapper(&sandbox, "router", PASSWORD_PROMPT);
-
-    let output = sandbox.run(&mut cmd);
-    tidy(&dir);
-
-    let stderr = stderr_of(&output);
-    assert!(
-        stderr.starts_with("ssh-pass: cannot record attempt"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("aborting connection"), "{stderr}");
-    assert_eq!(sandbox.record("askpass_status"), b"exit 1");
-    assert_eq!(sandbox.record("answer"), b"");
-    assert_eq!(sandbox.fake_store().count("read", "router"), 0);
-}
-
-fn private_dir(path: &Path) {
-    DirBuilder::new().mode(0o700).create(path).unwrap();
-}
-
-fn chmod(path: &Path, mode: u32) {
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-}
-
-#[test]
-fn read_only_record_directory_aborts_without_reading() {
-    assert_refused_for(
-        |dir| {
-            private_dir(dir);
-            chmod(dir, 0o500);
-        },
-        |dir| chmod(dir, 0o700),
-    );
-}
-
-#[test]
-fn record_directory_open_to_everyone_aborts_without_reading() {
-    assert_refused_for(
-        |dir| {
-            private_dir(dir);
-            chmod(dir, 0o777);
-        },
-        |dir| chmod(dir, 0o700),
-    );
-}
-
-#[test]
-fn record_directory_that_is_a_symbolic_link_aborts_without_reading() {
-    assert_refused_for(
-        |dir| {
-            let real = dir.with_file_name("real-dir");
-            private_dir(&real);
-            symlink(&real, dir).unwrap();
-        },
-        |_| {},
-    );
 }

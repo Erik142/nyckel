@@ -1,9 +1,6 @@
-//! Release of the secret to the bound ssh process: the answer, the failure paths at prompt
-//! time, a closed pipe, and signals while the secret is being fetched (SC-28, SC-29, SC-32
-//! backend rows, SC-33, SC-68, E-15 to E-18, E-20, FR-48, FR-70 to FR-72).
-//!
-//! The abort itself (SIGTERM and SIGKILL, BR-13 c to f) belongs to the abort task; here an
-//! abort is observed as its stderr line, exit status 1 and an empty answer.
+//! Release of the secret to the bound ssh process: the answer, an unlock at prompt time, a
+//! closed pipe, and signals while the secret is being fetched (SC-28, SC-29, SC-33, SC-68,
+//! E-20, FR-48, FR-70 to FR-72). Refusals at prompt time are in `abort_failures.rs`.
 #![cfg(feature = "test-backend")]
 
 mod common;
@@ -58,7 +55,7 @@ fn closed_askpass_pipe_makes_askpass_exit_1_not_die_by_signal() {
     );
 }
 
-/// A fake ssh that binds itself and asks one password prompt, after `setup` configured the
+/// A fake ssh that binds itself and asks one password prompt, after `configure` set up the
 /// world. Returns the run's output.
 fn prompt_time_failure(
     sandbox: &Sandbox,
@@ -67,59 +64,6 @@ fn prompt_time_failure(
     let mut cmd = self_bound(sandbox, "ssh", PASSWORD_PROMPT);
     configure(&mut cmd);
     sandbox.run(&mut cmd)
-}
-
-/// The abort observed at the askpass boundary: reason on stderr, status 1, no answer.
-fn assert_aborted(sandbox: &Sandbox, output: &std::process::Output, reason: &str) {
-    let stderr = stderr_of(output);
-    assert!(stderr.starts_with("ssh-pass: "), "{stderr}");
-    assert!(stderr.contains(reason), "{reason:?} not in {stderr}");
-    assert!(stderr.contains("(entry 'router')"), "{stderr}");
-    assert!(stderr.contains("aborting connection"), "{stderr}");
-    assert_eq!(sandbox.record("askpass_status"), b"exit 1");
-    assert_eq!(sandbox.record("askpass_stdout"), b"");
-    assert_eq!(sandbox.record("answer"), b"");
-}
-
-#[test]
-fn entry_deleted_after_preflight_aborts_with_entry_not_found() {
-    let sandbox = Sandbox::new();
-    sandbox.fake_store().configure().without_router().save();
-
-    let output = prompt_time_failure(&sandbox, |_| {});
-
-    assert_aborted(&sandbox, &output, "entry not found");
-    assert_eq!(sandbox.fake_store().count("read", "router"), 1);
-}
-
-#[test]
-fn entry_of_another_service_is_not_found_at_prompt_time() {
-    let sandbox = Sandbox::new();
-    sandbox
-        .fake_store()
-        .configure()
-        .without_router()
-        .foreign("other-service", "router", "not-ours")
-        .save();
-
-    let output = prompt_time_failure(&sandbox, |_| {});
-
-    assert_aborted(&sandbox, &output, "entry not found");
-}
-
-#[test]
-fn locked_backend_whose_unlock_is_cancelled_aborts() {
-    let sandbox = Sandbox::new();
-    sandbox
-        .fake_store()
-        .configure()
-        .mode(StoreMode::LockedUnlockCancelled)
-        .save();
-
-    let output = prompt_time_failure(&sandbox, |_| {});
-
-    assert_aborted(&sandbox, &output, "backend locked or access denied");
-    assert_eq!(sandbox.fake_store().count("unlock", "router"), 1);
 }
 
 #[test]
@@ -136,38 +80,6 @@ fn locked_backend_that_unlocks_still_releases_the_secret() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     assert_eq!(sandbox.record("answer"), CANARY.as_bytes());
     assert_eq!(sandbox.fake_store().count("unlock", "router"), 1);
-}
-
-#[test]
-fn unavailable_backend_aborts_naming_it() {
-    let sandbox = Sandbox::new();
-    sandbox
-        .fake_store()
-        .configure()
-        .mode(StoreMode::Unavailable)
-        .save();
-
-    let output = prompt_time_failure(&sandbox, |_| {});
-
-    assert_aborted(&sandbox, &output, "backend unavailable");
-}
-
-#[test]
-fn invalid_entry_name_aborts_before_the_backend_is_read() {
-    let sandbox = Sandbox::new();
-
-    let output = prompt_time_failure(&sandbox, |cmd| {
-        cmd.env("SSH_PASS_ENTRY", "bad name");
-    });
-
-    let stderr = stderr_of(&output);
-    assert!(
-        stderr.starts_with("ssh-pass: invalid entry name"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("(entry 'bad name')"), "{stderr}");
-    assert_eq!(sandbox.record("askpass_status"), b"exit 1");
-    assert_eq!(sandbox.fake_store().total_operations(), 0);
 }
 
 #[test]

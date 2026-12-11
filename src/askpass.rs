@@ -117,7 +117,7 @@ fn release_to_bound(
     requester: &Requester,
     entry: &OsStr,
     records: &RecordStore,
-    out: &mut File,
+    mut out: File,
 ) -> Result<(), Failure> {
     // Installed before the backend read, so a signal zeroes and exits cleanly (FR-70).
     let _guard = SignalGuard::install(process_guard::SIGINT_STATUS)
@@ -128,10 +128,14 @@ fn release_to_bound(
         records,
         backend: backend.as_ref(),
     };
-    match release.run(entry, out) {
+    match release.run(entry, &mut out) {
         Ok(()) => Ok(()),
         Err(ReleaseError::Failed(failure)) => Err(failure),
-        Err(ReleaseError::Abort(reason)) => abort::abort_connection(requester, entry, &reason),
+        Err(ReleaseError::Abort(reason)) => {
+            // Our own copy of stdout goes first, so that the abort closes the last one (BR-13 b).
+            drop(out);
+            abort::abort_connection(requester, entry, &reason)
+        }
     }
 }
 
@@ -160,7 +164,7 @@ pub fn run(entry: &OsStr, prompt: &OsStr) -> Result<(), Failure> {
         PromptClass::Other => None,
     };
     match requester {
-        Some(requester) => release_to_bound(&requester, entry, &records, &mut stdout),
+        Some(requester) => release_to_bound(&requester, entry, &records, stdout),
         None => delegate_prompt(prompt, hint, &mut stdout),
     }
 }

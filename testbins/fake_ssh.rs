@@ -19,7 +19,9 @@
 //!   ours without `FAKE_SSH_CHILD*`, and every `FAKE_SSH_CHILD_<X>` replaces `FAKE_SSH_<X>`.
 //! - `FAKE_SSH_ORPHAN=1`: exit right after starting the first askpass, without waiting.
 //! - `FAKE_SSH_CLOSE_PIPE_BEFORE_READ=1`: close the askpass pipe before reading it.
-//! - `FAKE_SSH_CONCURRENT=1`: start two askpass processes for each prompt at once.
+//! - `FAKE_SSH_CONCURRENT=1`: start two askpass processes for each prompt at once. Each run is
+//!   recorded when it completes (numbered in completion order), not after both have; its
+//!   `askpass_stdout` is recorded as soon as the pipe is read, before the wait for the exit.
 //! - `FAKE_SSH_SELF_BIND=1`: set `SSH_PASS_WRAPPER_PID` and `SSH_PASS_WRAPPER_START` to our own
 //!   PID and start time.
 //! - `FAKE_SSH_NEW_SESSION=1`: `setsid()`; fails when this process leads a process group, so
@@ -41,9 +43,11 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
-use support::{AskpassRun, env_flag};
+use support::env_flag;
 
 const DEFAULT_VERSION: &str = "OpenSSH_10.6p1, OpenSSL 4.1.0 23 Oct 2026";
 const CHILD_PREFIX: &str = "FAKE_SSH_CHILD_";
@@ -233,29 +237,41 @@ fn apply_process_options(dir: &Path) -> Result<(), String> {
     linux_options()
 }
 
-/// Starts askpass for `prompt`, `copies` times at once, and collects the results.
-fn run_prompt(
-    askpass: &OsString,
-    prompt: &Prompt,
-    copies: usize,
-) -> Result<Vec<AskpassRun>, String> {
-    let spawn_error = |e| format!("askpass failed to start: {e}");
+/// Starts askpass for `prompt`, `copies` times at once.
+fn start_prompt(askpass: &OsString, prompt: &Prompt, copies: usize) -> Result<Vec<Child>, String> {
     let children = (0..copies)
         .map(|_| support::spawn_askpass(askpass, &prompt.text, prompt.prompt_var.as_deref()))
         .collect::<Result<Vec<_>, _>>()
-        .map_err(spawn_error)?;
+        .map_err(|e| format!("askpass failed to start: {e}"))?;
     if env_flag("FAKE_SSH_ORPHAN") {
         std::process::exit(0);
     }
-    let finish = if env_flag("FAKE_SSH_CLOSE_PIPE_BEFORE_READ") {
-        support::finish_askpass_pipe_closed
-    } else {
-        support::finish_askpass
-    };
-    children
-        .into_iter()
-        .map(|child| finish(child).map_err(|e| format!("askpass failed: {e}")))
-        .collect()
+    Ok(children)
+}
+
+/// Collects one askpass run and records it. The bytes askpass wrote are on record before the
+/// wait for its exit, and a finished run stays on record when fake-ssh is killed while another
+/// run is still going. Runs are numbered in the order their output was read.
+fn finish_and_record(mut child: Child, dir: &Path, next_index: &AtomicUsize) -> Result<(), String> {
+    let failed = |what: &str, e: std::io::Error| format!("{what}: {e}");
+    if env_flag("FAKE_SSH_CLOSE_PIPE_BEFORE_READ") {
+        let run =
+            support::finish_askpass_pipe_closed(child).map_err(|e| failed("askpass failed", e))?;
+        let index = next_index.fetch_add(1, Ordering::SeqCst);
+        return run
+            .record(dir, index)
+            .map_err(|e| failed("cannot record askpass result", e));
+    }
+    let raw_stdout =
+        support::read_askpass_stdout(&mut child).map_err(|e| failed("askpass failed", e))?;
+    let index = next_index.fetch_add(1, Ordering::SeqCst);
+    let name = format!("askpass_stdout{}", support::record_suffix(index));
+    support::write_record(dir, &name, &raw_stdout)
+        .map_err(|e| failed("cannot record askpass output", e))?;
+    let status = child.wait().map_err(|e| failed("askpass failed", e))?;
+    support::AskpassRun { raw_stdout, status }
+        .record(dir, index)
+        .map_err(|e| failed("cannot record askpass result", e))
 }
 
 fn run_prompts(dir: &Path, prompts: &[Prompt]) -> Result<(), String> {
@@ -268,15 +284,26 @@ fn run_prompts(dir: &Path, prompts: &[Prompt]) -> Result<(), String> {
     } else {
         1
     };
-    let mut index = 0;
+    let next_index = AtomicUsize::new(1);
     for prompt in prompts {
-        for run in run_prompt(&askpass, prompt, copies)? {
-            index += 1;
-            run.record(dir, index)
-                .map_err(|e| format!("cannot record askpass result: {e}"))?;
-        }
+        let children = start_prompt(&askpass, prompt, copies)?;
+        finish_all(children, dir, &next_index)?;
     }
     Ok(())
+}
+
+/// Finishes the runs side by side, so a slow one does not hold back the record of another.
+fn finish_all(children: Vec<Child>, dir: &Path, next_index: &AtomicUsize) -> Result<(), String> {
+    thread::scope(|scope| {
+        let handles: Vec<_> = children
+            .into_iter()
+            .map(|child| scope.spawn(move || finish_and_record(child, dir, next_index)))
+            .collect();
+        let results: Vec<_> = handles.into_iter().map(|h| h.join()).collect();
+        results
+            .into_iter()
+            .try_for_each(|r| r.unwrap_or_else(|_| Err("run thread panicked".into())))
+    })
 }
 
 fn run() -> Result<(), String> {
