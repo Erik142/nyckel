@@ -1,7 +1,7 @@
 ## Feature: Supply SSH passwords from the OS secret store (ssh-pass v0.1 MVP)
 status:            ready
 priority:          must
-version:           1.4
+version:           1.5
 quality-pillars:   5,4,4,4,4,4,4,5
 quality-reviewed:  2026-12-11
 
@@ -37,7 +37,7 @@ Source: the OpenSSH 10.6p1 and 8.4p1 portable sources, read on 2026-12-11. The E
 - A-02 (decided, Q1): A malicious process running as the same OS user is outside the v0.1 threat model. v0.1 guards against accidental release only (BR-03, BR-04). Residual risk: any same-user process can start `ssh` with ssh-pass as askpass against a server it controls and receive the secret.
 - A-03 (decided, Q2): ssh-pass-specific exit codes (BR-09) apply only to failures detected before exec and to management commands. An authentication failure is reported by `ssh` itself (exit status 255). When ssh-pass aborts the connection, ssh terminates by SIGTERM (shell status 143) or by SIGKILL (shell status 137).
 - A-04 (decided, Q3): A second password prompt from the same ssh process, or a backend failure at prompt time, triggers the abort action (BR-13). The abort terminates the requesting ssh process so that no empty or repeated password reaches the server.
-- A-05 (decided, Q4): Only the outermost ssh process started under the wrapper receives the secret (BR-04). ssh processes started by another ssh (ProxyJump, ProxyCommand) are delegated to the operator. In generic mode, every outermost ssh process the command starts receives the secret, one attempt each.
+- A-05 (decided, Q4): Only the outermost ssh process started under the wrapper receives the secret (BR-04). ssh processes started by another ssh (ProxyJump, ProxyCommand) are delegated to the operator. In generic mode, every outermost ssh process the command starts receives the secret, one attempt each. The secret is not tied to a host: if the command connects to a server other than the intended one, that server receives the password. Decision (1.5): the README documents generic (`--`) mode as for trusted commands only (section "Generic mode (`--`): trusted commands only"); binding an entry to a host is deferred to v0.2 (Out of Scope).
 - A-06 (decided, Q5): Password prompt forms are the three listed in BR-03.
 - A-07 (decided, Q6): Entry management semantics are as in FR-31 to FR-37 and FR-63, FR-64 (`add` refuses to overwrite, `set` creates or replaces, `rm` without confirmation, `ls` without arguments, no command prints a secret).
 - A-08 (decided, Q7): Entry name rule is BR-02.
@@ -49,7 +49,7 @@ Source: the OpenSSH 10.6p1 and 8.4p1 portable sources, read on 2026-12-11. The E
 - A-15: The abort timing (2000 ms before SIGKILL, 50 ms polling; BR-13) is an engineering default within decision A-04.
 - A-16 (accepted residual risk): BR-13 leaves a window between the identity check and the signal. In that window R could be killed by another process and its PID reused, so the signal would reach an unrelated process of the same user. macOS offers no PID-stable process handle, so the window stays open there. Linux kernels before 5.3 have no pidfd either: there ssh-pass signals R with `kill(pid)` after the identity check, and the same window stays open. On Linux 5.3 or later the design closes it (DN-05).
 - A-17 (accepted): On a headless Linux session, a Secret Service provider might wait for an unavailable prompter instead of dismissing the unlock prompt. ssh-pass then waits (A-12) until the operator interrupts it. The CI test SC-87 keeps its fallback (it dismisses the prompt itself and expects exit 4).
-- A-18 (accepted residual risk, FR-70): two transient copies of a secret are held in buffers that the signal handler of FR-70 does not zero. (a) Askpass mode: from the moment the backend read returns the secret until it is copied into the signal-registered release buffer and the returned copy is zeroed. (b) `add`/`set`: from the moment the input is copied out of the signal-registered input buffers until the backend write returns; this includes any unlock wait of FR-41/FR-65 inside the write. A SIGINT, SIGTERM or SIGHUP in either window still restores echo, writes the stderr line and exits per FR-71/FR-72, but leaves that copy unzeroed. Mitigation: core dumps are disabled (FR-48) and the handler ends the process with `_exit`, so the copy is not written to disk and does not outlive the process. On the success path and every error path both copies are zeroed (FR-47). Documented limitation of v0.1.
+- A-18 (accepted residual risk, FR-70): one transient copy of a secret is held in a buffer that the signal handler of FR-70 does not zero. (a) Askpass mode: from the moment the backend read returns the secret until it is copied into the signal-registered release buffer and the returned copy is zeroed. A handled signal (BR-20) in this window still restores echo, writes the stderr line and exits per FR-71/FR-72, but leaves that copy unzeroed. Mitigation: core dumps are disabled (FR-48), on Linux the process memory is closed to same-user processes (FR-75), and the handler ends the process with `_exit`, so the copy is not written to disk and does not outlive the process. On the success path and every error path the copy is zeroed (FR-47). (b) Closed in 1.5: in `add`/`set` the secret stays in the signal-registered input buffer until the backend write returns, including any unlock wait of FR-41/FR-65 inside the write; the only other copy is the backend's own (memory inside OS libraries, FR-47, Out of Scope). Documented limitation of v0.1.
 - A-19 (transition, NFR-07): the recorded OpenSSH prompt fixtures (SC-85) are committed after the first nightly run. Until then, SC-27 classifies only the hand-authored fixture built from the BR-03 examples (`tests/fixtures/prompts/spec-examples.txt`).
 
 #### Terms
@@ -71,6 +71,8 @@ Source: the OpenSSH 10.6p1 and 8.4p1 portable sources, read on 2026-12-11. The E
 | Start time | Defined by BR-15. |
 | Unreadable process information | Defined by BR-16. |
 | Boot ID | Defined by BR-18. |
+| Handled signal | SIGINT, SIGTERM, SIGHUP or SIGQUIT, unless it was ignored when ssh-pass started (BR-20 a). |
+| Display form | The prompt as written to `/dev/tty`, defined by BR-21. |
 | Abort | The action defined in BR-13. |
 | Pre-flight | The checks the wrapper performs before exec (BR-14). |
 | Secret in memory | From the moment ssh-pass's own code holds any byte of a secret (backend read in askpass mode; first input byte in `add`/`set`) until the buffers are zeroed (FR-47). |
@@ -135,15 +137,17 @@ Askpass mode
 - FR-26 [Must]: When delegating to the original askpass program, ssh-pass shall copy that program's stdout to its own stdout unchanged.
 - FR-51 [Must]: When delegating to the original askpass program, ssh-pass shall exit with that program's exit status.
 - FR-27 [Must]: When the prompt is an other prompt or the requesting process is not the bound ssh process, and no usable original askpass exists, ssh-pass shall write the line read from `/dev/tty` (FR-53), followed by LF, to stdout, unless FR-73 applies.
-- FR-53 [Must]: Under the conditions of FR-27, ssh-pass shall write the prompt to `/dev/tty` before reading one line from `/dev/tty`.
+- FR-53 [Must]: Under the conditions of FR-27, ssh-pass shall write the display form (BR-21) of the prompt to `/dev/tty` before reading one line from `/dev/tty`.
 - FR-73 [Must]: If the line read from `/dev/tty` for FR-27 is longer than 1023 bytes (LF not counted), then ssh-pass shall refuse it: write nothing to stdout, write a stderr line and exit 1. Reason: OpenSSH reads at most 1023 bytes of an askpass answer (C-07), so a longer answer would reach the server cut short; the same limit applies to secrets (BR-07).
+- FR-78 [Must]: If ssh-pass refuses a terminal answer under FR-73, then ssh-pass shall read and discard the rest of that typed line up to and including its LF (or up to end of input) before exiting, without reading input typed after that LF. Reason: otherwise the tail of the line stays in the terminal's input queue and reaches the next reader, typically the operator's shell, which would run it as a command.
 - FR-28 [Must]: When reading from `/dev/tty` for FR-27, ssh-pass shall disable terminal echo, except where FR-68 applies.
 - FR-68 [Should]: When the prompt is a host-key confirmation prompt (BR-06), ssh-pass shall read the terminal answer of FR-27 with echo enabled.
-- FR-29 [Should]: When `SSH_ASKPASS_PROMPT` equals `none` and no usable original askpass exists, ssh-pass shall write the prompt and LF to `/dev/tty` without reading input and without writing to stdout.
+- FR-29 [Should]: When `SSH_ASKPASS_PROMPT` equals `none` and no usable original askpass exists, ssh-pass shall write the display form (BR-21) of the prompt and LF to `/dev/tty` without reading input and without writing to stdout.
 - FR-30 [Must]: ssh-pass shall not create, modify or delete a release record for a delegated prompt (except removal of stale records under BR-10 d).
 
 Entry management
 - FR-31 [Must]: When `ssh-pass add <entry>` runs and the entry does not exist, ssh-pass shall store the secret read per FR-35/FR-36 as a new entry in the `ssh-pass` namespace.
+- FR-79 [Must]: If two or more `ssh-pass add <entry>` calls for the same entry run at the same time, then at most one of them shall store its secret and exit 0, and every other call shall exit 7 without leaving an item of its own in the backend. All calls exiting 7 with nothing stored is permitted (fail closed; a later `add` stores). Linux mechanism: DN-09.
 - FR-32 [Must]: When `ssh-pass set <entry>` runs, ssh-pass shall store the secret read per FR-35/FR-36 under the entry, replacing an existing secret if present.
 - FR-33 [Must]: When `ssh-pass rm <entry>` runs and the entry exists, ssh-pass shall delete the entry.
 - FR-34 [Must]: When `ssh-pass ls` runs, ssh-pass shall write the names of all entries in the `ssh-pass` namespace to stdout, one name per line terminated by LF, sorted in ascending byte order.
@@ -169,9 +173,12 @@ Secret hygiene
 - FR-46 [Must]: ssh-pass shall not write a secret to stderr, and shall write a secret to stdout only as a release (FR-21).
 - FR-47 [Must]: ssh-pass shall overwrite with zero bytes every buffer allocated by its own code that held a secret (including both terminal answers of FR-35) before the buffer is released, on the success path and on every error path. Memory inside OS libraries (Security.framework, libsecret, D-Bus) is outside this requirement.
 - FR-48 [Should]: In askpass mode and in `add` and `set`, ssh-pass shall set its core-dump size limit to 0 before reading a secret.
-- FR-70 [Must]: If ssh-pass receives SIGINT, SIGTERM or SIGHUP while a secret is in memory (askpass mode, `add`, `set`), then ssh-pass shall zero the buffers of FR-47 before exiting, except the transient copies accepted in A-18.
-- FR-71 [Must]: If ssh-pass receives SIGINT, SIGTERM or SIGHUP while it has terminal echo disabled (FR-28, FR-63), then ssh-pass shall restore the terminal echo state before exiting.
-- FR-72 [Must]: If ssh-pass receives SIGINT, SIGTERM or SIGHUP while a secret is in memory, then ssh-pass shall write a stderr line and exit with status 128 plus the signal number (SIGHUP 129, SIGINT 130, SIGTERM 143), without storing or releasing the secret.
+- FR-75 [Should]: On Linux, in askpass mode and in `add` and `set`, ssh-pass shall deny non-root processes of the same user read access to its memory, from before it reads a secret until it exits. Mechanism: DN-07.
+- FR-76 [Should]: In askpass mode and in `add` and `set`, ssh-pass shall ask the operating system to exclude from swap every buffer that holds a secret, except the A-18 transient copy. Mechanism: DN-08.
+- FR-77 [Should]: If the operating system refuses a request of FR-76, then ssh-pass shall continue as if the request had succeeded, without a stderr line and without a change of exit status.
+- FR-70 [Must]: If ssh-pass receives a handled signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT; BR-20) while a secret is in memory (askpass mode, `add`, `set`), then ssh-pass shall zero the buffers of FR-47 before exiting, except the transient copy accepted in A-18 (askpass mode).
+- FR-71 [Must]: If ssh-pass receives a handled signal (BR-20) while it has terminal echo disabled (FR-28, FR-63), then ssh-pass shall restore the terminal echo state before exiting.
+- FR-72 [Must]: If ssh-pass receives a handled signal (BR-20) while a secret is in memory, then ssh-pass shall write the stderr line of BR-20 c and exit with status 128 plus the signal number (SIGHUP 129, SIGINT 130, SIGQUIT 131, SIGTERM 143), without storing or releasing the secret.
 
 Retired IDs (kept for traceability; numbers are not reused)
 - FR-49, FR-50, FR-52, FR-54, FR-55, FR-59, FR-60, FR-61, FR-62: retired in 1.3, see BR-19 (success exits 0).
@@ -217,16 +224,17 @@ Retired IDs (kept for traceability; numbers are not reused)
   | 127 | Target program not found | wrapper |
   | 129 | SIGHUP while a secret is in memory (FR-72) | askpass mode, `add`, `set` |
   | 130 | SIGINT during secret input or while a secret is in memory (E-29, FR-72) | askpass mode, `add`, `set` |
+  | 131 | SIGQUIT while a secret is in memory (FR-72) | askpass mode, `add`, `set` |
   | 143 | SIGTERM while a secret is in memory (FR-72) | askpass mode, `add`, `set` |
   | relayed | Exit status of the original askpass program (FR-51) | askpass delegation |
   | other | After exec: the target program's own exit status (OpenSSH: 255 on connection or authentication error; 143 or 137 seen by the shell after an abort) | target program |
 
-  Every exit status from 1 to 8, 126, 127, 129, 130 or 143 that ssh-pass determines itself comes with at least one stderr line starting with `ssh-pass: `. When ssh-pass relays the original askpass program's exit status (FR-51), it writes nothing to stderr.
+  Every exit status from 1 to 8, 126, 127, 129, 130, 131 or 143 that ssh-pass determines itself comes with at least one stderr line starting with `ssh-pass: `. When ssh-pass relays the original askpass program's exit status (FR-51), it writes nothing to stderr.
 - BR-10: Release-record storage:
   a. Records are kept in a per-user record directory. The directory lies under `XDG_RUNTIME_DIR` when that variable holds an absolute path; otherwise under `TMPDIR` when that holds an absolute path; otherwise under the system temporary directory. Exact names are in DN-04.
   b. ssh-pass creates the record directory with mode 0700 if it does not exist. Record creation fails if the record directory itself (its final path component, examined without following a symbolic link) is a symbolic link, is not owned by the operator, or grants any group or other permission. Symbolic links in parent components, such as `/var` -> `/private/var` on macOS, are permitted.
   c. A record holds the identity of BR-05 and the entry name, never a secret. It is at most 256 bytes, and only the operator can read or write it.
-  d. During every askpass invocation, ssh-pass deletes each record whose boot ID differs from the current boot ID, whose PID does not belong to a running process, or whose start time differs from that process's current start time.
+  d. During every askpass invocation, ssh-pass deletes a record only when its process is affirmatively gone, that is, if and only if one of the following holds: (1) the operating system reports that no process with the record's PID exists; (2) the process with that PID has a start time (BR-15) different from the record's; (3) the record's boot ID differs from the current boot ID (BR-18), both being readable and non-empty. If the process lookup is inconclusive (any other failure, such as permission denied, resource exhaustion or unparsable data) and (3) does not hold, the record is kept (fail closed: deleting the record of a live process would allow a second release, BR-05). A record whose file name does not parse is kept. If the record directory fails the checks of b., no record is deleted. "No such process" is defined per platform in DN-04.
 - BR-11: One wrapper invocation uses exactly one entry (the `--pass` value). In askpass mode ssh-pass reads only the entry named by `SSH_PASS_ENTRY`.
 - BR-12: Reserved words that never select askpass mode: `ls`, `-h`, `--help`, `-V`, `--version`.
 - BR-13: The abort action, performed in this order:
@@ -246,8 +254,20 @@ Retired IDs (kept for traceability; numbers are not reused)
   - The parent PID is the value the operating system reports.
   - Process information is unreadable when the operating-system query fails (process gone, permission denied, including Linux processes marked non-dumpable) or returns a value that cannot be parsed.
 - BR-17: A path value resolves to the ssh-pass executable if and only if its canonical path equals the canonical path of the running ssh-pass executable. The canonical path is taken after `PATH` lookup when the value contains no `/`, with all symbolic links resolved. A value that cannot be resolved does not resolve to the ssh-pass executable.
-- BR-18: Boot ID: a value that identifies the current boot of the machine and differs between boots (sources: DN-03).
+- BR-18: Boot ID: a value that identifies the current boot of the machine, differs between boots, and stays the same for the whole boot, also when the wall clock is changed (sources: DN-03).
 - BR-19: Success exit: when ssh-pass completes any of the following without error, it exits 0: usage text (FR-04), version (FR-05), release (FR-21), terminal delegation (FR-27), notification (FR-29), `add` (FR-31), `set` (FR-32), `rm` (FR-33), `ls` (FR-34).
+- BR-20: Signals while a secret is in memory or terminal echo is disabled (FR-70 to FR-72):
+  a. SIGINT, SIGTERM, SIGHUP and SIGQUIT are handled signals, except a signal whose disposition was "ignore" (SIG_IGN) when ssh-pass started. Such a signal stays ignored for the whole run: it does not end ssh-pass and does not trigger FR-70 to FR-72. Reason: an ignored signal cannot end the process, so it exposes no secret and leaves the echo state unchanged; replacing an ignore set by the caller (for example `nohup` or a background job) would turn a deliberately ignored signal into a termination.
+  b. When the state in which FR-70 or FR-71 applies ends, ssh-pass restores the disposition each handled signal had before that state began.
+  c. The stderr line of FR-72 is `ssh-pass: terminated by SIGHUP`, `ssh-pass: interrupted by SIGINT`, `ssh-pass: terminated by SIGTERM` or `ssh-pass: terminated by SIGQUIT`, matching the signal.
+- BR-21: Display form of a prompt (FR-29, FR-53). The prompt text can come from the remote server (keyboard-interactive), so control characters that could move the cursor, clear the screen or imitate a prompt are made visible:
+  a. A byte sequence that is not valid UTF-8 is replaced by U+FFFD, one per maximal invalid subsequence.
+  b. TAB (U+0009) and LF (U+000A) are kept.
+  c. Every other C0 control (U+0000 to U+001F) is shown in caret form: `^` followed by the character whose code is the control's code plus 0x40 (NUL `^@`, BEL `^G`, CR `^M`, ESC `^[`).
+  d. DEL (U+007F) is shown as `^?`.
+  e. A C1 control (U+0080 to U+009F) is shown as `?`.
+  f. Every other character is kept.
+  Prompt classification (BR-03, BR-06) and the argument passed to the original askpass (FR-25) use the raw prompt bytes, never the display form.
 
 ### Inputs
 | Name | Type | Required | Constraints |
@@ -266,12 +286,12 @@ Retired IDs (kept for traceability; numbers are not reused)
 | `PATH` | Environment, string | Yes (wrapper mode) | Used to resolve `ssh`, the generic-mode command and BR-17 |
 | `XDG_RUNTIME_DIR`, `TMPDIR` | Environment, path strings | No | Select the record directory (BR-10 a) |
 | Secret input | Terminal or stdin, bytes | Yes (`add`, `set`) | Valid per BR-07 |
-| Terminal answer | `/dev/tty` line, bytes | Yes (terminal delegation, FR-27) | At most 1023 bytes before the LF (FR-73) |
+| Terminal answer | `/dev/tty` line, bytes | Yes (terminal delegation, FR-27) | At most 1023 bytes before the LF (FR-73); a longer line is discarded up to its LF (FR-78) |
 | `DBUS_SESSION_BUS_ADDRESS` | Environment, string | No (Linux backend) | Unset or empty: the D-Bus client's default session bus; otherwise every `;`-separated address starts with `unix:` (FR-74) |
 | `ssh -V` output | stdout + stderr of child, text | Yes (wrapper mode) | Parsed per BR-08; child must exit within 5 s |
 | Backend items | OS secret store | n/a | Only `ssh-pass` namespace (BR-01) |
 | Process information | OS process table | Yes (askpass mode) | BR-15, BR-16; boot ID per BR-18 |
-| Signals SIGINT, SIGTERM, SIGHUP | OS signals | No | FR-70 to FR-72 |
+| Signals SIGINT, SIGTERM, SIGHUP, SIGQUIT | OS signals | No | FR-70 to FR-72; a signal ignored when ssh-pass started stays ignored (BR-20 a) |
 
 ### Outputs
 | Name | Type | Constraints |
@@ -280,7 +300,7 @@ Retired IDs (kept for traceability; numbers are not reused)
 | Target environment | Environment variables | FR-11 to FR-18, FR-67; never contains a secret |
 | Released secret | stdout bytes in askpass mode | Secret + one LF, delivered completely (FR-21, FR-66) |
 | Delegated answer | stdout bytes in askpass mode | Original askpass stdout unchanged (FR-26) or terminal line of at most 1023 bytes + LF (FR-27, FR-73) |
-| Terminal prompt text | `/dev/tty` | FR-29, FR-35, FR-53 |
+| Terminal prompt text | `/dev/tty` | FR-29, FR-35, FR-53; delegated prompts (FR-29, FR-53) in display form (BR-21) |
 | Diagnostics | stderr text | Lines prefixed `ssh-pass: ` (BR-09); never contain a secret or a rejected surplus argument |
 | Exit status | integer | BR-09, BR-19 |
 | Entry list | stdout text | FR-34 |
@@ -309,7 +329,7 @@ Retired IDs (kept for traceability; numbers are not reused)
 | E-16 | Askpass: backend locked and unlock not completed, or access denied (E-10 definitions) | Abort with reason `backend locked or access denied` |
 | E-17 | Askpass: backend unavailable (E-11 definitions) | Abort with reason `backend unavailable` |
 | E-18 | Askpass: `SSH_PASS_ENTRY` violates BR-02 | Abort with reason `invalid entry name`; backend not read |
-| E-19 | Askpass: release record cannot be created (directory not writable, disk full, BR-10 b ownership/permission/symbolic-link violation) | Abort with reason `cannot record attempt`; backend not read (fail closed) |
+| E-19 | Askpass: release record cannot be created (directory not writable, disk full, BR-10 b ownership/permission/symbolic-link violation, current boot ID unreadable (BR-18)) | Abort with reason `cannot record attempt`; backend not read (fail closed) |
 | E-20 | Askpass: writing to stdout fails (pipe closed; EPIPE per C-11) | Secret buffer zeroed, stderr line, exit 1 |
 | E-21 | Askpass: original askpass program cannot be started | Stderr line, no stdout, exit 1; no terminal fallback |
 | E-22 | Askpass: `/dev/tty` cannot be opened for a delegated prompt | Stderr line, no stdout, exit 1. OpenSSH then uses an empty answer (C-07): host-key confirmation counts as "no", a key passphrase prompt skips the key, a password or keyboard-interactive prompt sends an empty response |
@@ -324,12 +344,14 @@ Retired IDs (kept for traceability; numbers are not reused)
 | E-31 | Two askpass invocations for the same bound ssh process at the same time | At most one release (BR-05); the other aborts per E-14 |
 | E-32 | `SSH_PASS_ORIG_ASKPASS` resolves to the ssh-pass executable | Not a usable original askpass; terminal fallback (FR-27) |
 | E-33 | Server rejects the released password and offers no other password method (password-only server; plain wrapper mode with NumberOfPasswordPrompts=1) | Target `ssh` exits 255; status unchanged. If the server offers another password method, the next password prompt is aborted (E-14) |
-| E-34 | Stale release records exist: process exited, PID reused with another start time, or record from another boot | Deleted during the next askpass invocation (BR-10 d); a reused PID is treated as a new process |
+| E-34 | Stale release records exist: the OS reports no such process, the PID is reused with another start time, or the record is from another boot (including a macOS record written with the boot ID format of spec 1.4 and earlier, DN-03) | Deleted during the next askpass invocation (BR-10 d); a reused PID is treated as a new process |
 | E-35 | Abort: R ignores or blocks SIGTERM | SIGKILL after 2000 ms (BR-13 f); askpass exits 1 |
 | E-36 | Abort: R is gone or its identity changed before a signal is sent | No signal sent, stderr line, exit 1 (BR-13 c) |
 | E-37 | Abort: sending SIGTERM or SIGKILL fails | Stderr line `could not stop ssh process`, exit 1; R continues with an empty answer (C-07) |
-| E-38 | SIGINT, SIGTERM or SIGHUP while a secret is in memory (askpass mode, `add`, `set`) | Buffers zeroed (except the A-18 transient copies), echo restored if disabled, stderr line, nothing stored or released, exit 128 + signal number (FR-70 to FR-72) |
-| E-39 | Askpass: the terminal answer for a delegated prompt is longer than 1023 bytes (FR-73) | Terminal echo state restored, stderr line, no stdout, exit 1. OpenSSH then uses an empty answer (C-07) |
+| E-38 | A handled signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT; BR-20) while a secret is in memory (askpass mode, `add`, `set`) | Buffers zeroed (except the A-18 transient copy), echo restored if disabled, stderr line of BR-20 c, nothing stored or released, exit 128 + signal number (FR-70 to FR-72). A signal that was ignored when ssh-pass started stays ignored (BR-20 a) |
+| E-39 | Askpass: the terminal answer for a delegated prompt is longer than 1023 bytes (FR-73) | The rest of the typed line up to its LF is read and discarded (FR-78), terminal echo state restored, stderr line, no stdout, exit 1. OpenSSH then uses an empty answer (C-07) |
+| E-40 | Askpass: the process lookup for a release record's PID fails for a reason other than "no such process" (permission denied, resource exhaustion, unparsable data) | Record kept unless its boot ID differs from the current one (BR-10 d); no stderr line; the invocation continues |
+| E-41 | `add` runs at the same time as another `add` for the same entry | At most one call stores and exits 0; every other call exits 7 and leaves no item of its own (FR-79). On Linux all calls can exit 7 with nothing stored; a later `add` stores |
 
 ### Acceptance Criteria
 
@@ -638,7 +660,7 @@ Scenario SC-45: Original askpass pointing to ssh-pass itself (E-32, BR-17)
   When fake-ssh runs askpass with "Enter passphrase for key '/k': " and the harness types "pp\n"
   Then the terminal shows the prompt and askpass stdout = "pp\n"
 
-Scenario Outline SC-91: Terminal answer length limit (FR-27, FR-73, E-39, C-07)
+Scenario Outline SC-91: Terminal answer length limit (FR-27, FR-73, FR-78, E-39, C-07)
   Given Linux, no SSH_PASS_ORIG_ASKPASS and the pty harness
   When fake-ssh runs askpass with "Enter passphrase for key '/k': " and the harness types <input>
   Then <outcome>
@@ -646,6 +668,7 @@ Scenario Outline SC-91: Terminal answer length limit (FR-27, FR-73, E-39, C-07)
     | <input>             | <outcome>                                                                                                   |
     | 1023 x "a" + "\n"   | askpass stdout = 1023 x "a" + "\n" and exit status = 0                                                       |
     | 1024 x "a" + "\n"   | askpass stdout is empty, exit status = 1, stderr starts with "ssh-pass: ", the pty ECHO flag equals its value before the run, fake-ssh records an empty answer |
+    | 1100 x "a" + "\n" + "echo next\n" | askpass stdout is empty, exit status = 1, and the input still queued on the pty after askpass exits is exactly "echo next\n" |
   Linux only: the macOS terminal driver caps a canonical input line at MAX_CANON (1024 bytes), so these lines cannot be typed there. The 1023/1024-byte boundary of the line reader is also covered by a unit test on both platforms.
 
 Scenario Outline SC-46: Password prompt from a process that is not bound is delegated (FR-20, E-24, BR-04, BR-16)
@@ -723,6 +746,40 @@ Scenario Outline SC-76: Stale or foreign records do not block a release (BR-05, 
     | <start>                                 | <boot ID>          |
     | a start time different from fake-ssh's  | the current boot ID |
     | fake-ssh's start time                   | a different boot ID |
+    | fake-ssh's start time                   | macOS only: "1765400000.123456" (boot ID format of spec 1.4 and earlier, DN-03) |
+
+Scenario Outline SC-93: Control characters in a delegated prompt are shown in display form (FR-29, FR-53, BR-21)
+  Given no SSH_PASS_ORIG_ASKPASS, SSH_ASKPASS_PROMPT = <hint> and the pty harness
+  When fake-ssh runs askpass with the prompt bytes <prompt>, and the harness types "x\n" when <hint> is unset
+  Then the terminal output contains <shown>
+  And the terminal output contains none of the bytes 0x00, 0x07, 0x1B, 0x7F, 0x9B, 0xFF
+  Examples:
+    | <prompt> (bytes)                        | <hint> | <shown>                                        |
+    | "a\x1b[2Jb\rc\x07d\x00e: "              | unset  | "a^[[2Jb^Mc^Gd^@e: "                           |
+    | "x\x7fy\xc2\x9bz: " (U+009B as UTF-8)   | unset  | "x^?y?z: "                                     |
+    | "a\x9bb\xffc: " (invalid UTF-8)         | unset  | "a" U+FFFD "b" U+FFFD "c: "                    |
+    | "Code\tfor \xc3\xa9: "                  | unset  | "Code\tfor \xc3\xa9: " (TAB and UTF-8 kept)    |
+    | "Touch\x1b[2J\x07 key"                  | none   | "Touch^[[2J^G key" followed by a line break    |
+
+Scenario SC-94: The original askpass receives the raw prompt (FR-25, BR-21)
+  Given SSH_PASS_ORIG_ASKPASS points to orig-askpass
+  When fake-ssh runs askpass with the prompt bytes "(admin@h) Code\x1b[2J: "
+  Then orig-askpass records argv[1] byte-identical to that prompt, including the ESC byte
+
+Scenario Outline SC-96: Stale-record purge deletes only affirmatively stale records (BR-10 d, E-34, E-40)
+  Given a unit test with a record for PID 41 with start time "100" and boot ID <record boot>, the current boot ID "B1", and a process lookup for PID 41 that returns <lookup>
+  When the purge of BR-10 d runs
+  Then the record is <result>
+  Examples:
+    | <lookup>                          | <record boot> | <result> |
+    | no such process                   | "B1"          | deleted  |
+    | start time "200"                  | "B1"          | deleted  |
+    | start time "100"                  | "B1"          | kept     |
+    | failure: permission denied        | "B1"          | kept     |
+    | failure: too many open files      | "B1"          | kept     |
+    | start time "100"                  | "B0"          | deleted  |
+    | failure: permission denied        | "B0"          | deleted  |
+  And with the current boot ID unreadable, the rows with lookup "start time 100" or a failure keep the record
 ```
 
 Entry management
@@ -802,12 +859,23 @@ Scenario Outline SC-63: Backend state during management (E-10, E-11)
   Then exit status = <code>
   Examples: locked, unlock cancelled -> 4 | unavailable -> 5 | locked, unlock succeeds -> 0
 
-Scenario Outline SC-89: Signal while a secret is in memory (FR-71, FR-72, E-38)
+Scenario Outline SC-89: Signal while a secret is in memory (FR-71, FR-72, E-38, BR-20 c)
   Given the pty harness and the operator runs "ssh-pass set sw1"
   When the operator has typed "pw\n" at "Secret for sw1: " and the harness sends <signal> at "Repeat secret: "
-  Then exit status = <code>, stderr starts with "ssh-pass: ", the pty ECHO flag equals its value before the run
+  Then exit status = <code>, stderr (the pty output) contains <notice>, the pty ECHO flag equals its value before the run
   And the fake backend write count = 0
-  Examples: SIGTERM -> 143 | SIGHUP -> 129 | SIGINT -> 130
+  Examples:
+    | <signal> | <code> | <notice>                          |
+    | SIGTERM  | 143    | "ssh-pass: terminated by SIGTERM" |
+    | SIGHUP   | 129    | "ssh-pass: terminated by SIGHUP"  |
+    | SIGINT   | 130    | "ssh-pass: interrupted by SIGINT" |
+    | SIGQUIT  | 131    | "ssh-pass: terminated by SIGQUIT" |
+
+Scenario SC-95: A signal ignored at start stays ignored (BR-20 a)
+  Given the pty harness starts "ssh-pass set sw1" with SIGHUP ignored (as under nohup) and SIGINT, SIGTERM, SIGQUIT at their default disposition
+  When the operator has typed "pw\n" at "Secret for sw1: ", the harness sends SIGHUP at "Repeat secret: " and then types "pw\n"
+  Then exit status = 0 and the secret of "sw1" = "pw"
+  And the pty output does not contain "terminated by SIGHUP"
 ```
 
 Native backends (CI jobs of NFR-13)
@@ -836,6 +904,13 @@ Scenario SC-87: Linux locked collection without a prompter (FR-65, E-10, A-17)
   When the operator runs "ssh-pass ls"
   Then exit status = 4
   Accepted fallback (A-17): if gnome-keyring waits for a prompter instead of completing the prompt as dismissed, the test dismisses the prompt through its "Dismiss" method and still expects exit 4.
+
+Scenario SC-99: Concurrent add for one entry stores at most one secret (FR-79, E-41)
+  Given the CI session of SC-65 with no ssh-pass entry "race-1"
+  When 8 processes "printf 'pw<N>\n' | ssh-pass add race-1" (N = 1 to 8) start at the same time
+  Then at most one process exits 0 and every other process exits 7
+  And the default collection holds at most one item with service "ssh-pass" and account "race-1"; if a process exited 0, that item's secret is that process's "pw<N>", otherwise no such item exists
+  And when no process exited 0, a following "printf 'pw9\n' | ssh-pass add race-1" exits 0
 
 Scenario Outline SC-92: Session bus address must be Unix-domain (FR-74, E-11, NFR-10)
   Given a unit test in the Linux build with DBUS_SESSION_BUS_ADDRESS = <address>
@@ -914,12 +989,22 @@ Scenario SC-67: Secret buffer type zeroes its contents (FR-47, FR-70)
   Given a value of the secret buffer type holding "canary-7f3a9c"
   When the zeroize operation that its drop handler and the signal path of FR-70 call runs on the value
   Then reading the value's storage before deallocation yields only 0x00 bytes
-  And inspection confirms that every secret held by ssh-pass's own code is stored only in that type and that the FR-70 signal path calls the zeroize operation, with the A-18 transient copies as the only accepted exceptions
+  And inspection confirms that every secret held by ssh-pass's own code is stored only in that type, that in `add`/`set` the secret stays in the signal-registered input buffer until the backend write returns, and that the FR-70 signal path calls the zeroize operation, with the A-18 transient copy (askpass mode, window a) as the only accepted exception
 
 Scenario SC-68: Core dumps disabled (FR-48)
   Given Linux and a fake backend whose read blocks until released by the test
   When askpass mode is waiting in the backend read
   Then /proc/<pid>/limits of the askpass process shows "Max core file size" soft limit 0
+
+Scenario SC-97: Askpass memory is closed to same-user processes (FR-75)
+  Given Linux, the tests run as a non-root user, and a fake backend whose read blocks until released by the test
+  When askpass mode is waiting in the backend read
+  Then opening /proc/<pid>/mem of the askpass process for reading from the test process fails with EACCES
+
+Scenario SC-98: A refused swap exclusion is silent (FR-77)
+  Given Linux, a non-root user, and ssh-pass started with RLIMIT_MEMLOCK soft and hard limit 0
+  When the operator runs "printf 'pw\n' | ssh-pass set sw1"
+  Then exit status = 0, stderr is empty and the fake backend secret of "sw1" = "pw"
 ```
 
 ### Non-Functional Requirements
@@ -935,7 +1020,7 @@ Scenario SC-68: Core dumps disabled (FR-48)
 - NFR-10 [Must]: ssh-pass opens no IP network sockets (D-Bus Unix-domain sockets on Linux are permitted; other bus transports are refused by FR-74).
 - NFR-11 [Must]: On every pull request, Linux CI runs SC-78 to SC-83 in the E2E environment with the distribution's OpenSSH client.
 - NFR-12 [Should]: Before each release, the E2E scenarios SC-78 to SC-83 run on the macOS development machine, with the local OpenSSH 10.6p1 client against the E2E server container.
-- NFR-13 [Must]: Native-backend tests run in CI on every pull request: SC-64 and SC-86 on a macOS runner with a temporary default keychain; SC-65 and SC-87 on a Linux runner under `dbus-run-session` with `gnome-keyring-daemon --unlock --components=secrets`.
+- NFR-13 [Must]: Native-backend tests run in CI on every pull request: SC-64 and SC-86 on a macOS runner with a temporary default keychain; SC-65, SC-87 and SC-99 on a Linux runner under `dbus-run-session` with `gnome-keyring-daemon --unlock --components=secrets`.
 - NFR-14 [Must]: Nightly and before each release, Linux CI builds OpenSSH 8.4p1 from source and runs SC-78 to SC-85 with it, and runs SC-85 with the distribution's client.
 
 ### Verification
@@ -946,19 +1031,25 @@ Scenario SC-68: Core dumps disabled (FR-48)
 | FR-19 | test (unit, table-driven): SC-27 with NFR-07 fixtures |
 | FR-20 | test (fake): SC-46 to SC-48, SC-74, SC-75; test (E2E): SC-82 |
 | FR-21 to FR-24, FR-30, FR-58, FR-66 | test (fake): SC-28 to SC-36, SC-49, SC-69, SC-76, SC-90; test (E2E): SC-78 to SC-81, SC-83 |
-| FR-25 to FR-29, FR-51, FR-53, FR-68 | test (fake + pty harness): SC-01, SC-37 to SC-45 |
-| FR-73 | test (pty harness, Linux): SC-91; test (unit, both platforms): line reader accepts 1023 bytes and refuses 1024 bytes |
+| FR-25 to FR-29, FR-51, FR-53, FR-68, BR-21 | test (fake + pty harness): SC-01, SC-37 to SC-45, SC-93, SC-94; test (unit): display form of BR-21 a to f, including a kept LF |
+| FR-73, FR-78 | test (pty harness, Linux): SC-91; test (unit, both platforms): line reader accepts 1023 bytes, refuses 1024 bytes, and discards the rest of a refused line but not the following line |
 | FR-31 to FR-38, FR-42, FR-63, FR-64 | test (fake + pty harness): SC-50 to SC-63; test (native CI): SC-64, SC-65 |
+| FR-79 | test (native CI, Linux): SC-99; inspection (macOS: the Keychain refuses a duplicate item, so a racing `add` exits 7) |
 | FR-39, FR-40 | test (native CI): SC-64, SC-65 |
 | FR-41 | test (native CI): SC-86; demonstration: unlock dialog completes on the macOS development machine |
 | FR-65 | test (native CI): SC-87; demonstration: unlock prompt completes on a Linux desktop session |
 | FR-74 | test (unit, Linux): SC-92 + inspection (the address check precedes every bus connection) |
 | FR-43 to FR-46 | test (fake): SC-66 + inspection of every output and process-spawn path |
-| FR-47, FR-70 | test (unit): SC-67 + inspection; the security inspection records the A-18 windows as accepted residual risk |
+| FR-47, FR-70 | test (unit): SC-67 + inspection; the security inspection records the A-18 window (askpass mode) as accepted residual risk |
 | FR-48 | test (Linux): SC-68 + inspection (macOS) |
-| FR-71, FR-72 | test (pty harness): SC-89 (`add`/`set`); inspection (askpass mode, where no stable pause point exists) |
+| FR-75 | test (Linux, non-root): SC-97; test (unit, Linux): the process reports itself non-dumpable after the setup |
+| FR-76 | inspection: every signal-registered secret buffer is submitted for locking (DN-08) |
+| FR-77 | test (Linux): SC-98 |
+| FR-71, FR-72 | test (pty harness): SC-89 (`add`/`set`, all four handled signals); test (unit): exit status 128 + signal number and BR-20 c line per handled signal; inspection (askpass mode, where no stable pause point exists) |
+| BR-20 | test (pty harness): SC-95 (a), SC-89 (c); test (unit): an inherited ignore is kept, and the previous disposition (handler or ignore) is in effect again after the protected state (b) |
+| BR-10 d | test (unit): SC-96; test (fake): SC-36, SC-76 |
 | BR-13 | test (fake): SC-31, SC-32, SC-71, SC-72; test (unit): SC-73; test (E2E): SC-80, SC-81 |
-| BR-15, BR-16, BR-18 | test (fake): SC-13, SC-30, SC-46, SC-75, SC-76 |
+| BR-15, BR-16, BR-18 | test (fake): SC-13, SC-30, SC-46, SC-75, SC-76; inspection (BR-18: the macOS source does not follow the wall clock, DN-03) |
 | BR-19 | test (fake): SC-02, SC-05, SC-06, SC-28, SC-39, SC-41, SC-50, SC-52, SC-53, SC-55, SC-56, SC-69 |
 | Other BRs | test: the scenarios that reference them |
 | C-07, C-08, C-14, C-15 | test (E2E): SC-79 to SC-85 (run-time re-check of the source reading) |
@@ -977,10 +1068,14 @@ Scenario SC-68: Core dumps disabled (FR-48)
 These notes record mechanisms chosen while specifying the behaviour above. They are not requirements; the design may replace them as long as the referenced BR/FR behaviour holds and the tests that locate records (DN-04) are updated with it.
 - DN-01 (BR-15, start time): macOS: `pbi_start_tvsec` and `pbi_start_tvusec` from `proc_pidinfo(PROC_PIDTBSDINFO)`, textual form `<sec>.<usec as 6 digits>`. Linux: field 22 (`starttime`, clock ticks since boot) of `/proc/<pid>/stat`, textual form decimal; fields are counted after the last `)` of the file, because field 2 can contain spaces and parentheses.
 - DN-02 (BR-16, process information): executable path: macOS `proc_pidpath(pid)`; Linux `readlink(/proc/<pid>/exe)` with one trailing ` (deleted)` removed (EACCES for non-dumpable processes). Parent PID: macOS `pbi_ppid` from `proc_pidinfo(PROC_PIDTBSDINFO)`; Linux field 4 of `/proc/<pid>/stat`.
-- DN-03 (BR-18, boot ID): Linux `/proc/sys/kernel/random/boot_id` without the trailing LF; macOS `kern.boottime` from `sysctl`, textual form `<sec>.<usec as 6 digits>`.
-- DN-04 (BR-05, BR-10, record store): directory `$XDG_RUNTIME_DIR/ssh-pass`, else `$TMPDIR/ssh-pass-<uid>`, else `/tmp/ssh-pass-<uid>` (`<uid>` = decimal real user ID). The directory check uses `lstat` on the final component. One file per record named `<pid>-<start time>`, mode 0600, created with exclusive create (`O_CREAT|O_EXCL`); line 1 boot ID, line 2 entry name.
+- DN-03 (BR-18, boot ID): Linux `/proc/sys/kernel/random/boot_id` without the trailing LF. macOS `kern.bootsessionuuid` from `sysctl`, textual form the UUID string without its terminating NUL; empty or non-UTF-8 text counts as unreadable. Spec 1.4 and earlier used `kern.boottime` (`<sec>.<usec as 6 digits>`) on macOS; it was replaced because the kernel moves `kern.boottime` when the wall clock is stepped (NTP, manual change), which made every record of the current boot look like another boot's record, so BR-10 d deleted it. Records written by a build that used `kern.boottime` never equal a UUID, so they count as another boot's records and are deleted (BR-10 d (3)). Transition effect: an ssh process that received its release from such a build and is still running after the upgrade loses its record.
+- DN-04 (BR-05, BR-10, record store): directory `$XDG_RUNTIME_DIR/ssh-pass`, else `$TMPDIR/ssh-pass-<uid>`, else `/tmp/ssh-pass-<uid>` (`<uid>` = decimal real user ID). The directory check uses `lstat` on the final component. One file per record named `<pid>-<start time>`, mode 0600, created with exclusive create (`O_CREAT|O_EXCL`); line 1 boot ID, line 2 entry name. For BR-10 d (1), "no such process" is `ENOENT` or `ESRCH` from the start-time query of DN-01; every other error (for example `EACCES`, `EMFILE`, `ENOMEM`) and unparsable data are inconclusive.
 - DN-05 (BR-13 c, A-16): on Linux 5.3 or later, open a pidfd for R during FR-20 and use it for the identity check and for `pidfd_send_signal`, which closes the PID-reuse window. If `pidfd_open` fails (for example on a kernel before 5.3), the abort uses the start-time identity check of BR-13 c and `kill(pid)`, with the residual window of A-16. Design-level test: run the abort under `strace` and expect `pidfd_open`/`pidfd_send_signal` and no `kill` (former SC-77).
 - DN-06 (FR-66): pass the secret and its LF to the operating system in one `write` call of at most 1024 bytes, rewriting only an unwritten remainder after a partial write. A separate LF write could hit a closed pipe after ssh read 1023 bytes. Design-level test: under `strace` on Linux, exactly one write to fd 1 of 1024 bytes for a 1023-byte secret (former SC-70).
+- DN-07 (FR-48, FR-75): the core-dump limit is the soft `RLIMIT_CORE` set to 0 with `setrlimit`. On Linux, `prctl(PR_SET_DUMPABLE, 0)` additionally makes the process non-dumpable, which blocks ptrace attach and reads of `/proc/<pid>/mem` by non-root processes of the same user. macOS: no counterpart is set in v0.1 (same-user attackers are outside the threat model, A-02). Both are set at the start of every askpass invocation and in `add`/`set` before the first input byte.
+- DN-08 (FR-76, FR-77): the signal-registered secret buffers are fixed 1024-byte heap buffers, each locked with `mlock` when allocated. Any `mlock` error (for example a low `RLIMIT_MEMLOCK`) is ignored. There is no `munlock`: a locked page can be shared with another live buffer, and the process is short-lived.
+- DN-09 (FR-79, Linux): the Secret Service has no atomic create-only operation (the `replace` flag only replaces an item with identical attributes; without it a second item is created). `add` therefore searches first, creates the item, searches again, and if any other item of the entry exists, deletes the item it just created and reports "entry exists" (exit 7). Of two racing calls both can withdraw, so both exit 7; one never overwrites the other. macOS: the Keychain refuses a duplicate item itself.
+- DN-10 (BR-20): handlers are installed with `sigaction` and each previous action is saved; if the previous action was `SIG_IGN`, it is put back at once and no handler stays installed for that signal. The handler blocks all signals while it runs, zeroes the registered buffers, restores the ECHO flag, writes the BR-20 c line with one `write` and ends the process with `_exit` (SIGINT: the status chosen for the state, 130 for a secret in memory, 1 during a delegated terminal read, E-23). Leaving the protected state reinstalls the saved actions.
 
 ### Out of Scope
 - [Won't, v0.1] Config file `~/.config/ssh-pass/config.toml` mapping host patterns to entries; running `ssh-pass root@host` without `--pass` (FEATURES item 9) - deferred to v0.2.
@@ -1001,7 +1096,7 @@ These notes record mechanisms chosen while specifying the behaviour above. They 
 - Windows - excluded by constraint C-02.
 - Non-OpenSSH clients (PuTTY/plink, Dropbear `dbclient`, libssh- or paramiko-based tools) - not covered, because they do not honour `SSH_ASKPASS_REQUIRE`.
 - Pseudo-terminal or expect-based prompt scraping - excluded by constraint C-03.
-- Binding an entry to specific hosts or checking the host named in the prompt - deferred to the v0.2 host mapping.
+- Binding an entry to specific hosts or checking the host named in the prompt - deferred to the v0.2 host mapping. Until then generic mode hands the secret to every outermost ssh process regardless of host, and the README documents generic (`--`) mode as for trusted commands only (decision A-05).
 - A command that prints a stored secret (`get`, `show`) - not provided, so that ssh-pass is not a general secret-dump tool; the OS keychain tools already offer this.
 - Answering key passphrases, FIDO PINs, host-key confirmations and password-change prompts (`New password:`) - always delegated to the operator.
 - Checking the version of an `ssh` that a wrapped command selects itself (`rsync -e`, `GIT_SSH_COMMAND`) - only the `ssh` found through `PATH` is checked.
