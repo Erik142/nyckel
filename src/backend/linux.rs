@@ -28,6 +28,7 @@ impl From<Error> for BackendError {
     fn from(err: Error) -> Self {
         let denied = match &err {
             Error::Zbus(zbus::Error::MethodError(name, ..)) => name.as_str() == DBUS_ACCESS_DENIED,
+            Error::Zbus(zbus::Error::FDO(fdo)) => fdo.name().as_str() == DBUS_ACCESS_DENIED,
             Error::ZbusFdo(fdo) => fdo.name().as_str() == DBUS_ACCESS_DENIED,
             _ => false,
         };
@@ -40,9 +41,47 @@ impl From<Error> for BackendError {
     }
 }
 
+/// True when every `;`-separated entry of a D-Bus address list is a `unix:` address (NFR-10:
+/// `tcp:`, `nonce-tcp:`, `unixexec:` and any other transport are refused).
+fn is_unix_only(address: &str) -> bool {
+    let mut entries = address.split(';').filter(|e| !e.is_empty()).peekable();
+    entries.peek().is_some() && entries.all(|e| e.starts_with("unix:"))
+}
+
+/// Refuses a session bus address that is not Unix-domain. An unset or empty variable falls back
+/// to the client's default, `$XDG_RUNTIME_DIR/bus`, which is a Unix socket.
+fn check_bus_address(address: Option<&str>) -> Result<(), BackendError> {
+    match address {
+        Some(a) if !a.is_empty() && !is_unix_only(a) => Err(BackendError::Unavailable(
+            "Secret Service: unsupported bus address scheme".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Checks the bus address, then runs `op` on the unlocked default collection. A panic inside the
+/// client (it unwraps the prompt signal stream when the bus drops) becomes `Unavailable` instead
+/// of exit 101; unwinding drops, and so zeroizes, every `Secret` alive in the call. The release
+/// profile keeps the default `panic = "unwind"`; with `abort` this guard would do nothing.
+fn with_collection<T>(
+    op: impl for<'a> FnOnce(&'a Collection<'a>) -> Result<T, BackendError>,
+) -> Result<T, BackendError> {
+    let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
+    check_bus_address(address.as_deref())?;
+    guard_panics(|| connect_and_run(op))
+}
+
+fn guard_panics<T>(f: impl FnOnce() -> Result<T, BackendError>) -> Result<T, BackendError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| {
+        Err(BackendError::Unavailable(
+            "Secret Service: client failed unexpectedly".into(),
+        ))
+    })
+}
+
 /// Connects, opens the default collection and unlocks it when needed, then runs `op`.
 /// The session uses Diffie-Hellman transfer encryption so secrets do not cross the bus in clear.
-fn with_collection<T>(
+fn connect_and_run<T>(
     op: impl for<'a> FnOnce(&'a Collection<'a>) -> Result<T, BackendError>,
 ) -> Result<T, BackendError> {
     let client = Client::connect(EncryptionType::Dh)?;
@@ -155,13 +194,54 @@ mod tests {
     }
 
     #[test]
-    fn no_reply_and_timeout_are_unavailable() {
-        for err in [
-            Error::ZbusFdo(fdo::Error::NoReply("gone".into())),
-            Error::ZbusFdo(fdo::Error::Timeout("slow".into())),
+    fn access_denied_wrapped_in_zbus_error_is_access_denied() {
+        let err = Error::Zbus(zbus::Error::FDO(Box::new(fdo::Error::AccessDenied(
+            "no".into(),
+        ))));
+        assert_eq!(BackendError::from(err), BackendError::AccessDenied);
+    }
+
+    #[test]
+    fn no_reply_and_timeout_are_unavailable_with_their_cause() {
+        for (err, cause) in [
+            (fdo::Error::NoReply("gone".into()), "gone"),
+            (fdo::Error::Timeout("slow".into()), "slow"),
         ] {
-            assert!(unavailable_text(err).starts_with("Secret Service: "));
+            let text = unavailable_text(Error::ZbusFdo(err));
+            assert!(text.starts_with("Secret Service: "), "{text}");
+            assert!(text.contains(cause), "{text}");
         }
+    }
+
+    #[test]
+    fn only_unix_bus_addresses_are_accepted() {
+        let refused = Err(BackendError::Unavailable(
+            "Secret Service: unsupported bus address scheme".into(),
+        ));
+        assert_eq!(check_bus_address(Some("unix:path=/run/user/1/bus")), Ok(()));
+        assert_eq!(
+            check_bus_address(Some("unix:path=/a;unix:abstract=b")),
+            Ok(())
+        );
+        assert_eq!(check_bus_address(None), Ok(()));
+        assert_eq!(check_bus_address(Some("")), Ok(()));
+        for bad in [
+            "tcp:host=127.0.0.1,port=1",
+            "nonce-tcp:host=h,port=1",
+            "unixexec:path=/bin/sh",
+            "launchd:env=X",
+            "unix:path=/a;tcp:host=h,port=1",
+            "tcp:host=h,port=1;unix:path=/a",
+            ";",
+        ] {
+            assert_eq!(check_bus_address(Some(bad)), refused, "{bad}");
+        }
+    }
+
+    #[test]
+    fn client_panic_becomes_unavailable() {
+        let result: Result<(), _> = guard_panics(|| panic!("bus dropped"));
+        assert!(matches!(result, Err(BackendError::Unavailable(t)) if t.contains("failed")));
     }
 
     #[test]
