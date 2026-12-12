@@ -1,8 +1,12 @@
 name: e2e
 
-# E2E on every pull request (NFR-11): SC-78..SC-83, SC-142, SC-143, SC-154 and SC-155 against the three-sshd container with the
-# distribution's OpenSSH client (the runner's ssh). No secrets are used; the container users'
-# passwords are fixtures fixed by the spec.
+# E2E on every pull request (NFR-11): SC-78..SC-83, SC-142, SC-143, SC-154, SC-155, SC-175 (address
+# ranges and the no-destination outcome with the real `ssh -G`, C-21) and SC-176 (pass-through with
+# real OpenSSH) against the three-sshd container with the distribution's OpenSSH client (the runner's
+# ssh). No secrets are used; the container users' passwords are fixtures fixed by the spec.
+# SC-175 needs nothing from the container: `explain` only runs `ssh -G` (no connection, so no IPv6
+# service), and the zone-index row uses the runner's loopback interface `lo`. SC-176 uses the
+# existing sshd-jump server and jumpuser; no new account (the fake backend holds no entry for it).
 
 on:
   pull_request:
@@ -39,7 +43,7 @@ jobs:
       # passwords, resolver entry) and truncates the sshd logs afterwards; the tests below do the real work.
       - name: container probe
         run: e2e/probe.sh
-      - name: E2E tests SC-78..SC-83, SC-142, SC-143, SC-154, SC-155 (the target also runs SC-84 and SC-85 for the distribution client)
+      - name: E2E tests SC-78..SC-83, SC-142, SC-143, SC-154, SC-155, SC-175, SC-176 (the target also runs SC-84 and SC-85 for the distribution client)
         env:
           SSH_PASS_E2E: "1"
         run: cargo test --locked --features test-backend --test e2e -- --ignored --test-threads=1
