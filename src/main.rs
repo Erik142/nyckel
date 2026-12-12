@@ -56,15 +56,19 @@ fn run(mode: Mode) -> Result<(), Failure> {
             target,
         } => {
             reject_dry_run(options)?;
-            Err(wrapper::exec(&entry, target, backend::open().as_ref()))
+            Err(wrapper::exec(
+                options,
+                &entry,
+                target,
+                backend::open().as_ref(),
+            ))
         }
         Mode::Mapping { options, ssh_args } => {
             reject_dry_run(options)?;
-            let log = debug::DebugLog::new(options.verbose);
             Err(wrapper::exec_mapping(
+                options,
                 ssh_args,
                 backend::open().as_ref(),
-                &log,
             ))
         }
         Mode::Explain { .. } => Err(Failure::general("explain is not available yet")),

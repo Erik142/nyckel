@@ -178,14 +178,8 @@ fn backend_failures_keep_their_exit_codes() {
 }
 
 #[test]
-fn missing_ssh_stops_before_the_backend_is_touched() {
-    // `ExistsOnly` would answer exists; a call would change the exit code from 6.
-    let failure = run(
-        &router(),
-        &ExistsOnly(|| panic!("backend reached before the ssh check")),
-        Some(OsStr::new("/nonexistent-dir")),
-    )
-    .unwrap_err();
+fn missing_ssh_is_exit_6_and_names_ssh() {
+    let failure = check_ssh(Some(OsStr::new("/nonexistent-dir"))).unwrap_err();
 
     assert_eq!(failure.code, 6);
     assert!(failure.message.contains("ssh"), "{}", failure.message);

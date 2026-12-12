@@ -59,18 +59,6 @@ pub fn check_ssh(path_var: Option<&OsStr>) -> Result<SshCheck, Failure> {
     Ok(SshCheck { path: ssh, version })
 }
 
-/// Runs the plain-wrapper pre-flight in BR-14 order (steps 2 and 5) and returns the `ssh`
-/// executable that passed the version check.
-pub fn run(
-    entry: &EntryName,
-    backend: &dyn Backend,
-    path_var: Option<&OsStr>,
-) -> Result<PathBuf, Failure> {
-    let ssh = check_ssh(path_var)?;
-    check_entry_exists(entry, backend)?;
-    Ok(ssh.path)
-}
-
 /// First `ssh` in `path_var` that is a regular file with an execute bit, as `execvp` would
 /// pick it. (Not `selfpath`'s lookup: that one returns canonical paths.)
 fn find_ssh(path_var: Option<&OsStr>) -> Option<PathBuf> {

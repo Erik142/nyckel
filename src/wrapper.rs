@@ -8,14 +8,16 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use crate::backend::{Backend, EntryName};
-use crate::cli::Target;
+use crate::cli::{Options, Target};
 use crate::debug::DebugLog;
 use crate::display::display_one_line;
 use crate::error::{Failure, code};
 use crate::preflight::Plan;
-use crate::{preflight, procinfo, selfpath};
+use crate::{procinfo, selfpath};
 
 const ORIG_ASKPASS_VAR: &str = "SSH_PASS_ORIG_ASKPASS";
+const BINDING_VAR: &str = "SSH_PASS_BINDING";
+const VERBOSE_VAR: &str = "SSH_PASS_VERBOSE";
 
 /// What the target environment gets for `SSH_PASS_ORIG_ASKPASS` (FR-15 to FR-17).
 #[derive(Debug, PartialEq, Eq)]
@@ -42,18 +44,22 @@ impl OrigAskpass {
     }
 }
 
-/// The variables the wrapper sets for the target (FR-11 to FR-17, FR-67). Everything else is
-/// inherited unchanged (FR-18).
+/// The variables the wrapper sets for the target (FR-11 to FR-17, FR-67, FR-142, FR-143, FR-159,
+/// FR-160, FR-168). Everything else is inherited unchanged (FR-18).
 struct AskpassEnv {
     askpass: PathBuf,
     entry: String,
     pid: u32,
     start: procinfo::StartTime,
     orig: OrigAskpass,
+    /// `SSH_PASS_BINDING`; `None` removes an inherited value.
+    binding: Option<String>,
+    /// `-v`: `SSH_PASS_VERBOSE=1`, else the variable is removed.
+    verbose: bool,
 }
 
 impl AskpassEnv {
-    fn of_this_process(entry: &EntryName) -> Result<Self, Failure> {
+    fn of_this_process(plan: &Plan, verbose: bool) -> Result<Self, Failure> {
         let internal = |what: String| Failure::new(code::FAILURE, what);
         let askpass = std::env::current_exe()
             .and_then(std::fs::canonicalize)
@@ -66,10 +72,12 @@ impl AskpassEnv {
         let inherited = std::env::var_os("SSH_ASKPASS");
         Ok(Self {
             askpass,
-            entry: entry.as_str().to_owned(),
+            entry: plan.entry.as_str().to_owned(),
             pid,
             start,
             orig: OrigAskpass::from_inherited(inherited, selfpath::resolves_to_self),
+            binding: plan.binding.clone(),
+            verbose,
         })
     }
 
@@ -85,6 +93,15 @@ impl AskpassEnv {
             OrigAskpass::Remove => command.env_remove(ORIG_ASKPASS_VAR),
             OrigAskpass::Keep => command,
         };
+        match &self.binding {
+            Some(value) => command.env(BINDING_VAR, value),
+            None => command.env_remove(BINDING_VAR),
+        };
+        if self.verbose {
+            command.env(VERBOSE_VAR, "1");
+        } else {
+            command.env_remove(VERBOSE_VAR);
+        }
     }
 }
 
@@ -113,14 +130,6 @@ fn exec_failure(program: &OsStr, error: &io::Error) -> Failure {
     }
 }
 
-/// Pre-flight of plain wrapper mode and generic mode (BR-14 steps 2 and 5); returns the `ssh`
-/// to exec and the target environment.
-fn prepare(entry: &EntryName, backend: &dyn Backend) -> Result<(PathBuf, AskpassEnv), Failure> {
-    let path_var = std::env::var_os("PATH");
-    let ssh = preflight::run(entry, backend, path_var.as_deref())?;
-    Ok((ssh, AskpassEnv::of_this_process(entry)?))
-}
-
 /// The words of the command as the `exec:` debug line shows them: a word that is empty or holds
 /// a space, TAB, `"`, `'` or `\` is enclosed in `"`, with `"` and `\` preceded by `\` (BR-36
 /// item 9), in display form (BR-21 h).
@@ -145,178 +154,41 @@ fn replace_process(program: &OsStr, args: &[OsString], env: &AskpassEnv) -> Fail
     exec_failure(program, &command.exec())
 }
 
+/// Replaces this process with the target as `plan` decided, after the `exec:` debug line.
+/// Returns only when that fails.
+fn exec_plan(plan: Plan, target: Target, options: Options, log: &DebugLog) -> Failure {
+    let env = match AskpassEnv::of_this_process(&plan, options.verbose) {
+        Ok(env) => env,
+        Err(failure) => return failure,
+    };
+    let (program, args) = program_and_args(target, plan.ssh);
+    log.line(&format!("exec: {}", command_words(&program, &args)));
+    replace_process(&program, &args, &env)
+}
+
 /// Plain wrapper mode and generic mode: replaces this process with the target. Returns only
 /// when that fails.
-pub fn exec(entry: &EntryName, target: Target, backend: &dyn Backend) -> Failure {
-    match prepare(entry, backend) {
-        Ok((ssh, env)) => {
-            let (program, args) = program_and_args(target, ssh);
-            replace_process(&program, &args, &env)
-        }
+pub fn exec(options: Options, entry: &EntryName, target: Target, backend: &dyn Backend) -> Failure {
+    let log = DebugLog::new(options.verbose);
+    let planned = match target {
+        Target::Ssh { .. } => Plan::pass(entry, backend, &log),
+        Target::Command { .. } => Plan::generic(entry, backend, &log),
+    };
+    match planned {
+        Ok(plan) => exec_plan(plan, target, options, &log),
         Err(failure) => failure,
     }
 }
 
 /// Mapping mode: the config file and `ssh -G` pick the entry, then this process is replaced by
 /// `ssh`. Returns only when that fails.
-pub fn exec_mapping(ssh_args: Vec<OsString>, backend: &dyn Backend, log: &DebugLog) -> Failure {
-    let plan = match Plan::mapping(&ssh_args, backend, log) {
-        Ok(plan) => plan,
-        Err(failure) => return failure,
-    };
-    let env = match AskpassEnv::of_this_process(&plan.entry) {
-        Ok(env) => env,
-        Err(failure) => return failure,
-    };
-    let (program, args) = program_and_args(Target::Ssh { args: ssh_args }, plan.ssh);
-    log.line(&format!("exec: {}", command_words(&program, &args)));
-    replace_process(&program, &args, &env)
+pub fn exec_mapping(options: Options, ssh_args: Vec<OsString>, backend: &dyn Backend) -> Failure {
+    let log = DebugLog::new(options.verbose);
+    match Plan::mapping(&ssh_args, backend, &log) {
+        Ok(plan) => exec_plan(plan, Target::Ssh { args: ssh_args }, options, &log),
+        Err(failure) => failure,
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn os(list: &[&str]) -> Vec<OsString> {
-        list.iter().map(OsString::from).collect()
-    }
-
-    fn env_of(command: &Command) -> Vec<(String, Option<String>)> {
-        let text = |s: &OsStr| s.to_string_lossy().into_owned();
-        let mut vars: Vec<_> = command
-            .get_envs()
-            .map(|(k, v)| (text(k), v.map(text)))
-            .collect();
-        vars.sort();
-        vars
-    }
-
-    fn sample_env(orig: OrigAskpass) -> AskpassEnv {
-        AskpassEnv {
-            askpass: "/opt/bin/ssh-pass".into(),
-            entry: "router".into(),
-            pid: 4242,
-            start: procinfo::StartTime::new("12345".into()),
-            orig,
-        }
-    }
-
-    #[test]
-    fn plain_mode_execs_the_checked_ssh_with_prompt_limit_first() {
-        let (program, args) = program_and_args(
-            Target::Ssh {
-                args: os(&["-p", "22", "admin@h"]),
-            },
-            "/opt/bin/ssh".into(),
-        );
-
-        assert_eq!(program, "/opt/bin/ssh");
-        assert_eq!(
-            args,
-            os(&["-o", "NumberOfPasswordPrompts=1", "-p", "22", "admin@h"])
-        );
-    }
-
-    #[test]
-    fn generic_mode_adds_no_argument_and_ignores_the_checked_ssh() {
-        let target = Target::Command {
-            program: "scp".into(),
-            args: os(&["a", "", "b c"]),
-        };
-
-        let (program, args) = program_and_args(target, "/opt/bin/ssh".into());
-
-        assert_eq!(program, "scp");
-        assert_eq!(args, os(&["a", "", "b c"]));
-    }
-
-    #[test]
-    fn missing_program_is_127_and_names_it() {
-        let failure = exec_failure(OsStr::new("nosuch"), &io::ErrorKind::NotFound.into());
-
-        assert_eq!(failure.code, 127);
-        assert_eq!(failure.message, "nosuch: not found");
-    }
-
-    #[test]
-    fn non_executable_program_is_126() {
-        let failure = exec_failure(OsStr::new("x"), &io::ErrorKind::PermissionDenied.into());
-
-        assert_eq!(failure.code, 126);
-        assert!(failure.message.starts_with("x: "));
-    }
-
-    #[test]
-    fn other_exec_errors_are_status_1() {
-        let failure = exec_failure(OsStr::new("x"), &io::ErrorKind::OutOfMemory.into());
-
-        assert_eq!(failure.code, 1);
-    }
-
-    #[test]
-    fn foreign_askpass_is_kept_as_original() {
-        let orig = OrigAskpass::from_inherited(Some("/usr/local/bin/my-askpass".into()), |_| false);
-
-        assert_eq!(orig, OrigAskpass::Set("/usr/local/bin/my-askpass".into()));
-    }
-
-    #[test]
-    fn unset_or_empty_askpass_removes_the_original() {
-        for inherited in [None, Some(OsString::new())] {
-            let orig = OrigAskpass::from_inherited(inherited, |_| panic!("no lookup for no value"));
-
-            assert_eq!(orig, OrigAskpass::Remove);
-        }
-    }
-
-    #[test]
-    fn askpass_that_is_ssh_pass_keeps_the_stored_original() {
-        let orig = OrigAskpass::from_inherited(Some("/link/to/ssh-pass".into()), |v| {
-            v == "/link/to/ssh-pass"
-        });
-
-        assert_eq!(orig, OrigAskpass::Keep);
-    }
-
-    #[test]
-    fn apply_sets_the_contract_variables_and_the_original() {
-        let mut command = Command::new("ssh");
-
-        sample_env(OrigAskpass::Set("/my/askpass".into())).apply(&mut command);
-
-        let some = |k: &str, v: &str| (k.to_owned(), Some(v.to_owned()));
-        assert_eq!(
-            env_of(&command),
-            [
-                some("SSH_ASKPASS", "/opt/bin/ssh-pass"),
-                some("SSH_ASKPASS_REQUIRE", "force"),
-                some("SSH_PASS_ENTRY", "router"),
-                some("SSH_PASS_ORIG_ASKPASS", "/my/askpass"),
-                some("SSH_PASS_WRAPPER_PID", "4242"),
-                some("SSH_PASS_WRAPPER_START", "12345"),
-            ]
-        );
-    }
-
-    #[test]
-    fn apply_removes_a_stale_original() {
-        let mut command = Command::new("ssh");
-
-        sample_env(OrigAskpass::Remove).apply(&mut command);
-
-        assert!(env_of(&command).contains(&("SSH_PASS_ORIG_ASKPASS".to_owned(), None)));
-    }
-
-    #[test]
-    fn apply_leaves_the_original_alone_for_a_nested_wrapper() {
-        let mut command = Command::new("ssh");
-
-        sample_env(OrigAskpass::Keep).apply(&mut command);
-
-        assert!(
-            env_of(&command)
-                .iter()
-                .all(|(k, _)| k != "SSH_PASS_ORIG_ASKPASS")
-        );
-    }
-}
+mod tests;
