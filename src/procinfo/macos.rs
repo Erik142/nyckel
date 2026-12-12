@@ -4,6 +4,7 @@ use std::ffi::{OsString, c_int, c_void};
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
+use super::args::MAX_ARGS_BYTES;
 use super::{BootId, Pid, StartLookup, StartTime, Unreadable, means_gone};
 
 /// `<sec>.<usec as 6 digits>`; a microsecond field of one million or more is not a valid time.
@@ -72,6 +73,50 @@ pub(super) fn executable_path(pid: Pid) -> Result<PathBuf, Unreadable> {
     }
     buf.truncate(len);
     Ok(PathBuf::from(OsString::from_vec(buf)))
+}
+
+/// `sysctl` `{CTL_KERN, KERN_PROCARGS2, pid}` into a buffer of `KERN_ARGMAX` bytes (DN-11),
+/// at most `MAX_ARGS_BYTES`. A process of another user or a missing PID gives `EINVAL`.
+pub(super) fn raw_args(pid: Pid) -> std::io::Result<Vec<u8>> {
+    let mut max: c_int = 0;
+    sysctl_read(
+        &mut [libc::CTL_KERN, libc::KERN_ARGMAX],
+        (&raw mut max).cast::<c_void>(),
+        size_of::<c_int>(),
+    )?;
+    let cap = usize::try_from(max)
+        .map_err(|_| std::io::Error::other("invalid KERN_ARGMAX"))?
+        .min(MAX_ARGS_BYTES);
+    let mut buf = vec![0u8; cap];
+    let len = sysctl_read(
+        &mut [libc::CTL_KERN, libc::KERN_PROCARGS2, pid],
+        buf.as_mut_ptr().cast::<c_void>(),
+        cap,
+    )?;
+    buf.truncate(len);
+    Ok(buf)
+}
+
+/// The only `sysctl` call for arguments. Returns the number of bytes written.
+fn sysctl_read(mib: &mut [c_int], out: *mut c_void, capacity: usize) -> std::io::Result<usize> {
+    let mut len: libc::size_t = capacity;
+    let mib_len = libc::c_uint::try_from(mib.len()).map_err(std::io::Error::other)?;
+    // SAFETY: `mib` is a valid array of `mib_len` ints; `out` is writable for `capacity` bytes
+    // and `len` holds that size, so the kernel writes within it; no new value is set (null, 0).
+    let status = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib_len,
+            out,
+            &raw mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(len.min(capacity))
 }
 
 /// `kern.bootsessionuuid`, not `kern.boottime`: the kernel moves `kern.boottime` when the wall

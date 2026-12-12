@@ -2,6 +2,7 @@
 //! and boot ID (BR-18). One implementation per platform behind the same functions; a failed
 //! or unparsable query is `Unreadable`, never a guessed value.
 
+pub mod args;
 // Linux parsing is pure, so it also compiles for unit tests on other hosts.
 #[cfg(any(target_os = "linux", test))]
 mod linux;
