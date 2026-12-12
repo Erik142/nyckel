@@ -10,6 +10,7 @@
 
 pub mod log;
 pub mod prompts;
+mod range_scenarios;
 mod world;
 
 use std::env;

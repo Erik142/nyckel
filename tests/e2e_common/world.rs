@@ -118,11 +118,25 @@ impl World {
         self.write_config(&format!("[[host]]\nmatch = \"*\"\nentry = \"{entry}\"\n"));
     }
 
+    /// Where the config file of ssh-pass lives in this world (`<P>` in the scenarios).
+    pub fn config_file(&self) -> PathBuf {
+        self.path("config").join("ssh-pass").join("config.toml")
+    }
+
+    /// `ssh-pass --ssh -F <ssh_config> <tail>`: pass-through, no entry and no host check.
+    pub fn pass_through(&self, tail: &[&str]) -> Command {
+        let mut cmd = Command::new(ssh_pass_exe());
+        cmd.args(["--ssh", "-F"])
+            .arg(&self.env.ssh_config)
+            .args(tail);
+        self.apply_env(&mut cmd);
+        cmd
+    }
+
     /// Writes the config file of ssh-pass (mode 0600), replacing any earlier one.
     pub fn write_config(&self, text: &str) {
-        let dir = self.path("config").join("ssh-pass");
-        fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("config.toml");
+        let file = self.config_file();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, text).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     }
