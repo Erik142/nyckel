@@ -1,8 +1,8 @@
 name: nightly
 
 # Nightly, pre-release and on-demand (NFR-14): build OpenSSH 8.4p1 from source (spike S3 decision:
-# static OpenSSL 1.1.1w, see docs/decisions/openssh-84-build.md), run SC-78..SC-85 with
-# it, and SC-85 (prompt fixture recording) with the distribution's client too.
+# static OpenSSL 1.1.1w, see docs/decisions/openssh-84-build.md), run SC-78..SC-85, SC-142,
+# SC-143, SC-154 and SC-155 with it, and SC-85 (prompt fixture recording) with the distribution's client too.
 # `workflow_call` lets a future release workflow gate on this one. No secrets are used.
 
 on:
@@ -44,6 +44,8 @@ jobs:
         run: e2e/build-openssh-8.4.sh "$RUNNER_TEMP/openssh-8.4p1"
       - name: start the E2E sshd container
         run: e2e/run.sh up
+      - name: resolver entry target.e2e.test -> 127.0.0.1 (SC-143)
+        run: e2e/run.sh resolver
       - name: container probe
         run: e2e/probe.sh
 
@@ -51,7 +53,7 @@ jobs:
       # SSH_PASS_E2E_CLIENT=openssh-8.4p1|distro declares which client is first on PATH (the
       # test checks `ssh -V`); SSH_PASS_E2E_RECORD_DIR is where SC-85 writes prompt fixtures.
       # The 8.4p1 client is found first on PATH via E2E_OPENSSH84_BIN.
-      - name: SC-78..SC-85 with OpenSSH 8.4p1
+      - name: SC-78..SC-85, SC-142, SC-143, SC-154, SC-155 with OpenSSH 8.4p1
         env:
           SSH_PASS_E2E: "1"
           SSH_PASS_E2E_CLIENT: openssh-8.4p1

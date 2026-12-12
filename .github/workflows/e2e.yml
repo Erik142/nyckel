@@ -1,6 +1,6 @@
 name: e2e
 
-# E2E on every pull request (NFR-11): SC-78..SC-83 against the three-sshd container with the
+# E2E on every pull request (NFR-11): SC-78..SC-83, SC-142, SC-143, SC-154 and SC-155 against the three-sshd container with the
 # distribution's OpenSSH client (the runner's ssh). No secrets are used; the container users'
 # passwords are fixtures fixed by the spec.
 
@@ -33,11 +33,13 @@ jobs:
         run: ssh -V
       - name: start the E2E sshd container
         run: e2e/run.sh up
+      - name: resolver entry target.e2e.test -> 127.0.0.1 (SC-143)
+        run: e2e/run.sh resolver
       # The probe checks the container contract (three servers up, sshd settings, users and
-      # passwords) and truncates the sshd logs afterwards; the tests below do the real work.
+      # passwords, resolver entry) and truncates the sshd logs afterwards; the tests below do the real work.
       - name: container probe
         run: e2e/probe.sh
-      - name: E2E tests SC-78..SC-83 (the target also runs SC-84 and SC-85 for the distribution client)
+      - name: E2E tests SC-78..SC-83, SC-142, SC-143, SC-154, SC-155 (the target also runs SC-84 and SC-85 for the distribution client)
         env:
           SSH_PASS_E2E: "1"
         run: cargo test --locked --features test-backend --test e2e -- --ignored --test-threads=1

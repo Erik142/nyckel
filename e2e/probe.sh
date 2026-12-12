@@ -33,6 +33,10 @@ for port in 2201 2202 2203; do
     esac
 done
 
+# 1b. Resolver entry for SC-143 (`e2e/run.sh resolver`): target.e2e.test must resolve to 127.0.0.1.
+resolves() { getent hosts target.e2e.test | grep -q '^127\.0\.0\.1[[:space:]]'; }
+check "resolver: target.e2e.test -> 127.0.0.1" resolves
+
 # 2. Effective sshd configuration per server.
 sshd_t() { docker exec "$container" /usr/sbin/sshd -T -f "/etc/sshd-e2e/$1.conf"; }
 has() { grep -qx "$2" <<<"$1"; }
