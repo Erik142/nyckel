@@ -178,6 +178,40 @@ Result: pass.
 Result: pass by inspection and CI check; no run-time socket trace was made (`strace -e
 socket` on Linux is the next step if a stronger statement is wanted).
 
+## FR-148, E-62: the host check comes first, and no handler exists before the release state
+
+Inspection items for the host check of BR-32 (generic mode, mapping mode with a matched rule).
+Line numbers are those of the commit that added them.
+
+1. Order in `askpass::run` (`src/askpass.rs`): `purge_stale` (`:329`), `binding::bind` and the host
+   check inside `decide` (`:275-300`, called at `:341`), then `route` (`:342`). Only the `Route::Release`
+   arm reaches `release_to_bound` (`:152`), and inside it `Release::run` (`:63`) creates the record
+   (`create_record`, `:65`) before `backend.read` (`:66-68`). So the host check precedes the record
+   creation and the backend read (FR-148). The check itself is
+   `HostCheck::run` (`src/askpass/hostcheck.rs:96`): record lookup (`records.lookup`, `:102`), then the arguments of R, then `ssh -G`
+   (`target.resolve` in `destination_and_rules`, `:162`), then the binding data.
+2. No secret is in memory during the check: the secret exists only inside `Release::run`
+   (`src/askpass.rs:66-72`), after the check. The `ssh -G` child therefore cannot inherit one.
+3. E-62: the signal handlers are installed by `SignalGuard::install` in `release_to_bound`
+   (`src/askpass.rs:162`), after the check. A signal during the check keeps its inherited
+   disposition and ends the process; the requester then reads an empty answer (C-07). Accepted
+   residual risk A-41 (Q29).
+4. The record lookup (`RecordStore::lookup`, `src/records.rs`) opens nothing for writing and calls
+   no `create`, `remove` or `set_permissions`; only `symlink_metadata`. Any failure other than
+   "not found" is an error, which `decide` turns into a failed step 4 of BR-24 (`Release::
+   create_record`, `src/askpass.rs:83`): fail closed (FR-185, FR-184, E-67).
+5. Debug lines (FR-163, FR-174 to FR-176): every call site of the `log` closure is listed by
+   `grep -n "log(\|\.log)(" src/askpass.rs src/askpass/hostcheck.rs`. Each writes a fixed text, the
+   prompt in display form, a PID, a destination, a pattern, an entry name, a failure cause or an
+   abort reason. None receives a `Secret`, a terminal answer or the original askpass's output
+   (`delegate_prompt` logs only the label chosen from `SSH_PASS_ORIG_ASKPASS` and the hint).
+
+Tests: `src/askpass/hostcheck/tests.rs`, `tests/hostcheck_generic.rs`,
+`tests/hostcheck_mapping.rs`, `tests/hostcheck_debug.rs`, the `-v` rows of
+`tests/canary_sweep.rs`.
+
+Result: pass by inspection and tests. The Linux `/proc/<pid>/cmdline` read is checked on CI only.
+
 ## Reproduce
 
 ```sh

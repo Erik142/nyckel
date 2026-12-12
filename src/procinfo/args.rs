@@ -43,7 +43,6 @@ const PARSER: Parser = parse_cmdline;
 const PARSER: Parser = parse_procargs2;
 
 /// Arguments of `pid`, valid only while `pid` is still the parent of this process (BR-33).
-#[allow(dead_code, reason = "called by the host check of the binding task")]
 pub fn read_args(pid: Pid) -> Result<Vec<OsString>, ArgsError> {
     read_args_with(pid, || {
         Pid::try_from(std::os::unix::process::parent_id()).unwrap_or(0)

@@ -8,6 +8,7 @@
 //! "not bound" (BR-04 f).
 
 use std::ffi::{OsStr, OsString};
+use std::fmt;
 
 use crate::procinfo::{self, Pid, StartTime, Unreadable};
 
@@ -21,6 +22,9 @@ const SSH_NAME: &str = "ssh";
 pub struct Requester {
     pub pid: Pid,
     pub start: StartTime,
+    /// The wrapper's PID (W of BR-04). A host check is due when it differs from `pid`
+    /// (BR-32 a).
+    pub wrapper: Pid,
     /// Handle that keeps the identity of the process: the abort action signals through it
     /// where the kernel offers one (Linux 5.3 or later; DN-05).
     #[cfg(target_os = "linux")]
@@ -47,6 +51,7 @@ impl Requester {
         Self {
             pid,
             start,
+            wrapper: pid,
             #[cfg(target_os = "linux")]
             pidfd: None,
         }
@@ -92,70 +97,138 @@ impl Processes for Os {
     }
 }
 
+/// The conditions a. to f. of BR-04 that decide before the host check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Condition {
+    A,
+    B,
+    C,
+    D,
+    E,
+    F,
+}
+
+impl fmt::Display for Condition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::A => "a",
+            Self::B => "b",
+            Self::C => "c",
+            Self::D => "d",
+            Self::E => "e",
+            Self::F => "f",
+        })
+    }
+}
+
+/// The requester failed a condition of BR-04: the prompt is delegated. Only the debug line of
+/// BR-35 b item 2 uses the details.
+#[derive(Debug)]
+pub struct Unbound {
+    pub pid: Pid,
+    condition: Condition,
+}
+
+impl fmt::Display for Unbound {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "requester {}: not bound: BR-04 {}",
+            self.pid, self.condition
+        )
+    }
+}
+
 /// Binds the process that started this askpass run (its parent) to the wrapper named in the
-/// environment. `None`: not bound, the prompt is delegated.
-pub fn bind() -> Option<Requester> {
+/// environment (BR-04 a to f; the host check of g is `askpass::hostcheck`).
+pub fn bind() -> Result<Requester, Unbound> {
+    // SAFETY: getppid cannot fail and takes no arguments.
+    let requester = unsafe { libc::getppid() };
+    let unbound = |condition| Unbound {
+        pid: requester,
+        condition,
+    };
     let claim = Claim::parse(
         std::env::var_os("SSH_PASS_WRAPPER_PID").as_deref(),
         std::env::var_os("SSH_PASS_WRAPPER_START").as_deref(),
-    )?;
-    // SAFETY: getppid cannot fail and takes no arguments.
-    let requester = unsafe { libc::getppid() };
-    let start = bound_start_time(&Os, requester, &claim)?;
-    capture(requester, start)
+    )
+    .ok_or(unbound(Condition::B))?;
+    let start = bound_start_time(&Os, requester, &claim).map_err(unbound)?;
+    capture(requester, claim.pid, start).ok_or(unbound(Condition::F))
 }
 
-/// Applies BR-04 a to f; returns the requester's start time when it is bound.
-fn bound_start_time(procs: &impl Processes, requester: Pid, claim: &Claim) -> Option<StartTime> {
-    if !is_ssh(&procs.executable_name(requester).ok()?) {
-        return None;
+/// Applies BR-04 a, c, d, e and f in letter order (b is the claim itself); returns the
+/// requester's start time when it is bound.
+fn bound_start_time(
+    procs: &impl Processes,
+    requester: Pid,
+    claim: &Claim,
+) -> Result<StartTime, Condition> {
+    let name = procs.executable_name(requester).map_err(|_| Condition::F)?;
+    if !is_ssh(&name) {
+        return Err(Condition::A);
     }
-    if requester != claim.pid && !reaches_wrapper_without_ssh(procs, requester, claim.pid)? {
-        return None;
+    let ssh_on_the_way = if requester == claim.pid {
+        false
+    } else {
+        walk_to_wrapper(procs, requester, claim.pid)?
+    };
+    let wrapper_start = procs.start_time(claim.pid).map_err(|_| Condition::F)?;
+    if wrapper_start.as_str() != claim.start {
+        return Err(Condition::D);
     }
-    if procs.start_time(claim.pid).ok()?.as_str() != claim.start {
-        return None;
+    if ssh_on_the_way {
+        return Err(Condition::E);
     }
-    procs.start_time(requester).ok()
+    procs.start_time(requester).map_err(|_| Condition::F)
 }
 
 fn is_ssh(name: &OsStr) -> bool {
     name == SSH_NAME
 }
 
-/// Follows parent PIDs from `requester` to `wrapper` (BR-04 c, e). `Some(true)`: reached within
-/// the step limit and no process on the way, the wrapper included, is named `ssh`.
-/// `None`: process information was unreadable.
-fn reaches_wrapper_without_ssh(
+/// Follows parent PIDs from `requester` to `wrapper` (BR-04 c). `Ok(ssh_seen)`: reached within
+/// the step limit; `ssh_seen` tells whether a process on the way, the wrapper included, is named
+/// `ssh` (BR-04 e). `Err(C)`: not reached; `Err(F)`: process information was unreadable.
+fn walk_to_wrapper(
     procs: &impl Processes,
     requester: Pid,
     wrapper: Pid,
-) -> Option<bool> {
+) -> Result<bool, Condition> {
     let mut current = requester;
+    let mut ssh_seen = false;
     for _ in 0..MAX_PARENT_STEPS {
-        current = procs.parent_pid(current).ok()?;
-        if is_ssh(&procs.executable_name(current).ok()?) {
-            return Some(false);
-        }
+        current = procs.parent_pid(current).map_err(|_| Condition::F)?;
+        let name = procs.executable_name(current).map_err(|_| Condition::F)?;
+        ssh_seen |= is_ssh(&name);
         if current == wrapper {
-            return Some(true);
+            return Ok(ssh_seen);
         }
     }
-    Some(false)
+    Err(Condition::C)
 }
 
 /// Completes the requester: re-reads the start time after the process handle exists, so the
 /// handle and the recorded start time cannot belong to different processes.
 #[cfg(target_os = "linux")]
-fn capture(pid: Pid, start: StartTime) -> Option<Requester> {
+fn capture(pid: Pid, wrapper: Pid, start: StartTime) -> Option<Requester> {
     let pidfd = open_pidfd(pid);
     let unchanged = procinfo::start_time(pid).ok().as_ref() == Some(&start);
-    unchanged.then_some(Requester { pid, start, pidfd })
+    unchanged.then_some(Requester {
+        pid,
+        start,
+        wrapper,
+        pidfd,
+    })
 }
 
 #[cfg(not(target_os = "linux"))]
-fn capture(pid: Pid, start: StartTime) -> Option<Requester> {
-    Some(Requester { pid, start })
+fn capture(pid: Pid, wrapper: Pid, start: StartTime) -> Option<Requester> {
+    Some(Requester {
+        pid,
+        start,
+        wrapper,
+    })
 }
 
 /// `pidfd_open(2)`; `None` on kernels before 5.3, where the abort action falls back to the
