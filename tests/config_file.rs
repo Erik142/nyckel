@@ -11,21 +11,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::Output;
 
-use common::{CANARY, Sandbox};
+use common::{CANARY, Sandbox, invocations, stderr_of};
 
 const RULE: &str = "[[host]]\nmatch = \"admin@h\"\nentry = \"router\"\n";
-
-fn stderr_of(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
-
-fn invocations(sandbox: &Sandbox) -> Vec<String> {
-    String::from_utf8(sandbox.record("invocations"))
-        .unwrap()
-        .lines()
-        .map(str::to_owned)
-        .collect()
-}
 
 /// Writes the config file with exactly `mode` (`Sandbox::write_config` always uses 0600).
 fn write_with_mode(sandbox: &Sandbox, content: &[u8], mode: u32) {

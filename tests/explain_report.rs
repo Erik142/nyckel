@@ -7,7 +7,7 @@ mod common;
 use std::os::unix::process::CommandExt;
 use std::process::{Output, Stdio};
 
-use common::{Sandbox, StoreMode};
+use common::{Sandbox, StoreMode, stderr_of, stdout_of};
 
 const WARNING_TAIL: &str = "' has a '*' that is not followed by '.', so it also matches \
 hostnames in other domains; prefer an exact hostname or a suffix pattern that starts with \
@@ -15,14 +15,6 @@ hostnames in other domains; prefer an exact hostname or a suffix pattern that st
 
 fn rule_for(pattern: &str, entry: &str) -> String {
     format!("[[host]]\nmatch = \"{pattern}\"\nentry = \"{entry}\"\n")
-}
-
-fn stdout_of(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr_of(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 fn explain(sandbox: &Sandbox, args: &[&str]) -> Output {

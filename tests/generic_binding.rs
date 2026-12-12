@@ -6,14 +6,10 @@ mod common;
 
 use std::process::Output;
 
-use common::Sandbox;
+use common::{Sandbox, stderr_of};
 
 const SC133_CONFIG: &str =
     "default = \"fallback\"\n[[host]]\nmatch = \"*@h\"\nentry = \"router\"\n";
-
-fn stderr_of(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
 
 fn scp_args(destination: &'static str) -> [&'static str; 6] {
     ["--pass", "router", "--", "scp", "f", destination]

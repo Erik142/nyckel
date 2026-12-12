@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -15,10 +15,6 @@ pub const PASSWORD_PROMPT: &str = "admin@10.0.0.1's password: ";
 pub const ORIG_ANSWER: &[u8] = b"orig-answer\n";
 const POLL: Duration = Duration::from_millis(10);
 const PATIENCE: Duration = Duration::from_secs(20);
-
-pub fn stderr_of(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
 
 /// Installs `orig-askpass` and returns its path.
 pub fn install_orig_askpass(sandbox: &Sandbox) -> PathBuf {

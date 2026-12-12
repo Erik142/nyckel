@@ -12,8 +12,8 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
-use common::{FAKE_SSH_EXE, Sandbox};
-use support::{ORIG_ANSWER, install_orig_askpass, record_names, stderr_of, text_record};
+use common::{FAKE_SSH_EXE, Sandbox, stderr_of};
+use support::{ORIG_ANSWER, install_orig_askpass, record_names, text_record};
 
 const GOOD_PROMPT: &str = "admin@good's password: ";
 const CANARY_ANSWER: &str = "canary-7f3a9c";
@@ -183,7 +183,10 @@ fn sc136_an_undeterminable_destination_is_delegated_with_its_cause() {
 
         let output = run_ok(&sandbox, &mut cmd);
 
-        assert!(started.elapsed() < Duration::from_secs(7), "{cause}");
+        // The slowest row's `ssh -G` sleeps 30 s, so under 20 s means the 5 s deadline (not the
+        // child finishing) ended it; the wide bound keeps a loaded CI runner from flaking.
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(20), "{cause}: {elapsed:?}");
         assert_eq!(answer(&sandbox), "orig-answer", "{cause}");
         let stderr = stderr_of(&output);
         let line = "ssh-pass: cannot determine the destination of ssh process ";

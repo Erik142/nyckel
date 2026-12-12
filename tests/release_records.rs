@@ -11,9 +11,9 @@ use std::fs::{self, DirBuilder};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 
-use common::{CANARY, Sandbox};
+use common::{CANARY, Sandbox, stderr_of};
 use support::{
-    PASSWORD_PROMPT, generic, record_names, self_bound, stderr_of, text_record, when_exists,
+    PASSWORD_PROMPT, generic, record_names, self_bound, text_record, when_exists,
     when_record_exists, wrapper,
 };
 

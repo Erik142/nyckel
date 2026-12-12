@@ -12,9 +12,9 @@ mod support;
 use abort_support::{
     assert_ended_by_signal, assert_no_answer_recorded, assert_stdout_closed_unwritten, has_children,
 };
-use common::{CANARY, Sandbox};
+use common::{CANARY, Sandbox, stderr_of};
 use support::{
-    PASSWORD_PROMPT, only_child_of, self_bound, stderr_of, text_record, when_record_exists, wrapper,
+    PASSWORD_PROMPT, only_child_of, self_bound, text_record, when_record_exists, wrapper,
 };
 
 #[test]

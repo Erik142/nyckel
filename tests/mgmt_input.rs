@@ -4,17 +4,12 @@
 
 mod common;
 
-use std::process::Output;
 use std::time::Duration;
 
 use common::pty::Pty;
-use common::{Sandbox, run_with_stdin};
+use common::{Sandbox, run_with_stdin, stderr_of};
 
 const WAIT: Duration = Duration::from_secs(10);
-
-fn stderr_of(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
 
 /// Starts `ssh-pass set sw1` under a terminal and answers the two prompts.
 fn set_on_terminal(sandbox: &Sandbox, first: &str, second: &str) -> (Pty, Option<i32>) {

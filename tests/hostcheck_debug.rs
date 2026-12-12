@@ -11,8 +11,8 @@ use std::process::{Command, Output};
 use std::time::Duration;
 
 use common::pty::Pty;
-use common::{CANARY, Sandbox, ssh_pass_exe};
-use support::{askpass_env, install_orig_askpass, self_bound, stderr_of, text_record};
+use common::{CANARY, Sandbox, ssh_pass_exe, stderr_of};
+use support::{askpass_env, install_orig_askpass, self_bound, text_record};
 
 const PREFIX: &str = "ssh-pass: debug: ";
 const CATCH_ALL: &str = "[[host]]\nmatch = \"*\"\nentry = \"router\"\n";

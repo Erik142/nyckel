@@ -8,21 +8,17 @@
 mod common;
 
 use std::os::unix::fs::symlink;
-use std::process::{Command, Output};
+use std::process::Command;
 use std::time::Duration;
 
 use common::pty::Pty;
-use common::{Sandbox, ssh_pass_exe};
+use common::{Sandbox, ssh_pass_exe, stderr_of};
 
 const WAIT: Duration = Duration::from_secs(10);
 const PASSPHRASE_PROMPT: &str = "Enter passphrase for key '/k': ";
 const HOST_KEY_PROMPT: &str =
     "Are you sure you want to continue connecting (yes/no/[fingerprint])? ";
 const NOTIFICATION: &str = "Confirm user presence for key ED25519-SK SHA256:abc";
-
-fn stderr_of(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
 
 /// `ssh-pass` in askpass mode, started directly with `prompt`.
 fn askpass(sandbox: &Sandbox, prompt: &str) -> Command {

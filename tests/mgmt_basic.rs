@@ -7,15 +7,7 @@ mod common;
 use std::os::unix::process::CommandExt;
 use std::process::Output;
 
-use common::{CANARY, Sandbox, run, run_with_stdin};
-
-fn stderr_of(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
-
-fn stdout_of(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
+use common::{CANARY, Sandbox, run, run_with_stdin, stderr_of, stdout_of};
 
 /// Runs `ssh-pass <args>` with `stdin` on a pipe.
 fn piped(sandbox: &Sandbox, args: &[&str], stdin: &[u8]) -> Output {

@@ -10,8 +10,8 @@ mod support;
 
 use std::process::Output;
 
-use common::Sandbox;
-use support::{ORIG_ANSWER, install_orig_askpass, stderr_of, text_record};
+use common::{Sandbox, stderr_of};
+use support::{ORIG_ANSWER, install_orig_askpass, text_record};
 
 const CONFIG: &str = "[[host]]\nmatch = \"admin@evil\"\nentry = \"other\"\n\
      [[host]]\nmatch = \"*\"\nentry = \"router\"\n";
@@ -100,4 +100,75 @@ fn sc145_a_second_prompt_in_mapping_mode_runs_no_third_ssh_g() {
     assert!(!sandbox.record("sigterm_arrival").is_empty());
     assert_eq!(g_invocations(&sandbox), 2);
     assert_eq!(sandbox.fake_store().count("read", "router"), 1);
+}
+
+/// `ssh-pass [-v] t` with the rule `admin@10.0.0.*` (a `*` not followed by `.`, so `explain`,
+/// `--dry-run` and `-v` warn about it): fake-ssh resolves `t` to admin@10.0.0.7 and asks for
+/// that user's password, so the askpass run matches the rule and delivers the secret.
+fn run_wildcard_rule(sandbox: &Sandbox, args: &[&str]) -> Output {
+    sandbox.write_config("[[host]]\nmatch = \"admin@10.0.0.*\"\nentry = \"router\"\n");
+    let orig = install_orig_askpass(sandbox);
+    let mut cmd = sandbox.ssh_pass(args);
+    cmd.env("SSH_ASKPASS", orig)
+        .env("FAKE_SSH_PROMPT", "admin@10.0.0.7's password: ")
+        .env("FAKE_SSH_G_TABLE", "t\tadmin\t10.0.0.7");
+    let output = sandbox.run(&mut cmd);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    output
+}
+
+const WARNING: &str = "warning: host pattern '10.0.0.*' has a '*' that is not followed by '.', so it also matches hostnames in other domains; prefer an exact hostname or a suffix pattern that starts with '*.', such as '*.corp.example'";
+
+/// Every line of the run's output (the wrapper's stdout and stderr, and what the askpass run
+/// wrote to its stdout) that contains "warning".
+fn warning_lines(sandbox: &Sandbox, output: &Output) -> Vec<String> {
+    let askpass_stdout = String::from_utf8_lossy(&sandbox.record("askpass_stdout")).into_owned();
+    [
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr_of(output),
+        askpass_stdout,
+    ]
+    .iter()
+    .flat_map(|text| text.lines())
+    .filter(|line| line.to_lowercase().contains("warning"))
+    .map(str::to_owned)
+    .collect()
+}
+
+fn assert_password_delivered(sandbox: &Sandbox, args: &[&str]) {
+    assert_eq!(
+        text_record(sandbox, "answer"),
+        "canary-7f3a9c",
+        "{args:?}: the password was not delivered"
+    );
+    assert_eq!(sandbox.fake_store().count("read", "router"), 1, "{args:?}");
+}
+
+// SC-148, last row (FR-173): the warning belongs to the report and the pre-flight debug line,
+// never to the run that answers the password prompt
+#[test]
+fn sc148_the_askpass_run_prints_no_warning() {
+    let args = ["t"];
+    let sandbox = Sandbox::new();
+
+    let output = run_wildcard_rule(&sandbox, &args);
+
+    assert_eq!(warning_lines(&sandbox, &output), Vec::<String>::new());
+    assert_password_delivered(&sandbox, &args);
+}
+
+// SC-148 with -v: FR-172 makes the wrapper's pre-flight write the warning once, as a debug
+// line (row "ssh-pass -v t"); the askpass run that answers the prompt adds no second one
+#[test]
+fn sc148_with_v_the_askpass_run_adds_no_warning_to_the_one_preflight_debug_line() {
+    let args = ["-v", "t"];
+    let sandbox = Sandbox::new();
+
+    let output = run_wildcard_rule(&sandbox, &args);
+
+    assert_eq!(
+        warning_lines(&sandbox, &output),
+        [format!("ssh-pass: debug: {WARNING}")]
+    );
+    assert_password_delivered(&sandbox, &args);
 }

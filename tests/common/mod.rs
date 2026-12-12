@@ -257,3 +257,23 @@ fn split_nul(raw: &[u8]) -> Vec<String> {
 fn read_record(dir: &Path, name: &str) -> Vec<u8> {
     fs::read(dir.join(name)).unwrap_or_else(|e| panic!("record `{name}` missing: {e}"))
 }
+
+/// The captured stderr of `output`, lossily decoded.
+pub fn stderr_of(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// The captured stdout of `output`, lossily decoded.
+pub fn stdout_of(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// The lines fake-ssh logged to the `invocations` record (`V`, `G`, ...); empty when it ran
+/// no ssh at all.
+pub fn invocations(sandbox: &Sandbox) -> Vec<String> {
+    String::from_utf8(sandbox.record("invocations"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
