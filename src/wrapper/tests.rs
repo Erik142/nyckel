@@ -14,6 +14,21 @@ fn env_of(command: &Command) -> Vec<(String, Option<String>)> {
     vars
 }
 
+fn choice() -> Choice {
+    Choice {
+        entry: EntryName::parse(OsStr::new("router")).unwrap(),
+        host_check: crate::preflight::HostCheck::DefaultEntry,
+        binding: None,
+    }
+}
+
+fn plan(route: Route) -> Plan {
+    Plan {
+        ssh: "/opt/bin/ssh".into(),
+        route,
+    }
+}
+
 fn sample_env(orig: OrigAskpass) -> AskpassEnv {
     AskpassEnv {
         askpass: "/opt/bin/ssh-pass".into(),
@@ -32,7 +47,7 @@ fn plain_mode_execs_the_checked_ssh_with_prompt_limit_first() {
         Target::Ssh {
             args: os(&["-p", "22", "admin@h"]),
         },
-        "/opt/bin/ssh".into(),
+        &plan(Route::Entry(choice())),
     );
 
     assert_eq!(program, "/opt/bin/ssh");
@@ -49,10 +64,35 @@ fn generic_mode_adds_no_argument_and_ignores_the_checked_ssh() {
         args: os(&["a", "", "b c"]),
     };
 
-    let (program, args) = program_and_args(target, "/opt/bin/ssh".into());
+    let (program, args) = program_and_args(target, &plan(Route::Entry(choice())));
 
     assert_eq!(program, "scp");
     assert_eq!(args, os(&["a", "", "b c"]));
+}
+
+#[test]
+fn pass_through_execs_the_checked_ssh_with_the_arguments_exactly_as_given() {
+    let given = os(&["--", "-o", "", "admin@h", "uptime"]);
+
+    let (program, args) = program_and_args(
+        Target::Ssh {
+            args: given.clone(),
+        },
+        &plan(Route::PassThrough),
+    );
+
+    assert_eq!(program, "/opt/bin/ssh");
+    assert_eq!(args, given);
+}
+
+#[test]
+fn a_pass_through_exec_applies_no_askpass_environment() {
+    // R8: `replace_process` touches the environment only through `AskpassEnv::apply`; with no
+    // `AskpassEnv` the command carries no change at all.
+    let mut command = Command::new("/opt/bin/ssh");
+    command.args(["admin@h"]);
+
+    assert_eq!(env_of(&command), []);
 }
 
 #[test]

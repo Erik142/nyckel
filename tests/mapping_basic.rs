@@ -79,38 +79,29 @@ fn sc110_without_v_no_stderr_line_is_a_debug_line() {
 }
 
 #[test]
-fn mapping_without_a_matching_rule_exits_9_and_starts_no_connection() {
+fn mapping_without_a_matching_rule_passes_through_after_ssh_g() {
     let sandbox = Sandbox::new();
     sandbox.write_config(ROUTER_RULE);
 
     let output = sandbox.run(&mut sandbox.ssh_pass(&["other@h"]));
 
-    assert_eq!(output.status.code(), Some(9));
-    assert_eq!(
-        stderr_of(&output),
-        format!(
-            "ssh-pass: no entry for other@h in {}\n",
-            sandbox.config_path().display()
-        )
-    );
-    assert_eq!(invocations(&sandbox), ["V", "G"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    assert_eq!(stderr_of(&output), "");
+    assert_eq!(invocations(&sandbox), ["V", "G", "connect"]);
+    assert_eq!(sandbox.record_list("argv"), ["other@h"]);
     assert_eq!(sandbox.fake_store().total_operations(), 0);
 }
 
 #[test]
-fn mapping_without_a_config_file_exits_9_and_says_so() {
+fn mapping_without_a_config_file_passes_through_without_ssh_g() {
     let sandbox = Sandbox::new();
 
     let output = sandbox.run(&mut sandbox.ssh_pass(&["admin@h"]));
 
-    assert_eq!(output.status.code(), Some(9));
-    assert_eq!(
-        stderr_of(&output),
-        format!(
-            "ssh-pass: no entry for admin@h in {} (file not found)\n",
-            sandbox.config_path().display()
-        )
-    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    assert_eq!(stderr_of(&output), "");
+    assert_eq!(invocations(&sandbox), ["V", "connect"]);
+    assert_eq!(sandbox.record_list("argv"), ["admin@h"]);
 }
 
 #[test]

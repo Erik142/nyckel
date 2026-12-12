@@ -12,7 +12,7 @@ use crate::cli::{Options, Target};
 use crate::debug::DebugLog;
 use crate::display::display_one_line;
 use crate::error::{Failure, code};
-use crate::preflight::Plan;
+use crate::preflight::{Choice, Plan, Purpose, Route};
 use crate::{procinfo, selfpath};
 
 const ORIG_ASKPASS_VAR: &str = "SSH_PASS_ORIG_ASKPASS";
@@ -59,7 +59,7 @@ struct AskpassEnv {
 }
 
 impl AskpassEnv {
-    fn of_this_process(plan: &Plan, verbose: bool) -> Result<Self, Failure> {
+    fn of_this_process(choice: &Choice, verbose: bool) -> Result<Self, Failure> {
         let internal = |what: String| Failure::new(code::FAILURE, what);
         let askpass = std::env::current_exe()
             .and_then(std::fs::canonicalize)
@@ -72,11 +72,11 @@ impl AskpassEnv {
         let inherited = std::env::var_os("SSH_ASKPASS");
         Ok(Self {
             askpass,
-            entry: plan.entry.as_str().to_owned(),
+            entry: choice.entry.as_str().to_owned(),
             pid,
             start,
             orig: OrigAskpass::from_inherited(inherited, selfpath::resolves_to_self),
-            binding: plan.binding.clone(),
+            binding: choice.binding.clone(),
             verbose,
         })
     }
@@ -105,16 +105,17 @@ impl AskpassEnv {
     }
 }
 
-/// Program and arguments to exec for `target` (FR-56, FR-57). `ssh` is the executable that
-/// passed the version check.
-pub(crate) fn program_and_args(target: Target, ssh: PathBuf) -> (OsString, Vec<OsString>) {
-    match target {
-        Target::Ssh { args } => {
+/// Program and arguments to exec for `target` (FR-56, FR-57). `plan.ssh` is the executable that
+/// passed the version check. In pass-through the ssh arguments stay exactly as given (FR-189).
+pub(crate) fn program_and_args(target: Target, plan: &Plan) -> (OsString, Vec<OsString>) {
+    match (target, &plan.route) {
+        (Target::Ssh { args }, Route::PassThrough) => (plan.ssh.clone().into_os_string(), args),
+        (Target::Ssh { args }, Route::Entry(_)) => {
             let mut full: Vec<OsString> = vec!["-o".into(), "NumberOfPasswordPrompts=1".into()];
             full.extend(args);
-            (ssh.into_os_string(), full)
+            (plan.ssh.clone().into_os_string(), full)
         }
-        Target::Command { program, args } => (program, args),
+        (Target::Command { program, args }, _) => (program, args),
     }
 }
 
@@ -146,24 +147,30 @@ pub(crate) fn command_words(program: &OsStr, args: &[OsString]) -> String {
     words.map(quote).collect::<Vec<_>>().join(" ")
 }
 
-/// Replaces this process with `program`. Returns only when that fails.
-fn replace_process(program: &OsStr, args: &[OsString], env: &AskpassEnv) -> Failure {
+/// Replaces this process with `program`. Returns only when that fails. Without `env` (pass-through)
+/// the target inherits the environment as it is.
+fn replace_process(program: &OsStr, args: &[OsString], env: Option<&AskpassEnv>) -> Failure {
     let mut command = Command::new(program);
     command.args(args);
-    env.apply(&mut command);
+    if let Some(env) = env {
+        env.apply(&mut command);
+    }
     exec_failure(program, &command.exec())
 }
 
 /// Replaces this process with the target as `plan` decided, after the `exec:` debug line.
 /// Returns only when that fails.
 fn exec_plan(plan: Plan, target: Target, options: Options, log: &DebugLog) -> Failure {
-    let env = match AskpassEnv::of_this_process(&plan, options.verbose) {
-        Ok(env) => env,
-        Err(failure) => return failure,
+    let env = match &plan.route {
+        Route::Entry(choice) => match AskpassEnv::of_this_process(choice, options.verbose) {
+            Ok(env) => Some(env),
+            Err(failure) => return failure,
+        },
+        Route::PassThrough => None,
     };
-    let (program, args) = program_and_args(target, plan.ssh);
+    let (program, args) = program_and_args(target, &plan);
     log.line(&format!("exec: {}", command_words(&program, &args)));
-    replace_process(&program, &args, &env)
+    replace_process(&program, &args, env.as_ref())
 }
 
 /// Plain wrapper mode and generic mode: replaces this process with the target. Returns only
@@ -176,11 +183,11 @@ pub fn exec(options: Options, entry: &EntryName, target: Target, backend: &dyn B
     }
 }
 
-/// Mapping mode: the config file and `ssh -G` pick the entry, then this process is replaced by
-/// `ssh`. Returns only when that fails.
+/// Mapping mode: the config file and `ssh -G` pick the entry (or pass-through), then this
+/// process is replaced by `ssh`. Returns only when that fails.
 pub fn exec_mapping(options: Options, ssh_args: Vec<OsString>, backend: &dyn Backend) -> Failure {
     let log = DebugLog::new(options.verbose);
-    match Plan::mapping_traced(&ssh_args, backend, &log).0 {
+    match Plan::mapping_traced(&ssh_args, Purpose::Run, backend, &log).0 {
         Ok(plan) => exec_plan(plan, Target::Ssh { args: ssh_args }, options, &log),
         Err(failure) => failure,
     }

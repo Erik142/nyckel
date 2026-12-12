@@ -108,12 +108,12 @@ fn sc125_default_entry_exits_0() {
 }
 
 #[test]
-fn sc125_no_rule_and_no_default_exits_9() {
+fn sc125_no_rule_and_no_default_reports_pass_through_and_exits_0() {
     sc125_row(
         |s| s.write_config(&rule_for("admin@x", "router")),
         &[],
-        9,
-        "destination: admin@h\nrule: none\nentry: none\n",
+        0,
+        "destination: admin@h\nrule: none (pass-through)\nentry: none\n",
     );
 }
 

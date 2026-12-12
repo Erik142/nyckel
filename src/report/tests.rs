@@ -1,6 +1,6 @@
 use super::*;
 use crate::backend::{BackendError, WriteRequest};
-use crate::preflight::HostCheck;
+use crate::preflight::{Choice, HostCheck, Route};
 use crate::secret::Secret;
 
 /// Backend that only names itself: `render` must not call anything else.
@@ -37,10 +37,40 @@ fn trace(lines: &[&str], entry_checked: bool) -> Trace {
 fn plan() -> Plan {
     Plan {
         ssh: PathBuf::from("/usr/bin/ssh"),
-        entry: EntryName::parse(OsStr::new("router")).unwrap(),
-        host_check: HostCheck::PassOption,
-        binding: None,
+        route: Route::Entry(Choice {
+            entry: EntryName::parse(OsStr::new("router")).unwrap(),
+            host_check: HostCheck::PassOption,
+            binding: None,
+        }),
     }
+}
+
+fn pass_through_plan() -> Plan {
+    Plan {
+        ssh: PathBuf::from("/usr/bin/ssh"),
+        route: Route::PassThrough,
+    }
+}
+
+#[test]
+fn pass_through_reports_no_backend_or_entry_status_line() {
+    let trace = trace(&["rule: none (pass-through)", "entry: none"], false);
+
+    let text = render(&trace, &Named, &Ok(pass_through_plan()));
+
+    assert_eq!(text, "rule: none (pass-through)\nentry: none\n");
+}
+
+#[test]
+fn the_pass_through_command_line_has_no_prompt_limit() {
+    let target = Target::Ssh {
+        args: vec!["-p".into(), "2222".into(), "admin@h".into()],
+    };
+
+    assert_eq!(
+        command_line(&pass_through_plan(), target),
+        "/usr/bin/ssh -p 2222 admin@h"
+    );
 }
 
 #[test]

@@ -259,48 +259,26 @@ fn diagnostics_never_quote_file_content() {
 }
 
 #[test]
-fn no_entry_messages_follow_e52() {
-    let d = destination("admin", "h");
-    let cases = [
-        (
-            Config::empty(Source::NoLocation),
-            "no entry for admin@h: no config file location",
-        ),
-        (
-            Config::empty(Source::Missing(PathBuf::from(PATH))),
-            "no entry for admin@h in /cfg/config.toml (file not found)",
-        ),
-        (
-            Config::empty(Source::Read(PathBuf::from(PATH))),
-            "no entry for admin@h in /cfg/config.toml",
-        ),
-    ];
-    for (config, expected) in cases {
-        let failure = config.no_entry(&d);
+fn a_config_without_rules_and_default_selects_nothing() {
+    let none = parse_text("# no rules\n").unwrap();
+    let default_only = parse_text("default = \"d\"\n").unwrap();
+    let rule_only = parse_text("[[host]]\nmatch = \"h\"\nentry = \"r\"\n").unwrap();
 
-        assert_eq!(failure.code, code::NO_ENTRY_FOR_DESTINATION);
-        assert_eq!(failure.message, expected);
-    }
+    assert!(none.selects_nothing());
+    assert!(Config::empty(Source::NoLocation).selects_nothing());
+    assert!(!default_only.selects_nothing());
+    assert!(!rule_only.selects_nothing());
 }
 
 #[test]
 fn a_control_character_in_the_path_is_shown_in_display_form() {
     // BR-21 h: the path is operator-controlled text on a terminal.
     let path = PathBuf::from("/cfg/\x1b[2Jx/config.toml");
-    let d = destination("admin", "h");
 
-    let no_entry = Config::empty(Source::Read(path.clone())).no_entry(&d);
-    let missing = Config::empty(Source::Missing(path.clone())).no_entry(&d);
+    let missing = Config::empty(Source::Missing(path.clone())).summary();
     let broken = parse(b"[[host]]\nmatch = \"h\"\n", &path).unwrap_err();
 
-    assert_eq!(
-        no_entry.message,
-        "no entry for admin@h in /cfg/^[[2Jx/config.toml"
-    );
-    assert_eq!(
-        missing.message,
-        "no entry for admin@h in /cfg/^[[2Jx/config.toml (file not found)"
-    );
+    assert_eq!(missing, "/cfg/^[[2Jx/config.toml: not found");
     assert!(
         broken.message.starts_with("/cfg/^[[2Jx/config.toml:"),
         "{}",

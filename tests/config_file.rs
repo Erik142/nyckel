@@ -239,20 +239,17 @@ fn sc116_a_symbolic_link_to_a_0600_file_is_accepted() {
 }
 
 #[test]
-fn sc116_an_empty_file_has_no_rules_so_no_entry_is_found() {
+fn sc116_an_empty_file_has_no_rules_so_ssh_passes_through_without_ssh_g() {
     let sandbox = Sandbox::new();
     write_with_mode(&sandbox, b"", 0o600);
 
     let output = run_admin(&sandbox);
 
-    assert_eq!(output.status.code(), Some(9), "{}", stderr_of(&output));
-    assert_eq!(
-        stderr_of(&output),
-        format!(
-            "ssh-pass: no entry for admin@h in {}\n",
-            sandbox.config_path().display()
-        )
-    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    assert_eq!(stderr_of(&output), "");
+    assert_eq!(invocations(&sandbox), ["V", "connect"]);
+    assert_eq!(sandbox.record_list("argv"), ["admin@h"]);
+    assert!(!entry_recorded(&sandbox));
 }
 
 // ---- SC-115 ----
@@ -261,10 +258,14 @@ fn sc116_an_empty_file_has_no_rules_so_no_entry_is_found() {
 fn sc115_a_missing_file_is_no_config_and_pass_still_works() {
     let sandbox = Sandbox::new();
     let missing = sandbox.run(&mut sandbox.ssh_pass(&["admin@h"]));
+    assert_eq!(missing.status.code(), Some(0), "{}", stderr_of(&missing));
+    assert_eq!(stderr_of(&missing), "");
+    assert_eq!(invocations(&sandbox), ["V", "connect"]);
+    assert_eq!(sandbox.record_list("argv"), ["admin@h"]);
+    assert!(!entry_recorded(&sandbox));
+
     let explicit = sandbox.run(&mut sandbox.ssh_pass(&["--pass", "router", "admin@h"]));
 
-    assert_eq!(missing.status.code(), Some(9));
-    assert!(stderr_of(&missing).contains("(file not found)"));
     assert_eq!(explicit.status.code(), Some(0), "{}", stderr_of(&explicit));
     assert!(
         sandbox
@@ -281,8 +282,10 @@ fn sc115_a_symbolic_link_to_a_missing_file_is_no_config() {
 
     let output = run_admin(&sandbox);
 
-    assert_eq!(output.status.code(), Some(9));
-    assert!(stderr_of(&output).contains("(file not found)"));
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    assert_eq!(stderr_of(&output), "");
+    assert_eq!(invocations(&sandbox), ["V", "connect"]);
+    assert_eq!(sandbox.record_list("argv"), ["admin@h"]);
 }
 
 // ---- SC-120 ----
@@ -331,7 +334,7 @@ fn sc120_home_is_used_when_xdg_is_unset_or_relative() {
 }
 
 #[test]
-fn sc120_without_any_variable_there_is_no_location() {
+fn sc120_without_any_variable_there_is_no_location_so_ssh_passes_through() {
     let sandbox = Sandbox::new();
     sandbox.write_config(RULE);
     let mut cmd = sandbox.ssh_pass(&["admin@h"]);
@@ -339,10 +342,8 @@ fn sc120_without_any_variable_there_is_no_location() {
 
     let output = sandbox.run(&mut cmd);
 
-    assert_eq!(output.status.code(), Some(9));
-    assert!(
-        stderr_of(&output).contains("no config file location"),
-        "{}",
-        stderr_of(&output)
-    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    assert_eq!(stderr_of(&output), "");
+    assert_eq!(invocations(&sandbox), ["V", "connect"]);
+    assert!(!entry_recorded(&sandbox));
 }

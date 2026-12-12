@@ -35,7 +35,11 @@ fn destination_and_login(args: &[OsString]) -> (String, Option<String>) {
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "-l" => login = iter.next(),
-            option if option.len() == 2 && VALUE_OPTIONS.contains(&option[1..]) => {
+            option
+                if option.len() == 2
+                    && option.starts_with('-')
+                    && VALUE_OPTIONS.contains(&option[1..]) =>
+            {
                 drop(iter.next());
             }
             flag if flag.starts_with('-') => {}

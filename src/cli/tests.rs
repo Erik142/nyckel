@@ -229,6 +229,80 @@ fn mapping_mode_takes_every_argument_as_an_ssh_argument() {
 }
 
 #[test]
+fn proxy_form_takes_the_words_after_ssh_pass_options_and_ssh() {
+    let both = Options {
+        verbose: true,
+        dry_run: true,
+    };
+    let cases: [(&[&str], Mode); 5] = [
+        (&["--ssh"], mapping(NONE, &[])),
+        (&["--ssh", "h"], mapping(NONE, &["h"])),
+        (&["-v", "--ssh", "h"], mapping(VERBOSE, &["h"])),
+        (&["--dry-run", "--ssh", "h"], mapping(DRY_RUN, &["h"])),
+        (&["-v", "--dry-run", "--ssh"], mapping(both, &[])),
+    ];
+    for (list, expected) in cases {
+        assert_eq!(parse_with(list, None).unwrap(), expected, "{list:?}");
+    }
+}
+
+#[test]
+fn after_ssh_every_word_is_an_ssh_argument_never_a_mode_or_a_usage_error() {
+    let words = [
+        "-v",
+        "--dry-run",
+        "ls",
+        "rm",
+        "add",
+        "set",
+        "explain",
+        "--pass",
+        "--pass=x",
+        "--",
+        "-h",
+        "--help",
+        "-V",
+        "--version",
+        "--ssh",
+    ];
+    for word in words {
+        let list = ["--ssh", word, "x"];
+
+        assert_eq!(
+            parse_with(&list, None).unwrap(),
+            mapping(NONE, &[word, "x"]),
+            "{word}"
+        );
+        assert_eq!(
+            parse_with(&["--ssh", word], None).unwrap(),
+            mapping(NONE, &[word]),
+            "{word} alone"
+        );
+    }
+}
+
+#[test]
+fn the_bare_form_keeps_ssh_after_the_first_argument_as_an_ssh_argument() {
+    assert_eq!(
+        parse_with(&["h", "--ssh"], None).unwrap(),
+        mapping(NONE, &["h", "--ssh"])
+    );
+}
+
+#[test]
+fn ssh_is_reserved_so_a_single_ssh_argument_is_never_askpass() {
+    assert_eq!(
+        parse_with(&["--ssh"], Some("router")).unwrap(),
+        mapping(NONE, &[])
+    );
+    // Two arguments never select askpass mode either (FR-01).
+    assert_eq!(
+        parse_with(&["--ssh", "myhost"], Some("router")).unwrap(),
+        mapping(NONE, &["myhost"])
+    );
+}
+
+#[test]
 fn ssh_pass_options_precede_the_pass_forms() {
     assert_eq!(
         parse_with(&["-v", "--pass", "router", "h"], None).unwrap(),
@@ -345,6 +419,7 @@ fn usage_text_lists_every_form() {
         "-v",
         "--dry-run",
         "--pass",
+        "--ssh",
         "add <entry>",
     ] {
         assert!(USAGE.contains(word), "{word}");

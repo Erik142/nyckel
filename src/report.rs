@@ -10,7 +10,7 @@ use crate::cli::{Options, Target};
 use crate::debug::DebugLog;
 use crate::display::display_one_line;
 use crate::error::{Failure, code};
-use crate::preflight::{Plan, Trace};
+use crate::preflight::{Plan, Purpose, Trace};
 use crate::wrapper::{command_words, program_and_args};
 
 /// BR-36 item 8 from the outcome of the existence check; `None` for a failure that does not
@@ -85,10 +85,10 @@ fn look_up(program: &OsStr, path_var: Option<&OsStr>) -> Result<(), Failure> {
     Err(Failure::new(code::NOT_FOUND, format!("{name}: not found")))
 }
 
-/// BR-36 item 9: the words the wrapper would execute. `ssh` is the executable that passed the
-/// version check.
-fn command_line(ssh: PathBuf, target: Target) -> String {
-    let (program, args) = program_and_args(target, ssh);
+/// BR-36 item 9: the words the wrapper would execute. `plan.ssh` is the executable that passed
+/// the version check.
+fn command_line(plan: &Plan, target: Target) -> String {
+    let (program, args) = program_and_args(target, plan);
     command_words(&program, &args)
 }
 
@@ -105,7 +105,7 @@ fn dry_run(
         if let Target::Command { program, .. } = &target {
             look_up(program, std::env::var_os("PATH").as_deref())?;
         }
-        text.push_str(&format!("command: {}\n", command_line(plan.ssh, target)));
+        text.push_str(&format!("command: {}\n", command_line(&plan, target)));
         Ok(())
     });
     crate::print_stdout(&text)?;
@@ -131,7 +131,7 @@ pub fn dry_run_mapping(
     backend: &dyn Backend,
 ) -> Result<(), Failure> {
     let log = DebugLog::new(options.verbose);
-    let (outcome, trace) = Plan::mapping_traced(&ssh_args, backend, &log);
+    let (outcome, trace) = Plan::mapping_traced(&ssh_args, Purpose::Run, backend, &log);
     dry_run(&trace, backend, outcome, Target::Ssh { args: ssh_args })
 }
 

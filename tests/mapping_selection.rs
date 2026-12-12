@@ -73,48 +73,45 @@ fn sc113_the_first_matching_rule_then_the_default_selects_the_entry() {
 
 // SC-114
 #[test]
-fn sc114_no_rule_and_no_default_is_exit_9_and_touches_nothing() {
-    let rows: [(&[&str], &str); 3] = [
-        (&["admin@h"], "admin@h"),
-        (&["foo"], "fakeuser@foo"),
-        (&["get", "router"], "fakeuser@get"),
-    ];
-    for (args, destination) in rows {
+fn sc114_no_rule_and_no_default_passes_through_and_touches_nothing() {
+    let rows: [&[&str]; 3] = [&["admin@h"], &["foo"], &["get", "router"]];
+    for args in rows {
         let sandbox = Sandbox::new();
         sandbox.write_config("[[host]]\nmatch = \"nobody@nowhere\"\nentry = \"router\"\n");
 
         let output = sandbox.run(&mut sandbox.ssh_pass(args));
 
-        let expected = format!(
-            "ssh-pass: no entry for {destination} in {}\n",
-            sandbox.config_path().display()
-        );
-        assert_eq!(output.status.code(), Some(9), "{args:?}");
-        assert_eq!(stderr_of(&output), expected, "{args:?}");
+        assert_eq!(output.status.code(), Some(0), "{args:?}");
+        assert_eq!(stderr_of(&output), "", "{args:?}");
+        assert_eq!(invocations(&sandbox), ["V", "G", "connect"], "{args:?}");
+        let mut resolution = vec!["-G".to_owned()];
+        resolution.extend(args.iter().map(|a| (*a).to_owned()));
+        assert_eq!(sandbox.record_list("argv_G"), resolution, "{args:?}");
+        assert_eq!(sandbox.record_list("argv"), args, "{args:?}");
+        let env = sandbox.record_list("env");
+        for name in ["SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "SSH_PASS_ENTRY"] {
+            assert!(
+                !env.iter().any(|line| line.starts_with(&format!("{name}="))),
+                "{args:?}: {name} in {env:?}"
+            );
+        }
         assert_eq!(sandbox.fake_store().total_operations(), 0, "{args:?}");
-        assert_eq!(invocations(&sandbox), ["V", "G"], "{args:?}");
     }
 }
 
 #[test]
-fn sc114_a_missing_file_and_a_missing_location_say_so() {
+fn sc114_a_missing_file_and_a_missing_location_pass_through_without_ssh_g() {
     let sandbox = Sandbox::new();
     let output = sandbox.run(&mut sandbox.ssh_pass(&["admin@h"]));
-    let missing = format!(
-        "ssh-pass: no entry for admin@h in {} (file not found)\n",
-        sandbox.config_path().display()
-    );
-    assert_eq!(output.status.code(), Some(9));
-    assert_eq!(stderr_of(&output), missing);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stderr_of(&output), "");
 
     let mut cmd = sandbox.ssh_pass(&["admin@h"]);
     cmd.env_remove("XDG_CONFIG_HOME").env_remove("HOME");
     let output = sandbox.run(&mut cmd);
-    assert_eq!(output.status.code(), Some(9));
-    assert_eq!(
-        stderr_of(&output),
-        "ssh-pass: no entry for admin@h: no config file location\n"
-    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stderr_of(&output), "");
+    assert_eq!(invocations(&sandbox), ["V", "connect", "V", "connect"]);
 }
 
 // SC-118

@@ -147,6 +147,12 @@ impl Config {
         }
     }
 
+    /// FR-194: the file yields no rules and no default entry, so no destination can select an
+    /// entry.
+    pub fn selects_nothing(&self) -> bool {
+        self.rules.is_empty() && self.default.is_none()
+    }
+
     /// BR-34, generic mode: every rule in file order.
     pub fn rules(&self) -> &[Rule] {
         &self.rules
@@ -205,20 +211,6 @@ impl Config {
                 display::text_one_line(host)
             )
         })
-    }
-
-    /// E-52: no entry for the destination. Exit 9.
-    pub fn no_entry(&self, destination: &Destination) -> Failure {
-        let shown = |path: &Path| display::display_one_line(path.as_os_str());
-        let tail = match &self.source {
-            Source::NoLocation => ": no config file location".to_owned(),
-            Source::Missing(path) => format!(" in {} (file not found)", shown(path)),
-            Source::Read(path) => format!(" in {}", shown(path)),
-        };
-        Failure::new(
-            code::NO_ENTRY_FOR_DESTINATION,
-            format!("no entry for {destination}{tail}"),
-        )
     }
 }
 

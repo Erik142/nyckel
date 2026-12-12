@@ -260,6 +260,26 @@ Tests: `src/askpass/hostcheck/tests.rs`, `tests/hostcheck_generic.rs`,
 
 Result: pass by inspection and tests. The Linux `/proc/<pid>/cmdline` read is checked on CI only.
 
+## FR-190, FR-191, FR-202, FR-203, FR-204: pass-through touches neither the backend nor the environment
+
+When no entry applies (BR-40), ssh-pass replaces itself with the `ssh` that passed the version
+check and nothing else. Inspect:
+
+1. `Plan` carries `Route::PassThrough` (`src/preflight/plan.rs`, `Run::pass_through`) and no entry,
+   so `Plan::confirmed` (the only caller of `check_entry_exists`, which asks the backend, also for
+   an unlock) is not reached. `main::run` only constructs the backend value (`backend::open`, a
+   unit struct for the native stores); the pass-through path calls no method on it.
+2. `wrapper::exec_plan` builds an `AskpassEnv` only for `Route::Entry`; for `Route::PassThrough`
+   `replace_process` gets `None` and sets, changes and removes no variable (`Command` inherits the
+   environment unchanged). `wrapper::program_and_args` adds no `-o NumberOfPasswordPrompts=1` for
+   it. Tests: `src/wrapper/tests.rs` (`a_pass_through_exec_applies_no_askpass_environment`),
+   `tests/pass_through.rs` (SC-158 compares the whole environment, SC-159 a locked backend).
+3. No fallback after an error: `Plan::mapping_in` returns every failure of steps 2 to 5 with `?`
+   before `pass_through` can be chosen (FR-195, FR-205); `tests/pass_through.rs` SC-163.
+4. macOS only: CoreFoundation, loaded by the Keychain binding, adds `__CF_USER_TEXT_ENCODING` to a
+   process that lacks it before `main` runs. Every login session has it, so `ssh` sees the
+   operator's environment; the integration test sets it to compare whole environments.
+
 ## Reproduce
 
 ```sh

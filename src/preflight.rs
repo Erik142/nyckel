@@ -16,7 +16,7 @@ mod probe;
 
 #[cfg(test)]
 pub(crate) use plan::HostCheck;
-pub use plan::{Plan, Trace};
+pub use plan::{Choice, Plan, Purpose, Route, Trace};
 pub(crate) use probe::kill_group;
 use probe::{ProbeError, probe};
 

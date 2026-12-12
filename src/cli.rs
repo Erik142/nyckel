@@ -10,6 +10,8 @@ use crate::error::{Failure, code};
 pub const USAGE: &str = "\
 Usage:
   ssh-pass [-v] [--dry-run] <ssh arguments...>    mapping mode: the config file picks the entry
+  ssh-pass [-v] [--dry-run] --ssh [<ssh arguments...>]
+                                                  mapping mode; every word after --ssh goes to ssh
   ssh-pass [-v] explain <ssh arguments...>        show which entry and rule ssh would use
   ssh-pass [-v] [--dry-run] --pass <entry> <ssh arguments...>
                                                   run ssh with the password of <entry>
@@ -26,7 +28,7 @@ Usage:
 ";
 
 /// Words that never select askpass mode (BR-12).
-const RESERVED_WORDS: [&str; 5] = ["ls", "-h", "--help", "-V", "--version"];
+const RESERVED_WORDS: [&str; 6] = ["ls", "-h", "--help", "-V", "--version", "--ssh"];
 
 /// Words that no ssh-pass option may precede (BR-26 a) and that are never destinations.
 const STANDALONE_WORDS: [&str; 8] = ["-h", "--help", "-V", "--version", "add", "set", "rm", "ls"];
@@ -244,6 +246,10 @@ pub fn parse(args: &[OsString], askpass_entry: Option<&OsStr>) -> Result<Mode, F
         (Some("--pass"), _, [entry, rest @ ..]) => wrapper_mode(options, entry, rest),
         (Some("--pass"), _, []) => Err(usage_error("--pass needs an entry name")),
         (Some("explain"), _, _) => explain_mode(options, tail),
+        (Some("--ssh"), _, _) => Ok(Mode::Mapping {
+            options,
+            ssh_args: tail.to_vec(),
+        }),
         (Some("--"), _, _) => Err(usage_error("generic mode needs --pass <entry>")),
         (_, Some(verb), _) => standalone_mode(verb, tail),
         _ => Ok(Mode::Mapping {

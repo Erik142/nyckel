@@ -108,11 +108,28 @@ fn env_with_config(text: &str) -> (TempDir, Env) {
     (dir, env)
 }
 
-fn mapping(env: &Env, probe: &FakeProbe, backend: &Exists) -> (Result<Plan, Failure>, Trace) {
+fn mapping_for(
+    purpose: Purpose,
+    env: &Env,
+    probe: &FakeProbe,
+    backend: &Exists,
+) -> (Result<Plan, Failure>, Trace) {
     let log = DebugLog::new(false);
     let mut run = Run::new(&log, env, probe);
-    let planned = Plan::mapping_in(&[], backend, &mut run);
+    let planned = Plan::mapping_in(&[], purpose, backend, &mut run);
     (planned, run.trace)
+}
+
+fn mapping(env: &Env, probe: &FakeProbe, backend: &Exists) -> (Result<Plan, Failure>, Trace) {
+    mapping_for(Purpose::Run, env, probe, backend)
+}
+
+/// The choice of a plan that selected an entry.
+fn chosen(plan: Plan) -> Choice {
+    match plan.route {
+        Route::Entry(choice) => choice,
+        Route::PassThrough => panic!("expected a selected entry, got pass-through"),
+    }
 }
 
 fn generic(env: &Env, probe: &FakeProbe, backend: &Exists) -> (Result<Plan, Failure>, Trace) {
@@ -157,24 +174,81 @@ fn refusal_without_a_location_says_so() {
 }
 
 #[test]
-fn mapping_without_a_matching_rule_or_default_is_e52_and_skips_the_existence_check() {
+fn mapping_without_a_matching_rule_or_default_passes_through_without_a_backend_call() {
     let (_dir, env) = env_with_config("[[host]]\nmatch = \"root@other\"\nentry = \"x\"\n");
     let (probe, backend) = (FakeProbe::answering(), Exists::answering(true));
 
     let (planned, trace) = mapping(&env, &probe, &backend);
 
-    let failure = planned.unwrap_err();
-    assert_eq!(failure.code, code::NO_ENTRY_FOR_DESTINATION);
-    assert_eq!(
-        failure.message,
-        format!("no entry for admin@h in {}", config_path(&env))
-    );
+    let plan = planned.unwrap();
+    assert_eq!(plan.ssh, Path::new("/fake/ssh"));
+    assert!(matches!(plan.route, Route::PassThrough), "{plan:?}");
     assert_eq!(
         trace.lines,
-        ["destination: admin@h", "rule: none", "entry: none"]
+        [
+            "destination: admin@h",
+            "rule: none (pass-through)",
+            "entry: none"
+        ]
     );
     assert!(!trace.entry_checked);
     assert_eq!(backend.asked.get(), 0);
+}
+
+#[test]
+fn a_config_without_rules_and_default_skips_ssh_g_for_a_run_but_not_for_explain() {
+    let (_dir, env) = env_with_config("# no rules\n");
+    let backend = Exists::answering(true);
+    let (run_probe, explain_probe) = (FakeProbe::answering(), FakeProbe::answering());
+
+    let (run_plan, run_trace) = mapping_for(Purpose::Run, &env, &run_probe, &backend);
+    let (explain_plan, explain_trace) =
+        mapping_for(Purpose::Explain, &env, &explain_probe, &backend);
+
+    assert!(matches!(run_plan.unwrap().route, Route::PassThrough));
+    assert_eq!(run_probe.calls(), ["check_ssh"]);
+    assert_eq!(
+        run_trace.lines,
+        ["rule: none (pass-through)", "entry: none"]
+    );
+    assert!(matches!(explain_plan.unwrap().route, Route::PassThrough));
+    assert_eq!(explain_probe.calls(), ["check_ssh", "resolve"]);
+    assert_eq!(
+        explain_trace.lines,
+        [
+            "destination: admin@h",
+            "rule: none (pass-through)",
+            "entry: none"
+        ]
+    );
+    assert_eq!(backend.asked.get(), 0);
+}
+
+#[test]
+fn a_missing_config_file_with_no_default_also_passes_through_without_ssh_g() {
+    let (dir, mut env) = env_with_config("");
+    env.config_location = Some(dir.path().join("absent.toml"));
+    let (probe, backend) = (FakeProbe::answering(), Exists::answering(true));
+
+    let (planned, trace) = mapping(&env, &probe, &backend);
+
+    assert!(matches!(planned.unwrap().route, Route::PassThrough));
+    assert_eq!(probe.calls(), ["check_ssh"]);
+    assert_eq!(trace.lines, ["rule: none (pass-through)", "entry: none"]);
+}
+
+#[test]
+fn a_default_entry_is_still_checked_and_selected_when_no_rule_matches() {
+    let (_dir, env) = env_with_config("default = \"fallback\"\n");
+    let (probe, backend) = (FakeProbe::answering(), Exists::answering(true));
+
+    let (planned, _trace) = mapping(&env, &probe, &backend);
+
+    let choice = chosen(planned.unwrap());
+    assert_eq!(choice.entry.as_str(), "fallback");
+    assert_eq!(choice.host_check, HostCheck::DefaultEntry);
+    assert_eq!(choice.binding, None);
+    assert_eq!(backend.asked.get(), 1);
 }
 
 #[test]
@@ -228,8 +302,9 @@ fn mapping_reports_destination_rule_entry_and_host_check_in_that_order() {
 
     let plan = planned.unwrap();
     assert_eq!(plan.ssh, Path::new("/fake/ssh"));
-    assert_eq!(plan.entry, router());
-    assert_eq!(plan.host_check, HostCheck::EachPrompt);
+    let choice = chosen(plan);
+    assert_eq!(choice.entry, router());
+    assert_eq!(choice.host_check, HostCheck::EachPrompt);
     assert_eq!(
         trace.lines,
         [
@@ -277,7 +352,7 @@ fn the_pass_plan_reports_its_three_lines_without_reading_the_config() {
 
     let planned = Plan::pass_in(&router(), &backend, &mut run);
 
-    assert_eq!(planned.unwrap().host_check, HostCheck::PassOption);
+    assert_eq!(chosen(planned.unwrap()).host_check, HostCheck::PassOption);
     assert_eq!(
         run.trace.lines,
         ["rule: --pass", "entry: router", "host check: none (--pass)"]
