@@ -25,6 +25,33 @@ CARGO_TARGET_DIR=target/tb cargo build --features test-backend --bins
 strings target/tb/debug/ssh-pass | grep -c SSH_PASS_TEST_BACKEND   # must be non-zero
 ```
 
+## Mapping mode (`ssh-pass user@host`)
+
+`ssh-pass [ssh arguments]` picks the password entry from the `[[host]]` rules in `config.toml`:
+the first rule that matches the `user@hostname` that `ssh -G` resolves from the arguments, or else
+the `default` entry. When there is neither, ssh-pass runs `ssh` with your arguments and your
+environment unchanged and reads no password: `ssh` then uses your keys, your agent or its own
+password prompt, as it does without ssh-pass. `ssh-pass explain <ssh arguments>` shows which rule
+applies. To use ssh-pass for every `ssh` command, define a shell function that passes `--ssh`,
+for example in fish:
+
+    function ssh; ssh-pass --ssh $argv; end
+
+ssh-pass reads none of the arguments after `--ssh`, so `ssh -v host`, `ssh -V` and a host named
+`ls` reach `ssh` unchanged. Without `--ssh`, a first argument such as `-v`, `-V`, `ls`, `rm` or
+`explain` is an ssh-pass option or command.
+
+Through the function, ssh-pass stops with its own exit status instead of running `ssh` in these
+cases: 6 when `ssh` is not OpenSSH 8.4 or later, 10 when `config.toml` is invalid, and 11 when
+`config.toml` has a rule or a `default` and `ssh -G` fails, for example for `ssh -h` or
+`ssh -p 22` without a host, or when `Match exec` or hostname canonicalisation takes longer than 5 s.
+
+A `match` value is a pattern such as `root@*.lab.example`, or an address range such as
+`root@10.0.5.0/24` or `2001:db8:5::/48`. An address range matches only a numeric address that
+`ssh -G` prints, never a name. `ssh -G` prints addresses in a normalised form: `10.0.5.7`, and
+IPv6 in lowercase with `::` (`2001:db8:5::7`). An IPv6 address with a zone, such as
+`fe80::1%en0`, matches no range, and `::ffff:10.0.5.7` matches IPv6 ranges only.
+
 ## Generic mode (`--`): bound to hosts
 
 `ssh-pass --pass <entry> -- <command> ...` runs any command that starts OpenSSH `ssh`, for example
@@ -44,14 +71,38 @@ that no earlier rule matches passes the check.
 
 Write exact hostnames, or suffix patterns that start with `*.`, such as `*.corp.example`. A `*`
 that is not followed by `.` also matches other domains: `10.0.0.*` matches
-`10.0.0.1.attacker.example`, and `*corp.example` matches `evilcorp.example`.
+`10.0.0.1.attacker.example`, and `*corp.example` matches `evilcorp.example`. For numeric
+addresses write an address range, such as `10.0.0.0/24`.
 
-The binding protects against commands that connect to an unintended server. It binds names, not
-addresses, and relies on OpenSSH's host-key check: keep `known_hosts` filled and do not set
-`StrictHostKeyChecking` to `no` or `accept-new`. It does not notice an OpenSSH configuration whose
-`ProxyCommand`, `ProxyJump` or `Match exec` sends a bound name to another machine. It does not
-protect against other programs that run under your user account: they can change the
-configuration or start `ssh` with ssh-pass themselves.
+The binding protects against commands that connect to an unintended server. It binds the names
+and addresses that `ssh -G` prints, not the machines behind them, and relies on OpenSSH's host-key
+check: keep `known_hosts` filled and do not set `StrictHostKeyChecking` to `no` or `accept-new`.
+It does not notice an OpenSSH configuration whose `ProxyCommand`, `ProxyJump` or `Match exec`
+sends a bound name to another machine. It does not protect against other programs that run under
+your user account: they can change the configuration or start `ssh` with ssh-pass themselves.
+
+## Devices with changing addresses
+
+Embedded Linux devices on DHCP often share one user and password, cannot hold SSH keys, and
+get addresses that you do not know in advance. Write the rules so that they bind the password
+to the devices and to nothing else.
+
+- Prefer names. When the devices announce a name through mDNS (`<name>.local`) or register it in
+  DNS through DHCP, write a suffix rule with the user: `root@*.local` or `root@*.lab.example`.
+  Any machine on the local network can claim an mDNS name, so the host-key check below is still
+  needed.
+- Otherwise write an address range with the user that is not wider than the DHCP pool, such as
+  `root@10.0.5.0/24`. Do not write `root@10.0.5.*`.
+- Give the range an OpenSSH `Host` block for the host keys of reused addresses:
+
+      Host 10.0.5.* *.local
+          UserKnownHostsFile ~/.ssh/known_hosts_lab
+          CheckHostIP no
+
+  `UserKnownHostsFile` names a separate file for these devices. When a device is replaced, remove
+  its old key with `ssh-keygen -R <address> -f ~/.ssh/known_hosts_lab`. Never set
+  `StrictHostKeyChecking` to `no` or `accept-new` for the range: any machine that obtains an
+  address in the range would then receive the password.
 
 ## License
 
