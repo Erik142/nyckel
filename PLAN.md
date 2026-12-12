@@ -426,7 +426,7 @@ Spikes (output is a decision record, no production code): S1 inside V2-01 (`docs
 - Verification: `CARGO_TARGET_DIR=target/tb cargo fmt --check && CARGO_TARGET_DIR=target/tb cargo clippy --all-targets --features test-backend -- -D warnings && CARGO_TARGET_DIR=target/tb cargo test --features test-backend && cargo deny check` (cargo-deny if installed, else reported as not run) and `cargo +1.85.0 check` when the toolchain is installed
 - Gate: host    Risk/notes: V2-R1. The thin config and destination code is replaced inside their files by V2-03 and V2-06, not duplicated. If the CLI part pushes this task beyond one context, split CLI forms out (orchestrator decision, would be a 13th task). The wrapper keeps the BR-14 order (version, config, `-G`, existence) from the start so later tasks only fill steps.
 
-#### V2-02 — Test infrastructure: fake-ssh `-G` knobs, ssh-runner, config fixture, migration of the v0.1 generic-mode tests, README check          [ ] todo
+#### V2-02 — Test infrastructure: fake-ssh `-G` knobs, ssh-runner, config fixture, migration of the v0.1 generic-mode tests, README check          [x] done
 - Type: enabling (supplies every fixture of the spec's "Test fixtures" section for v0.2; verified by fixture self-tests; migration keeps the v0.1 suite green)
 - Requirements: none directly (enables SC-110..SC-157, NFR-04); contract change 2 (tests); scenario SC-153 (test written here, passes once V2-05 has landed); fixtures of the Acceptance Criteria section "fake-ssh with -G", "ssh-runner", "Config file"
 - Agent: rust-engineer    Priority: P0    Size: M    Parallel group: G1
@@ -444,7 +444,7 @@ Spikes (output is a decision record, no production code): S1 inside V2-01 (`docs
 - Verification: `CARGO_TARGET_DIR=target/tb cargo fmt --check && CARGO_TARGET_DIR=target/tb cargo clippy --all-targets --features test-backend -- -D warnings && CARGO_TARGET_DIR=target/tb cargo test --features test-backend` (Linux-only fixture options: CONDITIONAL on CI, as in v0.1)
 - Gate: host (Linux runtime CONDITIONAL)    Risk/notes: V2-R7. The fixtures must not use `src/` (v0.1 rule). Keep each knob a documented environment variable in the `fake_ssh.rs` header. `-G` invocations must never run askpass or start children.
 
-#### V2-03 — Config file: location, checks, schema, patterns, first-match selection, binding data encoding, warning predicate          [ ] todo
+#### V2-03 — Config file: location, checks, schema, patterns, first-match selection, binding data encoding, warning predicate          [x] done
 - Type: slice (library plus end-to-end through the mapping path of V2-01)
 - Requirements: FR-132 (config part), FR-134..FR-139, BR-25, BR-28, BR-29, BR-30, BR-31, BR-34 (encoding), DN-12, FR-171 (predicate only), E-55, E-56, E-57; scenarios SC-115, SC-116, SC-117, SC-120, SC-141
 - Agent: rust-engineer    Priority: P0    Size: M    Parallel group: G1
@@ -465,7 +465,7 @@ Spikes (output is a decision record, no production code): S1 inside V2-01 (`docs
 - Verification: `CARGO_TARGET_DIR=target/tb cargo clippy --all-targets --features test-backend -- -D warnings && CARGO_TARGET_DIR=target/tb cargo test --features test-backend config`; the SC-116 mode-0000 row runs as a non-root user
 - Gate: host    Risk/notes: V2-R1. The file-status injection seam is required by SC-117 (unit (design)). Tests that run as root (CI container) must skip the mode-0000 row loudly, not silently.
 
-#### V2-04 — Process argument readers for Linux (`/proc/<pid>/cmdline`) and macOS (`KERN_PROCARGS2`)          [ ] todo
+#### V2-04 — Process argument readers for Linux (`/proc/<pid>/cmdline`) and macOS (`KERN_PROCARGS2`)          [x] done
 - Type: slice (platform library with unit seams and one live check per platform)
 - Requirements: BR-33, DN-11, E-60 (cause strings only); scenario SC-140
 - Agent: rust-engineer    Priority: P1    Size: S    Parallel group: G1
@@ -687,3 +687,7 @@ Scenario coverage (SC-109..SC-157, 49 ids, plus the SC-04 row change): SC-109, S
 - 2026-12-11: Gate B approved by user (parallel groups in worktrees, local commit per verified task on claude/angry-tereshkova-ffdd53, never pushed). Starting G0: V2-01, V2-05.
 - 2026-12-11: V2-05 done (README generic-mode section = BR-37, verified byte-identical by orchestrator diff; SC-153 test lands in V2-02).
 - 2026-12-11: V2-01 done, merged. qa-verifier CONDITIONAL (cargo deny not installed for verifier; orchestrator ran cargo-deny 0.21: advisories/bans/licenses/sources ok, duplicate warnings only). S1: toml_edit =0.22.27. Out-of-list edits accepted: preflight.rs (check_ssh split, check_entry_exists pub; tell V2-06), fixtures_selftest/infra.rs, skeleton.rs. Interim: mapping mode has no config file checks (V2-03), no ssh -G deadline (V2-06), no host check (V2-08) - not releasable before those. procinfo/args.rs not declared (V2-04 adds mod).
+- 2026-12-12: V2-02 done, merged. qa-verifier FAIL -> F-1 (SC-48 inner generic wrapper had no config rule; fixed with catch_all_config, KillOnDrop guard, 128+signal test) -> re-verified PASS (579 tests).
+- 2026-12-12: V2-03 done, merged. qa-verifier PASS (595 tests, 11/11 mutations killed). Advisories: L1 inline `host=[{}]` reported as wrong type (not in REQS); L2 "(os error N)" suffix in "cannot read" messages; L3 blanket allow(dead_code)/unused_imports in src/config.rs, to be removed by V2-06/07/08. Out-of-list edit accepted: src/wrapper.rs uses `Selection`.
+- 2026-12-12: V2-04 done, merged. qa-verifier CONDITIONAL -> F-1 (read_args composition untested) fixed via read_args_with + 2 tests, F-2 unsafe getppid replaced with safe parent_id, F-5 doc -> re-verified PASS (591 tests). Residual low: mutation M1b (parent-call ordering) survives; Linux live /proc read runs on CI only. V2-08 must reject R <= 1 (F-4).
+- 2026-12-12: G1 merge interaction fixed by orchestrator: canary scan (tests/common/canary.rs) blocked on SC-116's FIFO; now scans regular files only (selftest added); config_file.rs SC-116 tests remove their deliberately planted canary config before the sandbox guard runs. Merged tree: fmt, clippy -D warnings clean; 678 passed, 0 failed, 19 ignored.

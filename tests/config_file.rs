@@ -160,20 +160,26 @@ fn sc116_a_toml_error_names_its_line() {
 fn sc116_an_unknown_top_level_key_is_named_by_line_only() {
     let content = format!("{RULE}password = \"{CANARY}\"\n");
 
-    let (_sandbox, stderr) = rejected_with(content.as_bytes(), 0o600);
+    let (sandbox, stderr) = rejected_with(content.as_bytes(), 0o600);
 
     assert!(stderr.contains(":4: unknown key"), "{stderr}");
     assert!(!stderr.contains("password"), "{stderr}");
+    // The canary was planted in the config file on purpose; remove it so the sandbox guard
+    // checks only what the run left behind (stderr, records, other files).
+    fs::remove_file(sandbox.config_path()).unwrap();
 }
 
 #[test]
 fn sc116_an_unknown_key_inside_a_host_table_is_named_by_line_only() {
     let content = format!("{RULE}comment = \"{CANARY}\"\n");
 
-    let (_sandbox, stderr) = rejected_with(content.as_bytes(), 0o600);
+    let (sandbox, stderr) = rejected_with(content.as_bytes(), 0o600);
 
     assert!(stderr.contains(":4: unknown key"), "{stderr}");
     assert!(!stderr.contains("comment"), "{stderr}");
+    // The canary was planted in the config file on purpose; remove it so the sandbox guard
+    // checks only what the run left behind (stderr, records, other files).
+    fs::remove_file(sandbox.config_path()).unwrap();
 }
 
 #[test]

@@ -29,15 +29,19 @@ fn contains_canary(bytes: &[u8]) -> bool {
     bytes.windows(CANARY.len()).any(|w| w == CANARY.as_bytes())
 }
 
+/// Regular files under `dir`, recursively. Directories are entered only when they are real
+/// directories (no symlink loops); FIFOs, sockets and devices are skipped because opening a
+/// FIFO without a writer blocks (SC-116 leaves one in the config directory).
 fn files_under(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut files = Vec::new();
-    for path in entries.flatten().map(|e| e.path()) {
-        if path.is_dir() {
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
             files.extend(files_under(&path));
-        } else {
+        } else if fs::metadata(&path).is_ok_and(|m| m.is_file()) {
             files.push(path);
         }
     }
