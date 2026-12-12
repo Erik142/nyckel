@@ -55,7 +55,7 @@ fn open_guarded(
 /// An original askpass is usable when it is set, not empty and not ssh-pass itself (E-32).
 /// Whether it can be started is not checked here: failing to start it is E-21, not a reason to
 /// fall back to the terminal.
-fn usable_original(value: Option<&OsStr>) -> Option<&OsStr> {
+pub(crate) fn usable_original(value: Option<&OsStr>) -> Option<&OsStr> {
     value.filter(|v| !v.is_empty() && !resolves_to_self(v))
 }
 

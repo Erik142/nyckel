@@ -86,11 +86,16 @@ fn nested_wrapper_with_its_own_entry_releases_each_hops_secret() {
         .save();
     // Only the inner wrapper (generic mode, `--pass jumppw`) needs a rule: it must name
     // `jumppw`, and the catch-all matches the jump hop's destination. The outer wrapper is
-    // plain `--pass router`, which has no host check and so needs no rule.
+    // plain `--pass router`, which has no host check and so needs no rule. The proxy command
+    // names the jump host as the destination, as the ssh of a ProxyJump does: the host check
+    // resolves it from the process's arguments.
     sandbox.catch_all_config("jumppw");
     sandbox.install_script(
         "proxy",
-        &format!("exec '{}' --pass jumppw -- ssh \"$@\"", ssh_pass_exe()),
+        &format!(
+            "exec '{}' --pass jumppw -- ssh \"$@\" jump@j",
+            ssh_pass_exe()
+        ),
     );
     let mut cmd = wrapper(&sandbox, "router", PASSWORD_PROMPT);
     cmd.env("FAKE_SSH_CHILD", sandbox.bin_dir().join("proxy"))

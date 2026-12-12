@@ -108,6 +108,7 @@ impl World {
             requester: &self.requester,
             records: &self.records,
             backend,
+            lookup_failure: None,
         }
         .run(OsStr::new(entry), out)
     }
@@ -316,6 +317,17 @@ fn relayed_status_zero_is_success_and_nothing_else_is_reported_by_us() {
     assert_eq!(relay(0), Ok(()));
 }
 
+fn bound(requester: Requester) -> Decision {
+    Decision::Bound(Bound {
+        requester,
+        lookup_failure: None,
+    })
+}
+
+fn not_bound() -> Decision {
+    Decision::Delegate { notice: None }
+}
+
 fn hardening_failure() -> io::Result<()> {
     Err(io::Error::other("prctl refused"))
 }
@@ -326,7 +338,7 @@ fn failed_hardening_on_a_bound_prompt_aborts_instead_of_exiting() {
     let world = world();
     let pid = world.requester.pid;
 
-    let route = route(hardening_failure(), Some(world.requester));
+    let route = route(hardening_failure(), bound(world.requester));
 
     let Route::Abort(requester, reason) = route else {
         panic!("expected an abort, got {route:?}");
@@ -338,7 +350,7 @@ fn failed_hardening_on_a_bound_prompt_aborts_instead_of_exiting() {
 // SC-100
 #[test]
 fn failed_hardening_on_a_delegated_prompt_exits_1_without_asking() {
-    let route = route(hardening_failure(), None);
+    let route = route(hardening_failure(), not_bound());
 
     let Route::Fail(failure) = route else {
         panic!("expected a failure, got {route:?}");
@@ -352,10 +364,10 @@ fn successful_hardening_keeps_the_binding_decision() {
     let world = world();
 
     assert!(matches!(
-        route(Ok(()), Some(world.requester)),
+        route(Ok(()), bound(world.requester)),
         Route::Release(_)
     ));
-    assert!(matches!(route(Ok(()), None), Route::Delegate));
+    assert!(matches!(route(Ok(()), not_bound()), Route::Delegate(None)));
 }
 
 // SC-100
@@ -363,8 +375,8 @@ fn successful_hardening_keeps_the_binding_decision() {
 fn hardening_failure_is_neither_a_release_nor_a_delegation() {
     let world = world();
 
-    let bound = route(hardening_failure(), Some(world.requester));
-    let unbound = route(hardening_failure(), None);
+    let bound = route(hardening_failure(), bound(world.requester));
+    let unbound = route(hardening_failure(), not_bound());
 
     assert!(matches!(bound, Route::Abort(..)), "{bound:?}");
     assert!(matches!(unbound, Route::Fail(_)), "{unbound:?}");
@@ -383,6 +395,7 @@ fn failed_handler_setup_aborts_without_a_record_a_read_or_an_answer() {
             requester: &world.requester,
             records: &world.records,
             backend: &backend,
+            lookup_failure: None,
         },
         OsStr::new("router"),
         &mut Calls::default(),
@@ -396,4 +409,29 @@ fn failed_handler_setup_aborts_without_a_record_a_read_or_an_answer() {
     );
     assert_eq!(backend.reads.get(), 0);
     assert_eq!(world.record_count(), 0);
+}
+
+#[test]
+fn delegation_is_logged_by_what_delegate_will_do() {
+    let own = std::env::current_exe().unwrap();
+    let usable = Some(OsStr::new("/opt/operator/askpass"));
+    let cases: [(Option<&OsStr>, Hint, &str); 6] = [
+        (usable, Hint::Absent, "action: delegate: original askpass"),
+        (usable, Hint::Notify, "action: delegate: original askpass"),
+        (None, Hint::Absent, "action: delegate: terminal"),
+        (
+            Some(OsStr::new("")),
+            Hint::Absent,
+            "action: delegate: terminal",
+        ),
+        (
+            Some(own.as_os_str()),
+            Hint::Absent,
+            "action: delegate: terminal",
+        ),
+        (None, Hint::Notify, "action: notify: terminal"),
+    ];
+    for (orig, hint, wanted) in cases {
+        assert_eq!(delegation_action(orig, hint), wanted, "{orig:?} {hint:?}");
+    }
 }
