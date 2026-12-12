@@ -157,3 +157,15 @@ pub fn version_of(banner: &str) -> Option<String> {
         .unwrap_or(rest.len());
     (end > 0).then(|| rest[..end].to_owned())
 }
+
+/// SC-143 row 3 needs the resolver entry of the E2E environment (`e2e/run.sh`, V2-11).
+pub fn require_resolvable(name: &str) {
+    use std::net::ToSocketAddrs;
+    assert!(
+        (name, 22)
+            .to_socket_addrs()
+            .is_ok_and(|mut a| a.next().is_some()),
+        "{name} does not resolve: the E2E environment must map it to 127.0.0.1 (resolver entry \
+         of e2e/run.sh)"
+    );
+}

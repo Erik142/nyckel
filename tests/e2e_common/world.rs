@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -88,16 +88,42 @@ impl World {
         cmd
     }
 
+    /// `ssh-pass -F <config> <tail>`: mapping mode, the entry comes from the config file.
+    pub fn mapping(&self, tail: &[&str]) -> Command {
+        let config = self.env.ssh_config.to_string_lossy().into_owned();
+        let mut cmd = Command::new(ssh_pass_exe());
+        cmd.args(["-F", &config]).args(tail);
+        self.apply_env(&mut cmd);
+        cmd
+    }
+
+    /// `ssh-pass explain -F <ssh_config> <tail>`; `ssh_config` defaults to the E2E one.
+    pub fn explain(&self, ssh_config: Option<&Path>, tail: &[&str]) -> Command {
+        let config = ssh_config.unwrap_or(&self.env.ssh_config);
+        let mut cmd = Command::new(ssh_pass_exe());
+        cmd.arg("explain").arg("-F").arg(config).args(tail);
+        self.apply_env(&mut cmd);
+        cmd
+    }
+
+    /// Writes an OpenSSH client config file into the sandbox and returns its path.
+    pub fn ssh_config_file(&self, text: &str) -> PathBuf {
+        let path = self.path("ssh_config_custom");
+        fs::write(&path, text).unwrap();
+        path
+    }
+
     /// Writes the config file of ssh-pass: one rule, `match = "*"`, mode 0600.
-    fn catch_all_config(&self, entry: &str) {
+    pub fn catch_all_config(&self, entry: &str) {
+        self.write_config(&format!("[[host]]\nmatch = \"*\"\nentry = \"{entry}\"\n"));
+    }
+
+    /// Writes the config file of ssh-pass (mode 0600), replacing any earlier one.
+    pub fn write_config(&self, text: &str) {
         let dir = self.path("config").join("ssh-pass");
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("config.toml");
-        fs::write(
-            &file,
-            format!("[[host]]\nmatch = \"*\"\nentry = \"{entry}\"\n"),
-        )
-        .unwrap();
+        fs::write(&file, text).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
