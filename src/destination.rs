@@ -49,14 +49,23 @@ impl fmt::Display for Destination {
     }
 }
 
-/// Runs `<ssh> -G <ssh_args>` (BR-27 a, b) and reads the destination. The failure is exit
-/// status 11 with the cause of BR-27 d (E-53).
-pub fn resolve(ssh: &Path, ssh_args: &[OsString]) -> Result<Destination, Failure> {
-    lookup(ssh, ssh_args).map_err(|cause| failure(&cause))
+/// The cause text for output with neither a `user ` nor a `hostname ` line.
+const NO_USER_OR_HOSTNAME: &str = "no user or hostname";
+
+/// Runs `<ssh> -G <ssh_args>` (BR-27 a, b) and reads the destination; `None` when the output
+/// names none (BR-27 e: `-V`, `-Q`, C-21). The failure is exit status 11 with the cause of
+/// BR-27 d (E-53).
+pub fn resolve(ssh: &Path, ssh_args: &[OsString]) -> Result<Option<Destination>, Failure> {
+    query(ssh, ssh_args).map_err(|cause| failure(&cause))
 }
 
-/// `resolve` without the failure wrapper: the error is the bare cause of BR-27 d.
+/// For the host check, where output without a destination is a failure (BR-27 e, E-61): the
+/// error is the bare cause of BR-27 d.
 pub fn lookup(ssh: &Path, ssh_args: &[OsString]) -> Result<Destination, String> {
+    query(ssh, ssh_args)?.ok_or_else(|| NO_USER_OR_HOSTNAME.to_owned())
+}
+
+fn query(ssh: &Path, ssh_args: &[OsString]) -> Result<Option<Destination>, String> {
     let mut command = Command::new(ssh);
     command.arg("-G").args(ssh_args);
     destination_from(&run(command, DEADLINE)?)
@@ -79,9 +88,9 @@ struct Output {
     stderr: Vec<u8>,
 }
 
-/// The destination, or the cause of BR-27 d in its priority order (`timed out` and the start
-/// failure are decided earlier, by `run`).
-fn destination_from(output: &Output) -> Result<Destination, String> {
+/// The destination (`None` for BR-27 e), or the cause of BR-27 d in its priority order (`timed
+/// out` and the start failure are decided earlier, by `run`).
+fn destination_from(output: &Output) -> Result<Option<Destination>, String> {
     if output.stdout.len() > MAX_OUTPUT {
         return Err("output too large".to_owned());
     }
@@ -220,8 +229,9 @@ fn exit_cause(status: ExitStatus, stderr: &[u8]) -> String {
 }
 
 /// BR-27 c: exactly one `user ` line and one `hostname ` line, both values non-empty and free of
-/// control characters. The error is the cause text of BR-27 d.
-fn parse_output(stdout: &[u8]) -> Result<Destination, &'static str> {
+/// control characters; neither line at all is "no destination" (BR-27 e). The error is the cause
+/// text of BR-27 d.
+fn parse_output(stdout: &[u8]) -> Result<Option<Destination>, &'static str> {
     let text = std::str::from_utf8(stdout).map_err(|_| "ambiguous output")?;
     let values =
         |key: &str| -> Vec<&str> { text.lines().filter_map(|l| l.strip_prefix(key)).collect() };
@@ -231,13 +241,14 @@ fn parse_output(stdout: &[u8]) -> Result<Destination, &'static str> {
         return Err("ambiguous output");
     }
     match (users.first(), hosts.first()) {
+        (None, None) => Ok(None),
         (Some(user), Some(hostname)) if !user.is_empty() && !hostname.is_empty() => {
-            Ok(Destination {
+            Ok(Some(Destination {
                 user: (*user).to_owned(),
                 hostname: (*hostname).to_owned(),
-            })
+            }))
         }
-        _ => Err("no user or hostname"),
+        _ => Err(NO_USER_OR_HOSTNAME),
     }
 }
 

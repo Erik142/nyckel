@@ -16,7 +16,7 @@ fn exited(code: i32) -> ExitStatus {
 fn user_and_hostname_lines_give_the_destination() {
     let out = b"host h\nuser admin\nhostname 10.0.0.1\nport 22\n";
 
-    let destination = parse_output(out).unwrap();
+    let destination = parse_output(out).unwrap().unwrap();
 
     assert_eq!(destination.to_string(), "admin@10.0.0.1");
 }
@@ -27,10 +27,25 @@ fn a_missing_or_empty_line_is_no_user_or_hostname() {
         &b"hostname h\n"[..],
         b"user u\n",
         b"user \nhostname h\n",
-        b"",
+        b"user u\nhostname \n",
     ] {
         assert_eq!(parse_output(out), Err("no user or hostname"), "{out:?}");
     }
+}
+
+#[test]
+fn neither_line_is_no_destination() {
+    for out in [&b""[..], b"aes128-ctr\n", b"host h\nport 22\n"] {
+        assert_eq!(parse_output(out), Ok(None), "{out:?}");
+    }
+}
+
+#[test]
+fn a_destination_less_exit_0_is_none_for_resolve_and_a_failure_for_the_host_check() {
+    let silent = Path::new("/usr/bin/true");
+
+    assert_eq!(resolve(silent, &[]).unwrap(), None);
+    assert_eq!(lookup(silent, &[]), Err("no user or hostname".to_owned()));
 }
 
 #[test]
@@ -167,7 +182,7 @@ fn stdout_of_exactly_the_cap_is_accepted() {
         stderr: Vec::new(),
     };
 
-    let destination = destination_from(&output).unwrap();
+    let destination = destination_from(&output).unwrap().unwrap();
 
     assert_eq!(destination.to_string(), "u@h");
 }

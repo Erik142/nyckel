@@ -109,8 +109,9 @@ impl Env {
 trait Probe {
     /// Step 2 of BR-14: finds `ssh` in `path_var` and checks its version.
     fn check_ssh(&self, path_var: Option<&OsStr>) -> Result<SshCheck, Failure>;
-    /// Step 4 of BR-14: `ssh -G` with `ssh` and `args`.
-    fn resolve(&self, ssh: &Path, args: &[OsString]) -> Result<Destination, Failure>;
+    /// Step 4 of BR-14: `ssh -G` with `ssh` and `args`; `None` when the arguments name no
+    /// destination (BR-27 e).
+    fn resolve(&self, ssh: &Path, args: &[OsString]) -> Result<Option<Destination>, Failure>;
 }
 
 /// The real `ssh`.
@@ -121,7 +122,7 @@ impl Probe for Live {
         check_ssh(path_var)
     }
 
-    fn resolve(&self, ssh: &Path, args: &[OsString]) -> Result<Destination, Failure> {
+    fn resolve(&self, ssh: &Path, args: &[OsString]) -> Result<Option<Destination>, Failure> {
         destination::resolve(ssh, args)
     }
 }
@@ -326,10 +327,14 @@ impl Plan {
         let ssh = run.checked_ssh()?;
         let config = config::load(run.env.config_location.as_deref())?;
         run.log.line(&format!("config: {}", config.summary()));
-        if purpose == Purpose::Run && config.selects_nothing() {
+        // After the config file (E-68), before `ssh -G`: no arguments name no destination
+        // (FR-193), and a run with no rule and no default needs none (FR-194).
+        if ssh_args.is_empty() || (purpose == Purpose::Run && config.selects_nothing()) {
             return Ok(run.pass_through(ssh));
         }
-        let destination = run.probe.resolve(&ssh, ssh_args)?;
+        let Some(destination) = run.probe.resolve(&ssh, ssh_args)? else {
+            return Ok(run.pass_through(ssh));
+        };
         run.line(format!("destination: {destination}"));
         match choose(&config, &destination, run) {
             Some(choice) => Self::confirmed(ssh, choice, backend, run),

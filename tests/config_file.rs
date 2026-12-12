@@ -286,6 +286,13 @@ fn sc115_a_symbolic_link_to_a_missing_file_is_no_config() {
     assert_eq!(stderr_of(&output), "");
     assert_eq!(invocations(&sandbox), ["V", "connect"]);
     assert_eq!(sandbox.record_list("argv"), ["admin@h"]);
+    assert!(
+        !sandbox
+            .record_list("env")
+            .iter()
+            .any(|var| var.starts_with("SSH_PASS_ENTRY=")),
+        "SSH_PASS_ENTRY must be absent from the connecting environment"
+    );
 }
 
 // ---- SC-120 ----

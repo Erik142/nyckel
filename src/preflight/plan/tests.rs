@@ -8,12 +8,14 @@ use crate::backend::{BackendError, WriteRequest};
 use crate::preflight::Version;
 use crate::secret::Secret;
 
+mod no_destination;
+
 const ONE_RULE: &str = "[[host]]\nmatch = \"admin@h\"\nentry = \"router\"\n";
 
 /// `Probe` double: fixed answers, and the order in which its two operations were called.
 struct FakeProbe {
     check: fn() -> Result<SshCheck, Failure>,
-    resolve: fn() -> Result<Destination, Failure>,
+    resolve: fn() -> Result<Option<Destination>, Failure>,
     calls: RefCell<Vec<&'static str>>,
 }
 
@@ -26,7 +28,7 @@ impl FakeProbe {
                     version: Version { major: 9, minor: 9 },
                 })
             },
-            resolve: || Ok(destination("admin", "h")),
+            resolve: || Ok(Some(destination("admin", "h"))),
             calls: RefCell::new(Vec::new()),
         }
     }
@@ -42,7 +44,7 @@ impl Probe for FakeProbe {
         (self.check)()
     }
 
-    fn resolve(&self, _ssh: &Path, _args: &[OsString]) -> Result<Destination, Failure> {
+    fn resolve(&self, _ssh: &Path, _args: &[OsString]) -> Result<Option<Destination>, Failure> {
         self.calls.borrow_mut().push("resolve");
         (self.resolve)()
     }
@@ -116,7 +118,7 @@ fn mapping_for(
 ) -> (Result<Plan, Failure>, Trace) {
     let log = DebugLog::new(false);
     let mut run = Run::new(&log, env, probe);
-    let planned = Plan::mapping_in(&[], purpose, backend, &mut run);
+    let planned = Plan::mapping_in(&["admin@h".into()], purpose, backend, &mut run);
     (planned, run.trace)
 }
 
@@ -322,7 +324,7 @@ fn mapping_reports_destination_rule_entry_and_host_check_in_that_order() {
 fn a_wildcard_warning_follows_the_rule_line_and_precedes_the_entry_line() {
     let (_dir, env) = env_with_config("[[host]]\nmatch = \"admin@h*x\"\nentry = \"router\"\n");
     let probe = FakeProbe {
-        resolve: || Ok(destination("admin", "hax")),
+        resolve: || Ok(Some(destination("admin", "hax"))),
         ..FakeProbe::answering()
     };
 

@@ -85,15 +85,21 @@ fn resolve(args: &[OsString], table: Option<&str>) -> Resolution {
     }
 }
 
-/// How many `-G` invocations (this one included) the invocation log holds.
-fn count_invocations(dir: &Path) -> Result<usize, String> {
-    let log = std::fs::read_to_string(dir.join("invocations"))
-        .map_err(|e| format!("cannot read invocations: {e}"))?;
-    Ok(log.lines().filter(|line| *line == "G").count())
-}
-
 fn text_knob(name: &str) -> Option<String> {
     env::var(name).ok()
+}
+
+/// What ssh prints for `-G` with `-V` or `-Q` (they take precedence, C-21): the query result for
+/// `-Q`, nothing on stdout for `-V`; no `user` and no `hostname` line either way.
+fn query_output(args: &[OsString]) -> Option<&'static str> {
+    let has = |flag: &str| args.iter().any(|a| a == flag);
+    if has("-Q") {
+        Some(support::QUERY_ANSWER)
+    } else if has("-V") {
+        Some("")
+    } else {
+        None
+    }
 }
 
 /// The text of the lines `ssh -G` prints, with the knobs applied.
@@ -101,7 +107,10 @@ fn output_lines(resolved: &Resolution) -> String {
     let leave_out = text_knob("FAKE_SSH_G_OMIT");
     let empty = text_knob("FAKE_SSH_G_EMPTY");
     let line = |key: &str, value: &str| -> Option<String> {
-        if leave_out.as_deref() == Some(key) {
+        if leave_out
+            .as_deref()
+            .is_some_and(|k| k == key || k == "both")
+        {
             return None;
         }
         let shown = if empty.as_deref() == Some(key) {
@@ -149,7 +158,7 @@ fn record(dir: &Path, suffix: &str, args: &[OsString]) -> Result<(), String> {
 /// Runs one `-G` invocation (`args` starts with `-G`).
 pub fn run(dir: &Path, args: &[OsString]) -> Result<(), String> {
     super::log_invocation(dir, "G")?;
-    let index = count_invocations(dir)?;
+    let index = super::count_invocations(dir, "G")?;
     record(dir, &support::record_suffix(index), args)?;
     if index >= 2 && support::env_flag("FAKE_SSH_G_FAIL_FROM_SECOND") {
         std::process::exit(SSH_FAILURE);
@@ -167,7 +176,7 @@ pub fn run(dir: &Path, args: &[OsString]) -> Result<(), String> {
         // SAFETY: kill on our own PID with SIGKILL touches no memory.
         unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
     }
-    write_stdout(&resolved);
+    write_stdout(&resolved, query_output(&args[1..]));
     if let Some(code) = text_knob("FAKE_SSH_G_EXIT").and_then(|v| v.parse().ok()) {
         std::process::exit(code);
     }
@@ -175,9 +184,10 @@ pub fn run(dir: &Path, args: &[OsString]) -> Result<(), String> {
 }
 
 /// Write errors (a reader that went away) are the reader's decision, not a fixture error.
-fn write_stdout(resolved: &Resolution) {
+fn write_stdout(resolved: &Resolution, query: Option<&str>) {
     let mut out = std::io::stdout().lock();
-    drop(out.write_all(output_lines(resolved).as_bytes()));
+    let text = query.map_or_else(|| output_lines(resolved), str::to_owned);
+    drop(out.write_all(text.as_bytes()));
     if support::env_flag("FAKE_SSH_G_BIG") {
         drop(write_padding(&mut out));
     }

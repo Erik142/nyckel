@@ -68,14 +68,30 @@ pub fn join_nul<'a>(items: impl Iterator<Item = &'a [u8]>) -> Vec<u8> {
         .collect()
 }
 
+/// What `-Q` (and `-G -Q`) answers.
+pub const QUERY_ANSWER: &str = "aes128-ctr\n";
+
 /// Records argv (without argv[0]) and the environment as NUL-terminated lists.
 pub fn record_argv_and_env(dir: &Path) -> io::Result<()> {
+    record_argv_and_env_as(dir, "")
+}
+
+/// Like `record_argv_and_env`, with `suffix` appended to the names `argv` and `env`.
+pub fn record_argv_and_env_as(dir: &Path, suffix: &str) -> io::Result<()> {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
-    write_record(dir, "argv", join_nul(args.iter().map(|a| a.as_bytes())))?;
+    write_record(
+        dir,
+        &format!("argv{suffix}"),
+        join_nul(args.iter().map(|a| a.as_bytes())),
+    )?;
     let vars: Vec<Vec<u8>> = env::vars_os()
         .map(|(k, v)| [k.as_bytes(), b"=", v.as_bytes()].concat())
         .collect();
-    write_record(dir, "env", join_nul(vars.iter().map(Vec::as_slice)))
+    write_record(
+        dir,
+        &format!("env{suffix}"),
+        join_nul(vars.iter().map(Vec::as_slice)),
+    )
 }
 
 /// Records PID, start time, executable path and the ancestor PIDs (parent first, comma

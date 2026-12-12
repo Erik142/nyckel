@@ -216,3 +216,56 @@ fn reader_records_an_empty_answer_when_askpass_is_killed_by_a_signal() {
     assert_eq!(sandbox.record("askpass_status"), b"signal 15");
     assert_eq!(sandbox.record("answer"), b"");
 }
+
+#[test]
+fn query_prints_the_cipher_line_and_records_pid_argv_and_environment() {
+    let sandbox = Sandbox::new();
+    let mut cmd = sandbox.command(sandbox.bin_dir().join("ssh"));
+    cmd.args(["-Q", "cipher"]).env("MARK", "seen");
+
+    let output = sandbox.run(&mut cmd);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(text(output.stdout), "aes128-ctr\n");
+    assert_eq!(text(output.stderr), "");
+    assert_eq!(text(sandbox.record("invocations")), "Q\n");
+    assert_eq!(sandbox.record_list("argv_Q"), ["-Q", "cipher"]);
+    assert!(
+        sandbox
+            .record_list("env_Q")
+            .contains(&"MARK=seen".to_owned())
+    );
+    assert!(!sandbox.record("pid_Q").is_empty());
+    assert!(!sandbox.records_dir().join("argv").exists());
+}
+
+#[test]
+fn version_query_also_records_pid_argv_and_environment_numbered_per_invocation() {
+    let sandbox = Sandbox::new();
+    for _ in 0..2 {
+        let mut cmd = sandbox.command(sandbox.bin_dir().join("ssh"));
+        cmd.arg("-V").env("MARK", "seen");
+        sandbox.run(&mut cmd);
+    }
+
+    assert_eq!(text(sandbox.record("invocations")), "V\nV\n");
+    for name in ["argv_V", "argv_V.2"] {
+        assert_eq!(sandbox.record_list(name), ["-V"], "{name}");
+    }
+    for name in ["env_V", "env_V.2"] {
+        assert!(sandbox.record_list(name).contains(&"MARK=seen".to_owned()));
+    }
+    assert_ne!(sandbox.record("pid_V"), sandbox.record("pid_V.2"));
+}
+
+#[test]
+fn a_connecting_run_writes_nothing_to_stdout_and_stderr() {
+    let sandbox = Sandbox::new();
+    let mut cmd = sandbox.command(sandbox.bin_dir().join("ssh"));
+    cmd.args(["-p", "22", "host"]);
+
+    let output = sandbox.run(&mut cmd);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty() && output.stderr.is_empty());
+}

@@ -77,6 +77,10 @@ fn sc125_row(setup: impl FnOnce(&Sandbox), env: &[(&str, &str)], code: i32, stdo
     assert_eq!(output.status.code(), Some(code), "{}", stderr_of(&output));
     assert_eq!(stdout_of(&output), expected);
     assert_no_secret_read(&sandbox);
+    assert!(
+        !common::invocations(&sandbox).contains(&"connect".to_owned()),
+        "explain must not start a connecting ssh"
+    );
 }
 
 fn router_rule_with(sandbox: &Sandbox, mode: StoreMode) {

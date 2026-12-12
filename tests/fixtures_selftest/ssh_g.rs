@@ -74,7 +74,8 @@ fn g_splits_the_destination_at_the_last_at_sign() {
 
 #[test]
 fn g_skips_every_option_that_takes_a_value_when_looking_for_the_destination() {
-    for option in "BbcDEeFIiJLlmOoPpQRSWw".chars() {
+    // Not `-Q`: with `-G` it answers the query and names no destination (C-21).
+    for option in "BbcDEeFIiJLlmOoPpRSWw".chars() {
         let sandbox = Sandbox::new();
         let flag = format!("-{option}");
         let mut cmd = ssh_g(&sandbox, &["-v", &flag, "value", "dest"]);
@@ -289,4 +290,46 @@ fn connection_records_the_descriptor_kinds_too() {
     sandbox.run(&mut cmd);
 
     assert_eq!(text(sandbox.record("fds")), "0 pipe\n1 pipe\n2 pipe\n");
+}
+
+#[test]
+fn g_reads_a_bare_two_letter_destination_as_the_destination_not_as_an_option() {
+    // `rm` would be taken for the value option `-m` if its missing leading `-` were not checked.
+    let sandbox = Sandbox::new();
+    let mut cmd = ssh_g(&sandbox, &["rm"]);
+
+    let output = stdout_of(sandbox.run(&mut cmd));
+
+    assert_eq!(output, "host rm\nuser fakeuser\nhostname rm\nport 22\n");
+}
+
+#[test]
+fn g_with_v_or_q_prints_no_user_and_no_hostname_line_and_exits_0() {
+    let rows: [(&[&str], &str); 3] = [
+        (&["-V"], ""),
+        (&["-V", "host"], ""),
+        (&["-Q", "cipher"], "aes128-ctr\n"),
+    ];
+    for (args, stdout) in rows {
+        let sandbox = Sandbox::new();
+        let mut cmd = ssh_g(&sandbox, args);
+
+        let output = sandbox.run(&mut cmd);
+
+        assert_eq!(output.status.code(), Some(0), "{args:?}");
+        assert_eq!(stdout_of(output), stdout, "{args:?}");
+        assert_eq!(g_count(&sandbox), 1, "{args:?}");
+    }
+}
+
+#[test]
+fn g_can_leave_out_both_the_user_and_the_hostname_line() {
+    let sandbox = Sandbox::new();
+    let mut cmd = ssh_g(&sandbox, &["a@h"]);
+    cmd.env("FAKE_SSH_G_OMIT", "both");
+
+    let output = sandbox.run(&mut cmd);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout_of(output), "host a@h\nport 22\n");
 }

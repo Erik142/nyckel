@@ -1,10 +1,14 @@
 //! Test double for OpenSSH `ssh`. Compiled, not a script, because BR-04 reads the executable
 //! path. Tests copy it to a temporary directory as `ssh` (or `ssh2`, `notssh`).
 //!
-//! `fake-ssh -V` (exactly one argument) prints `FAKE_SSH_VERSION` to stderr. `fake-ssh -G <args>`
+//! `fake-ssh -V` (exactly one argument) prints `FAKE_SSH_VERSION` to stderr. `fake-ssh -Q <arg>`
+//! (first argument `-Q`) prints `aes128-ctr` to stdout and starts nothing. `fake-ssh -G <args>`
 //! (first argument `-G`) prints the resolution of the destination in `<args>` (see below) and
 //! starts nothing. When `FAKE_SSH_RECORD_DIR` is set, every invocation appends one line to
-//! `invocations`: `V`, `G` or `connect`. Otherwise it records its invocation and then, in this
+//! `invocations`: `V`, `Q`, `G` or `connect`. A `V` or `Q` invocation also records `argv_V` /
+//! `argv_Q`, `env_V` / `env_Q` and `pid_V` / `pid_Q` (from the second one of that kind on with
+//! the suffix `.<n>`), so the last `-V` is the one that replaced ssh-pass after the version
+//! check; the names `argv`, `env` and `pid` mean "a connecting run" and stay absent. Otherwise it records its invocation and then, in this
 //! order: starts the child (if configured), runs askpass once per prompt. Configuration is
 //! through the environment (the `-G` knobs first, then the rest).
 //!
@@ -26,7 +30,10 @@
 //! - `FAKE_SSH_G_EXIT=<n>`: exit status (after the output). `FAKE_SSH_G_STDERR=<text>`: written
 //!   to stderr as it is (add the LF yourself), before anything else.
 //! - `FAKE_SSH_G_SLEEP_MS=<ms>`: sleep before the output.
-//! - `FAKE_SSH_G_OMIT=user|hostname`: leave that line out. `FAKE_SSH_G_EMPTY=user|hostname`:
+//! - `-G` with `-V` or `-Q` anywhere in the arguments (C-21): exit 0, no `user` and no
+//!   `hostname` line; stdout is empty for `-V` and `aes128-ctr` for `-Q`.
+//! - `FAKE_SSH_G_OMIT=user|hostname|both`: leave that line out (`both`: the `user` and the
+//!   `hostname` line, V2-A14). `FAKE_SSH_G_EMPTY=user|hostname`:
 //!   print `<key> ` with an empty value.
 //! - `FAKE_SSH_G_BIG=1`: after the lines, 2 MiB of `padding xxx...` lines on stdout.
 //! - `FAKE_SSH_G_KILL=1`: SIGKILL itself before any output.
@@ -354,12 +361,34 @@ fn log_invocation(dir: &Path, kind: &str) -> Result<(), String> {
     writeln!(file, "{kind}").map_err(failed)
 }
 
+/// How many invocations of `kind` (the one being logged included) the invocation log holds.
+fn count_invocations(dir: &Path, kind: &str) -> Result<usize, String> {
+    let log = std::fs::read_to_string(dir.join("invocations"))
+        .map_err(|e| format!("cannot read invocations: {e}"))?;
+    Ok(log.lines().filter(|line| *line == kind).count())
+}
+
+/// Logs and records a `-V` or `-Q` invocation: `argv_<kind>`, `env_<kind>` and `pid_<kind>`,
+/// with the suffix `.<n>` from the second invocation of that kind on. The names `argv` and `pid`
+/// stay for connecting runs.
+fn record_query(dir: &Path, kind: &str) -> Result<(), String> {
+    log_invocation(dir, kind)?;
+    let suffix = format!(
+        "_{kind}{}",
+        support::record_suffix(count_invocations(dir, kind)?)
+    );
+    let failed = |e: std::io::Error| format!("cannot record invocation: {e}");
+    support::record_argv_and_env_as(dir, &suffix).map_err(failed)?;
+    support::write_record(dir, &format!("pid{suffix}"), std::process::id().to_string())
+        .map_err(failed)
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     let record_dir = env::var_os("FAKE_SSH_RECORD_DIR");
     if args.len() == 1 && args[0] == "-V" {
         if let Some(dir) = &record_dir {
-            log_invocation(Path::new(dir), "V")?;
+            record_query(Path::new(dir), "V")?;
         }
         let version = env::var("FAKE_SSH_VERSION").unwrap_or_else(|_| DEFAULT_VERSION.into());
         eprintln!("{version}");
@@ -369,6 +398,11 @@ fn run() -> Result<(), String> {
     let dir = Path::new(&dir);
     if args.first().is_some_and(|a| a == "-G") {
         return resolution::run(dir, &args);
+    }
+    if args.first().is_some_and(|a| a == "-Q") {
+        record_query(dir, "Q")?;
+        print!("{}", support::QUERY_ANSWER);
+        return Ok(());
     }
     log_invocation(dir, "connect")?;
     apply_process_options(dir)?;

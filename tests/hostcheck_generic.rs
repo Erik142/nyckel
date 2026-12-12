@@ -144,7 +144,12 @@ struct Undeterminable {
     cause: &'static str,
 }
 
-const SC136_ROWS: [Undeterminable; 4] = [
+const SC136_ROWS: [Undeterminable; 5] = [
+    Undeterminable {
+        knobs: &[("FAKE_SSH_G_OMIT", "both")],
+        runner_args: &["admin@h"],
+        cause: "no user or hostname",
+    },
     Undeterminable {
         knobs: &[
             ("FAKE_SSH_G_EXIT", "255"),

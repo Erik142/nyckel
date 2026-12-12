@@ -86,16 +86,6 @@ fn pass_through_execs_the_checked_ssh_with_the_arguments_exactly_as_given() {
 }
 
 #[test]
-fn a_pass_through_exec_applies_no_askpass_environment() {
-    // R8: `replace_process` touches the environment only through `AskpassEnv::apply`; with no
-    // `AskpassEnv` the command carries no change at all.
-    let mut command = Command::new("/opt/bin/ssh");
-    command.args(["admin@h"]);
-
-    assert_eq!(env_of(&command), []);
-}
-
-#[test]
 fn missing_program_is_127_and_names_it() {
     let failure = exec_failure(OsStr::new("nosuch"), &io::ErrorKind::NotFound.into());
 
