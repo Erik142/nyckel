@@ -1,9 +1,11 @@
 //! `SSH_PASS_BINDING`: encoding, parsing and the binding rule (BR-31, BR-34, DN-12).
 //!
-//! Format: the character `1`, then per rule an LF, the entry name, a TAB and the pattern. Entry
-//! names hold no TAB or LF (BR-02) and patterns no control character (BR-28 f), so it is
-//! unambiguous. The value is at most 65536 + 2 x 1000 + 1 bytes because every pattern and entry
-//! name also occurs in the config file.
+//! Format: the version character, then per rule an LF, the entry name, a TAB and the pattern. The
+//! version is `2` when a rule is a CIDR rule (BR-39) and `1` otherwise, so that a reader that
+//! knows only `1` rejects data it would read wrongly (A-54). Entry names hold no TAB or LF
+//! (BR-02) and patterns no control character (BR-28 f), so it is unambiguous. The value is at
+//! most 65536 + 2 x 1000 + 1 bytes because every pattern and entry name also occurs in the config
+//! file.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -12,7 +14,8 @@ use super::{Rule, pattern};
 use crate::backend::EntryName;
 use crate::destination::Destination;
 
-const VERSION: char = '1';
+const GLOB_ONLY: char = '1';
+const WITH_CIDR: char = '2';
 
 /// The value does not follow DN-12 (BR-32 d: `invalid binding data`).
 #[derive(Debug, PartialEq, Eq)]
@@ -26,7 +29,15 @@ impl fmt::Display for InvalidBindingData {
 
 /// DN-12: the value for `SSH_PASS_BINDING`, rules in the given order.
 pub fn encode(rules: &[Rule]) -> String {
-    let mut value = String::from(VERSION);
+    let version = if rules
+        .iter()
+        .any(|rule| pattern::is_cidr_rule(&rule.pattern))
+    {
+        WITH_CIDR
+    } else {
+        GLOB_ONLY
+    };
+    let mut value = String::from(version);
     for rule in rules {
         value.push('\n');
         value.push_str(rule.entry.as_str());
@@ -36,15 +47,34 @@ pub fn encode(rules: &[Rule]) -> String {
     value
 }
 
-/// Parses a value written by `encode`. Rejects a value that does not start with `1`, a record
-/// without TAB, an entry name that violates BR-02 and a pattern that violates BR-28 f.
+/// Parses a value written by `encode`. Rejects a value that does not start with `1` or `2`, a
+/// record without TAB, an entry name that violates BR-02, a pattern that violates BR-28 f or BR-39
+/// a and b, and a CIDR rule in version `1` data (a 2.0 glob, A-54). Version `2` without a CIDR
+/// rule is accepted (DN-12).
 pub fn decode(value: &[u8]) -> Result<Vec<Rule>, InvalidBindingData> {
     let text = std::str::from_utf8(value).map_err(|_| InvalidBindingData)?;
-    let records = match text.strip_prefix(VERSION).ok_or(InvalidBindingData)? {
+    let mut chars = text.chars();
+    let allows_cidr = match chars.next() {
+        Some(GLOB_ONLY) => false,
+        Some(WITH_CIDR) => true,
+        _ => return Err(InvalidBindingData),
+    };
+    let records = match chars.as_str() {
         "" => return Ok(Vec::new()),
         rest => rest.strip_prefix('\n').ok_or(InvalidBindingData)?,
     };
-    records.split('\n').map(decode_record).collect()
+    let rules: Vec<Rule> = records
+        .split('\n')
+        .map(decode_record)
+        .collect::<Result<_, _>>()?;
+    if !allows_cidr
+        && rules
+            .iter()
+            .any(|rule| pattern::is_cidr_rule(&rule.pattern))
+    {
+        return Err(InvalidBindingData);
+    }
+    Ok(rules)
 }
 
 fn decode_record(record: &str) -> Result<Rule, InvalidBindingData> {
@@ -115,7 +145,7 @@ mod tests {
     fn decoding_rejects_every_malformed_value() {
         let cases: [&[u8]; 11] = [
             b"",
-            b"2\nr\tp",
+            b"3\nr\tp",
             b"0",
             b"1x",
             b"1\n",
@@ -129,6 +159,66 @@ mod tests {
         for value in cases {
             assert_eq!(decode(value), Err(InvalidBindingData), "{value:?}");
         }
+    }
+
+    // SC-174, rows in the order of the scenario.
+    #[test]
+    fn the_version_is_2_exactly_when_an_encoded_rule_is_a_cidr_rule() {
+        let cidr = rule("root@10.0.5.0/24", "router");
+
+        assert_eq!(
+            encode(std::slice::from_ref(&cidr)),
+            "2\nrouter\troot@10.0.5.0/24"
+        );
+        assert_eq!(
+            encode(&[cidr.clone(), rule("*", "other")]),
+            "2\nrouter\troot@10.0.5.0/24\nother\t*"
+        );
+        assert_eq!(
+            encode(&[rule("root@*.lab", "router")]),
+            "1\nrouter\troot@*.lab"
+        );
+        // mapping mode writes the rules up to the matched one: a later CIDR rule is not written
+        assert_eq!(encode(&[rule("*", "other")]), "1\nother\t*");
+        assert_eq!(encode(&[rule("a/b@h", "r")]), "1\nr\ta/b@h");
+    }
+
+    #[test]
+    fn a_cidr_rule_in_version_2_data_binds_numeric_addresses_only() {
+        let rules = decode(b"2\nrouter\troot@10.0.5.0/24").unwrap();
+
+        assert!(is_bound(
+            &rules,
+            &entry("router"),
+            &destination("root", "10.0.5.7")
+        ));
+        assert!(!is_bound(
+            &rules,
+            &entry("router"),
+            &destination("root", "10.0.5.7.attacker.example")
+        ));
+        assert_eq!(decode(encode(&rules).as_bytes()), Ok(rules));
+    }
+
+    #[test]
+    fn decoding_rejects_a_bad_range_a_cidr_rule_in_version_1_and_an_unknown_version() {
+        let cases: [&[u8]; 6] = [
+            b"2\nrouter\troot@10.0.5.7/24",
+            b"2\nrouter\t10.0.5.0/33",
+            b"2\nrouter\tdb/1",
+            b"1\nrouter\troot@10.0.5.0/24",
+            b"1\nrouter\tdb/1",
+            b"3\nrouter\troot@10.0.5.0/24",
+        ];
+        for value in cases {
+            assert_eq!(decode(value), Err(InvalidBindingData), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn version_2_without_a_cidr_rule_is_accepted() {
+        assert_eq!(decode(b"2\nr\t*.lab"), Ok(vec![rule("*.lab", "r")]));
+        assert_eq!(decode(b"2"), Ok(vec![]));
     }
 
     #[test]
