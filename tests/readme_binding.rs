@@ -113,6 +113,8 @@ fn readme_has_no_trusted_commands_only_heading_and_no_v0_2_promise() {
 fn br_37_names_the_exit_statuses_of_the_ssh_function() {
     let text = BR_37_SECTION;
 
-    assert!(text.contains("cases: 6 when `ssh` is not OpenSSH 8.4 or later, 10 when `config.toml`"));
+    assert!(
+        text.contains("cases: 6 when `ssh` is not OpenSSH 8.4 or later, 10 when `config.toml`")
+    );
     assert!(text.contains("is invalid, and 11 when"));
 }
