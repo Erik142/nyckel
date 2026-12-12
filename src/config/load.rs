@@ -45,10 +45,11 @@ pub(super) fn check_status(status: FileStatus, real_uid: u32) -> Result<(), &'st
 /// of the opened descriptor, and reads at most one byte more than the limit. `Ok(None)` is BR-28 a
 /// (the path does not exist); `Err` is the reason text of BR-28 g.
 pub(super) fn read_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    // std adds O_CLOEXEC. O_NONBLOCK keeps a FIFO from blocking the open.
+    // std adds O_CLOEXEC. O_NONBLOCK keeps a FIFO from blocking the open. O_NOCTTY keeps a
+    // terminal device named by the path from becoming our controlling terminal.
     let file = match OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)
     {
         Ok(file) => file,
