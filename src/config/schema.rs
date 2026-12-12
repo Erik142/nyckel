@@ -7,7 +7,7 @@ use std::ffi::OsStr;
 use toml_edit::{ImDocument, Item, Table};
 
 use super::pattern::{self, PatternProblem};
-use super::{MAX_RULES, Rule};
+use super::{MAX_MATCH_LEN, MAX_RULES, Rule};
 use crate::backend::EntryName;
 
 /// What a valid file holds.
@@ -96,7 +96,7 @@ fn check_hosts(item: &Item, key_line: usize, text: &str) -> Result<Hosts, Schema
         if index >= MAX_RULES {
             return Err(SchemaError::at(
                 header_line,
-                "more than 1000 [[host]] rules",
+                format!("more than {MAX_RULES} [[host]] rules"),
             ));
         }
         rules.push(check_rule(table, header_line, text)?);
@@ -131,9 +131,11 @@ fn match_pattern(item: &Item, line: usize) -> Result<String, SchemaError> {
         SchemaError::at(
             line,
             match problem {
-                PatternProblem::Empty => "'match' is empty",
-                PatternProblem::TooLong => "'match' is longer than 255 bytes",
-                PatternProblem::ControlCharacter => "'match' contains a control character",
+                PatternProblem::Empty => "'match' is empty".to_owned(),
+                PatternProblem::TooLong => format!("'match' is longer than {MAX_MATCH_LEN} bytes"),
+                PatternProblem::ControlCharacter => {
+                    "'match' contains a control character".to_owned()
+                }
             },
         )
     })?;

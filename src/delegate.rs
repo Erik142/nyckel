@@ -14,9 +14,6 @@ use crate::process_guard::{ProtectedLine, SignalGuard, install_failure};
 use crate::selfpath::resolves_to_self;
 use crate::tty::{Echo, Tty};
 
-/// Re-exported for the abort line (BR-13 a).
-pub use crate::display::display_one_line;
-
 /// SIGINT while the operator types a delegated answer is an abort, not a secret in flight
 /// (E-23): exit 1 instead of 130.
 const TERMINAL_SIGINT_STATUS: u8 = code::FAILURE;

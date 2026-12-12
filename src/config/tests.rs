@@ -283,6 +283,31 @@ fn no_entry_messages_follow_e52() {
     }
 }
 
+#[test]
+fn a_control_character_in_the_path_is_shown_in_display_form() {
+    // BR-21 h: the path is operator-controlled text on a terminal.
+    let path = PathBuf::from("/cfg/\x1b[2Jx/config.toml");
+    let d = destination("admin", "h");
+
+    let no_entry = Config::empty(Source::Read(path.clone())).no_entry(&d);
+    let missing = Config::empty(Source::Missing(path.clone())).no_entry(&d);
+    let broken = parse(b"[[host]]\nmatch = \"h\"\n", &path).unwrap_err();
+
+    assert_eq!(
+        no_entry.message,
+        "no entry for admin@h in /cfg/^[[2Jx/config.toml"
+    );
+    assert_eq!(
+        missing.message,
+        "no entry for admin@h in /cfg/^[[2Jx/config.toml (file not found)"
+    );
+    assert!(
+        broken.message.starts_with("/cfg/^[[2Jx/config.toml:"),
+        "{}",
+        broken.message
+    );
+}
+
 fn rule_entries(rules: &[Rule]) -> Vec<(&str, &str)> {
     rules
         .iter()

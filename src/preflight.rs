@@ -14,6 +14,8 @@ use crate::selfpath::is_executable_file;
 mod plan;
 mod probe;
 
+#[cfg(test)]
+pub(crate) use plan::HostCheck;
 pub use plan::{Plan, Trace};
 pub(crate) use probe::kill_group;
 use probe::{ProbeError, probe};

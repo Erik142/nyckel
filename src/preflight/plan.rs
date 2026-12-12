@@ -2,12 +2,13 @@
 //! BR-14 steps 2 to 5 decided. Exec, `--dry-run` and `explain` all read it, so they cannot
 //! disagree.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use super::{check_entry_exists, check_ssh};
+use super::{SshCheck, check_entry_exists, check_ssh};
 use crate::backend::{Backend, EntryName};
+use crate::cli::Target;
 use crate::config::{self, Config, Selection, binding_data};
 use crate::debug::DebugLog;
 use crate::destination::{self, Destination};
@@ -49,12 +50,6 @@ impl From<&Selection<'_>> for HostCheck {
 pub struct Plan {
     /// The `ssh` that passed the version check; the one to exec in plain and mapping mode.
     pub ssh: PathBuf,
-    /// Mapping mode only: the others do not ask `ssh -G`.
-    #[allow(
-        dead_code,
-        reason = "the report prints the trace lines, not this field; kept for later tasks"
-    )]
-    pub destination: Option<Destination>,
     pub entry: EntryName,
     pub host_check: HostCheck,
     /// `SSH_PASS_BINDING` for the target (FR-142, FR-168); `None` removes the variable (FR-143).
@@ -70,16 +65,58 @@ pub struct Trace {
     pub entry_checked: bool,
 }
 
-/// The debug log and the trace of one pre-flight run; a line goes to both.
+/// What the pre-flight reads from the process environment: `PATH` (BR-14 step 2) and the config
+/// file location (BR-25).
+struct Env {
+    path: Option<OsString>,
+    config_location: Option<PathBuf>,
+}
+
+impl Env {
+    fn of_process() -> Self {
+        Self {
+            path: std::env::var_os("PATH"),
+            config_location: config::location_from_env(),
+        }
+    }
+}
+
+/// The two `ssh` runs of the pre-flight (IO boundary: tests answer without spawning `ssh`).
+trait Probe {
+    /// Step 2 of BR-14: finds `ssh` in `path_var` and checks its version.
+    fn check_ssh(&self, path_var: Option<&OsStr>) -> Result<SshCheck, Failure>;
+    /// Step 4 of BR-14: `ssh -G` with `ssh` and `args`.
+    fn resolve(&self, ssh: &Path, args: &[OsString]) -> Result<Destination, Failure>;
+}
+
+/// The real `ssh`.
+struct Live;
+
+impl Probe for Live {
+    fn check_ssh(&self, path_var: Option<&OsStr>) -> Result<SshCheck, Failure> {
+        check_ssh(path_var)
+    }
+
+    fn resolve(&self, ssh: &Path, args: &[OsString]) -> Result<Destination, Failure> {
+        destination::resolve(ssh, args)
+    }
+}
+
+/// The debug log, the inputs and the trace of one pre-flight run; a line goes to both log and
+/// trace.
 struct Run<'a> {
     log: &'a DebugLog,
+    env: &'a Env,
+    probe: &'a dyn Probe,
     trace: Trace,
 }
 
 impl<'a> Run<'a> {
-    fn new(log: &'a DebugLog) -> Self {
+    fn new(log: &'a DebugLog, env: &'a Env, probe: &'a dyn Probe) -> Self {
         Self {
             log,
+            env,
+            probe,
             trace: Trace::default(),
         }
     }
@@ -94,17 +131,28 @@ impl<'a> Run<'a> {
     fn report_only(&mut self, text: &str) {
         self.trace.lines.push(text.to_owned());
     }
+
+    /// Step 2 of BR-14 with its debug line.
+    fn checked_ssh(&self) -> Result<PathBuf, Failure> {
+        let ssh = self.probe.check_ssh(self.env.path.as_deref())?;
+        self.log.line(&format!(
+            "ssh: {}: OpenSSH {}",
+            display_one_line(ssh.path.as_os_str()),
+            ssh.version
+        ));
+        Ok(ssh.path)
+    }
 }
 
-/// Step 2 of BR-14 with its debug line.
-fn checked_ssh(log: &DebugLog) -> Result<PathBuf, Failure> {
-    let ssh = check_ssh(std::env::var_os("PATH").as_deref())?;
-    log.line(&format!(
-        "ssh: {}: OpenSSH {}",
-        display_one_line(ssh.path.as_os_str()),
-        ssh.version
-    ));
-    Ok(ssh.path)
+/// Runs one planning step with a fresh `Run` on the process environment and the real `ssh`.
+fn traced(
+    log: &DebugLog,
+    plan_in: impl FnOnce(&mut Run<'_>) -> Result<Plan, Failure>,
+) -> (Result<Plan, Failure>, Trace) {
+    let env = Env::of_process();
+    let mut run = Run::new(log, &env, &Live);
+    let planned = plan_in(&mut run);
+    (planned, run.trace)
 }
 
 /// The entry, host check and binding data that BR-29 picks for a destination.
@@ -177,34 +225,45 @@ fn log_bindings(config: &Config, entry: &EntryName, run: &mut Run<'_>) -> usize 
 }
 
 impl Plan {
-    /// BR-14 for plain wrapper mode with `--pass` (steps 2 and 5): the config file is never
-    /// read (FR-132).
-    pub fn pass(entry: &EntryName, backend: &dyn Backend, log: &DebugLog) -> Result<Self, Failure> {
-        Self::pass_traced(entry, backend, log).0
-    }
-
-    /// `pass`, and the report lines determined on the way (also when it fails).
-    pub fn pass_traced(
+    /// BR-14 for a wrapper run: plain wrapper mode with `--pass` for an ssh target, generic mode
+    /// for another command. Also returns the report lines determined on the way (also when it
+    /// fails).
+    pub fn for_target(
+        target: &Target,
         entry: &EntryName,
         backend: &dyn Backend,
         log: &DebugLog,
     ) -> (Result<Self, Failure>, Trace) {
-        let mut run = Run::new(log);
-        let planned = Self::pass_in(entry, backend, &mut run);
-        (planned, run.trace)
+        traced(log, |run| match target {
+            Target::Ssh { .. } => Self::pass_in(entry, backend, run),
+            Target::Command { .. } => Self::generic_in(entry, backend, run),
+        })
     }
 
+    /// BR-14 for mapping mode: version check, config file, `ssh -G` with entry selection,
+    /// existence check. A failure at one step prevents all later steps; each step reached
+    /// writes its debug line (BR-35 a). Also returns the report lines determined on the way
+    /// (also when it fails).
+    pub fn mapping_traced(
+        ssh_args: &[OsString],
+        backend: &dyn Backend,
+        log: &DebugLog,
+    ) -> (Result<Self, Failure>, Trace) {
+        traced(log, |run| Self::mapping_in(ssh_args, backend, run))
+    }
+
+    /// Plain wrapper mode with `--pass` (steps 2 and 5): the config file is never read
+    /// (FR-132).
     fn pass_in(
         entry: &EntryName,
         backend: &dyn Backend,
         run: &mut Run<'_>,
     ) -> Result<Self, Failure> {
-        let ssh = checked_ssh(run.log)?;
+        let ssh = run.checked_ssh()?;
         run.log.line("config: not read (--pass)");
         run.line("rule: --pass".to_owned());
         Self {
             ssh,
-            destination: None,
             entry: entry.clone(),
             host_check: HostCheck::PassOption,
             binding: None,
@@ -212,46 +271,26 @@ impl Plan {
         .confirmed(backend, run)
     }
 
-    /// BR-14 for generic mode (steps 2, 3, 4, 5): some rule must name the entry (FR-141); the
-    /// target gets every rule as binding data (FR-142).
-    pub fn generic(
-        entry: &EntryName,
-        backend: &dyn Backend,
-        log: &DebugLog,
-    ) -> Result<Self, Failure> {
-        Self::generic_traced(entry, backend, log).0
-    }
-
-    /// `generic`, and the report lines determined on the way (also when it fails).
-    pub fn generic_traced(
-        entry: &EntryName,
-        backend: &dyn Backend,
-        log: &DebugLog,
-    ) -> (Result<Self, Failure>, Trace) {
-        let mut run = Run::new(log);
-        let planned = Self::generic_in(entry, backend, &mut run);
-        (planned, run.trace)
-    }
-
+    /// Generic mode (steps 2, 3, 4, 5): some rule must name the entry (FR-141); the target gets
+    /// every rule as binding data (FR-142).
     fn generic_in(
         entry: &EntryName,
         backend: &dyn Backend,
         run: &mut Run<'_>,
     ) -> Result<Self, Failure> {
-        let ssh = checked_ssh(run.log)?;
-        let location = config::location_from_env();
-        let config = config::load(location.as_deref())?;
+        let ssh = run.checked_ssh()?;
+        let location = run.env.config_location.as_deref();
+        let config = config::load(location)?;
         run.log.line(&format!("config: {}", config.summary()));
         run.report_only("rule: --pass");
         let bound = log_bindings(&config, entry, run);
         if bound == 0 {
             // FR-156: the entry is known, so the report names it; -v has no line for it here.
             run.report_only(&format!("entry: {entry}"));
-            return Err(bound_to_no_host(entry, location.as_deref()));
+            return Err(bound_to_no_host(entry, location));
         }
         Self {
             ssh,
-            destination: None,
             entry: entry.clone(),
             host_check: HostCheck::EachPrompt,
             binding: Some(binding_data::encode(config.rules())),
@@ -259,42 +298,19 @@ impl Plan {
         .confirmed(backend, run)
     }
 
-    /// BR-14 for mapping mode: version check, config file, `ssh -G` with entry selection,
-    /// existence check. A failure at one step prevents all later steps; each step reached
-    /// writes its debug line (BR-35 a).
-    pub fn mapping(
-        ssh_args: &[OsString],
-        backend: &dyn Backend,
-        log: &DebugLog,
-    ) -> Result<Self, Failure> {
-        Self::mapping_traced(ssh_args, backend, log).0
-    }
-
-    /// `mapping`, and the report lines determined on the way (also when it fails).
-    pub fn mapping_traced(
-        ssh_args: &[OsString],
-        backend: &dyn Backend,
-        log: &DebugLog,
-    ) -> (Result<Self, Failure>, Trace) {
-        let mut run = Run::new(log);
-        let planned = Self::mapping_in(ssh_args, backend, &mut run);
-        (planned, run.trace)
-    }
-
     fn mapping_in(
         ssh_args: &[OsString],
         backend: &dyn Backend,
         run: &mut Run<'_>,
     ) -> Result<Self, Failure> {
-        let ssh = checked_ssh(run.log)?;
-        let config = config::load(config::location_from_env().as_deref())?;
+        let ssh = run.checked_ssh()?;
+        let config = config::load(run.env.config_location.as_deref())?;
         run.log.line(&format!("config: {}", config.summary()));
-        let destination = destination::resolve(&ssh, ssh_args)?;
+        let destination = run.probe.resolve(&ssh, ssh_args)?;
         run.line(format!("destination: {destination}"));
         let choice = choose(&config, &destination, run)?;
         Self {
             ssh,
-            destination: Some(destination),
             entry: choice.entry,
             host_check: choice.host_check,
             binding: choice.binding,
@@ -313,40 +329,4 @@ impl Plan {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn host_check_text_follows_the_selection() {
-        // BR-36 item 6.
-        assert_eq!(HostCheck::EachPrompt.to_string(), "each password prompt");
-        assert_eq!(HostCheck::DefaultEntry.to_string(), "none (default entry)");
-        assert_eq!(HostCheck::PassOption.to_string(), "none (--pass)");
-    }
-
-    #[test]
-    fn refusal_names_the_entry_and_the_path() {
-        let entry = EntryName::parse(std::ffi::OsStr::new("router")).unwrap();
-
-        let failure = bound_to_no_host(&entry, Some(Path::new("/c/config.toml")));
-
-        assert_eq!(failure.code, 9);
-        assert_eq!(
-            failure.message,
-            "entry 'router' is bound to no host in /c/config.toml"
-        );
-    }
-
-    #[test]
-    fn refusal_without_a_location_says_so() {
-        let entry = EntryName::parse(std::ffi::OsStr::new("router")).unwrap();
-
-        let failure = bound_to_no_host(&entry, None);
-
-        assert_eq!(failure.code, 9);
-        assert_eq!(
-            failure.message,
-            "entry 'router' is bound to no host: no config file location"
-        );
-    }
-}
+mod tests;

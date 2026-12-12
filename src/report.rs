@@ -120,10 +120,7 @@ pub fn dry_run_wrapper(
     backend: &dyn Backend,
 ) -> Result<(), Failure> {
     let log = DebugLog::new(options.verbose);
-    let (outcome, trace) = match target {
-        Target::Ssh { .. } => Plan::pass_traced(entry, backend, &log),
-        Target::Command { .. } => Plan::generic_traced(entry, backend, &log),
-    };
+    let (outcome, trace) = Plan::for_target(&target, entry, backend, &log);
     dry_run(&trace, backend, outcome, target)
 }
 
@@ -137,3 +134,6 @@ pub fn dry_run_mapping(
     let (outcome, trace) = Plan::mapping_traced(&ssh_args, backend, &log);
     dry_run(&trace, backend, outcome, Target::Ssh { args: ssh_args })
 }
+
+#[cfg(test)]
+mod tests;

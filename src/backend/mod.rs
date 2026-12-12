@@ -112,15 +112,12 @@ pub trait Backend {
     fn delete(&self, entry: &EntryName) -> Result<(), BackendError>;
     fn list(&self) -> Result<Vec<String>, BackendError>;
 
-    /// Name shown on the `backend:` line of the report (BR-36 item 7). Defaults for stand-ins
-    /// that do not name a store.
+    /// Name shown on the `backend:` line of the report (BR-36 item 7).
     #[allow(
         dead_code,
         reason = "the binary reports it; test crates that include this file alone do not"
     )]
-    fn label(&self) -> &'static str {
-        "unknown"
-    }
+    fn label(&self) -> &'static str;
 }
 
 /// Name of the variable that selects the fake backend (test builds only).

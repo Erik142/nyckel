@@ -51,6 +51,9 @@ impl Backend for Stub {
     fn list(&self) -> Result<Vec<String>, BackendError> {
         unreachable!()
     }
+    fn label(&self) -> &'static str {
+        "stub"
+    }
 }
 
 /// Writer that counts calls, to prove the answer is delivered in one write.

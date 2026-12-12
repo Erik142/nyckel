@@ -17,14 +17,10 @@ use crate::config::Rule;
 use crate::config::binding_data;
 use crate::destination::{self, Destination};
 use crate::display::{display_one_line, text_one_line};
-use crate::error::Failure;
 use crate::procinfo::args::{self, ArgsError};
 use crate::procinfo::{self, Pid};
 use crate::records::{RecordLookup, RecordStore};
 
-/// Start of the message of a failed `ssh -G` (`destination::resolve`); the rest is the cause of
-/// BR-27 d, which BR-32 d repeats.
-const RESOLVE_PREFIX: &str = "cannot resolve the destination with ssh -G: ";
 const NO_BINDING_DATA: &str = "no binding data";
 
 /// What the host check decided for a password prompt of a requester for which BR-04 a to f hold.
@@ -61,15 +57,8 @@ impl Target for Live {
     }
 
     fn resolve(&self, ssh: &Path, args: &[OsString]) -> Result<Destination, String> {
-        destination::resolve(ssh, args).map_err(resolve_cause)
+        destination::lookup(ssh, args)
     }
-}
-
-fn resolve_cause(failure: Failure) -> String {
-    failure
-        .message
-        .strip_prefix(RESOLVE_PREFIX)
-        .map_or(failure.message.clone(), str::to_owned)
 }
 
 /// The destination of R and the binding data it is judged against.

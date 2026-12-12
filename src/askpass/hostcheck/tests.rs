@@ -96,6 +96,9 @@ impl Backend for Reads {
     fn list(&self) -> Result<Vec<String>, BackendError> {
         unreachable!()
     }
+    fn label(&self) -> &'static str {
+        "stub"
+    }
 }
 
 pub(super) struct World {
@@ -368,10 +371,10 @@ fn a_failed_ssh_g_is_undeterminable_with_its_cause() {
 }
 
 #[test]
-fn the_cause_of_a_real_failed_ssh_g_loses_the_message_prefix() {
-    let failure = destination::resolve(Path::new("/nonexistent/ssh"), &[]).unwrap_err();
-
-    let cause = resolve_cause(failure);
+fn the_cause_of_a_real_failed_ssh_g_has_no_message_prefix() {
+    let cause = Live
+        .resolve(Path::new("/nonexistent/ssh"), &[])
+        .unwrap_err();
 
     assert!(!cause.starts_with("cannot resolve"), "{cause}");
     assert!(cause.contains("No such file"), "{cause}");

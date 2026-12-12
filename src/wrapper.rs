@@ -170,11 +170,7 @@ fn exec_plan(plan: Plan, target: Target, options: Options, log: &DebugLog) -> Fa
 /// when that fails.
 pub fn exec(options: Options, entry: &EntryName, target: Target, backend: &dyn Backend) -> Failure {
     let log = DebugLog::new(options.verbose);
-    let planned = match target {
-        Target::Ssh { .. } => Plan::pass(entry, backend, &log),
-        Target::Command { .. } => Plan::generic(entry, backend, &log),
-    };
-    match planned {
+    match Plan::for_target(&target, entry, backend, &log).0 {
         Ok(plan) => exec_plan(plan, target, options, &log),
         Err(failure) => failure,
     }
@@ -184,7 +180,7 @@ pub fn exec(options: Options, entry: &EntryName, target: Target, backend: &dyn B
 /// `ssh`. Returns only when that fails.
 pub fn exec_mapping(options: Options, ssh_args: Vec<OsString>, backend: &dyn Backend) -> Failure {
     let log = DebugLog::new(options.verbose);
-    match Plan::mapping(&ssh_args, backend, &log) {
+    match Plan::mapping_traced(&ssh_args, backend, &log).0 {
         Ok(plan) => exec_plan(plan, Target::Ssh { args: ssh_args }, options, &log),
         Err(failure) => failure,
     }

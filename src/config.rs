@@ -2,10 +2,6 @@
 //!
 //! Submodules: `load` (open, file status, size; DN-15), `schema` (UTF-8, TOML, schema with line
 //! numbers), `pattern` (BR-30, FR-171) and `binding_data` (BR-31, BR-34, DN-12).
-#![allow(
-    dead_code,
-    reason = "the explain command, the host check and the binding writer use the rest later"
-)]
 
 pub mod binding_data;
 mod load;
@@ -17,12 +13,6 @@ mod tests;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-
-#[allow(
-    unused_imports,
-    reason = "the explain command and the debug lines use it later"
-)]
-pub use pattern::needs_wildcard_warning;
 
 use crate::backend::EntryName;
 use crate::destination::Destination;
@@ -219,10 +209,11 @@ impl Config {
 
     /// E-52: no entry for the destination. Exit 9.
     pub fn no_entry(&self, destination: &Destination) -> Failure {
+        let shown = |path: &Path| display::display_one_line(path.as_os_str());
         let tail = match &self.source {
             Source::NoLocation => ": no config file location".to_owned(),
-            Source::Missing(path) => format!(" in {} (file not found)", path.display()),
-            Source::Read(path) => format!(" in {}", path.display()),
+            Source::Missing(path) => format!(" in {} (file not found)", shown(path)),
+            Source::Read(path) => format!(" in {}", shown(path)),
         };
         Failure::new(
             code::NO_ENTRY_FOR_DESTINATION,
@@ -233,9 +224,10 @@ impl Config {
 
 /// BR-28 g: `<path>:<line>: <reason>` or `<path>: <reason>`. The reason never holds file content.
 fn file_failure(path: &Path, line: Option<usize>, reason: &str) -> Failure {
+    let shown = display::display_one_line(path.as_os_str());
     let message = match line {
-        Some(line) => format!("{}:{line}: {reason}", path.display()),
-        None => format!("{}: {reason}", path.display()),
+        Some(line) => format!("{shown}:{line}: {reason}"),
+        None => format!("{shown}: {reason}"),
     };
     Failure::new(code::CONFIG_ERROR, message)
 }

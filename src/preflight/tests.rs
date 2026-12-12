@@ -143,6 +143,9 @@ impl Backend for ExistsOnly {
     fn list(&self) -> Result<Vec<String>, BackendError> {
         unreachable!("pre-flight must not list")
     }
+    fn label(&self) -> &'static str {
+        "stub"
+    }
 }
 
 fn router() -> EntryName {
