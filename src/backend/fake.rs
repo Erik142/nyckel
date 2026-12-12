@@ -162,4 +162,8 @@ impl Backend for FakeBackend {
             Ok(s.items.iter().map(|i| i.name.clone()).collect())
         })
     }
+
+    fn label(&self) -> &'static str {
+        "test"
+    }
 }

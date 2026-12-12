@@ -103,9 +103,7 @@ pub enum Mode {
     },
     /// `explain` accepts `-v` only (BR-26 d).
     Explain {
-        #[allow(dead_code, reason = "read by the explain command, a later task")]
         verbose: bool,
-        #[allow(dead_code, reason = "read by the explain command, a later task")]
         ssh_args: Vec<OsString>,
     },
     Management(MgmtCommand),

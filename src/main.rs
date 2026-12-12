@@ -28,22 +28,13 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
 
-use cli::{Mode, Options};
+use cli::Mode;
 use error::Failure;
 
 fn print_stdout(text: &str) -> Result<(), Failure> {
     std::io::stdout()
         .write_all(text.as_bytes())
         .map_err(|e| Failure::general(format!("cannot write to stdout: {e}")))
-}
-
-/// `--dry-run` has no report yet; running the program instead would break the promise of the
-/// option, so it stops here.
-fn reject_dry_run(options: Options) -> Result<(), Failure> {
-    if options.dry_run {
-        return Err(Failure::general("--dry-run is not available yet"));
-    }
-    Ok(())
 }
 
 fn run(mode: Mode) -> Result<(), Failure> {
@@ -55,23 +46,22 @@ fn run(mode: Mode) -> Result<(), Failure> {
             entry,
             target,
         } => {
-            reject_dry_run(options)?;
-            Err(wrapper::exec(
-                options,
-                &entry,
-                target,
-                backend::open().as_ref(),
-            ))
+            let backend = backend::open();
+            if options.dry_run {
+                return report::dry_run_wrapper(options, &entry, target, backend.as_ref());
+            }
+            Err(wrapper::exec(options, &entry, target, backend.as_ref()))
         }
         Mode::Mapping { options, ssh_args } => {
-            reject_dry_run(options)?;
-            Err(wrapper::exec_mapping(
-                options,
-                ssh_args,
-                backend::open().as_ref(),
-            ))
+            let backend = backend::open();
+            if options.dry_run {
+                return report::dry_run_mapping(options, ssh_args, backend.as_ref());
+            }
+            Err(wrapper::exec_mapping(options, ssh_args, backend.as_ref()))
         }
-        Mode::Explain { .. } => Err(Failure::general("explain is not available yet")),
+        Mode::Explain { verbose, ssh_args } => {
+            explain::run(verbose, &ssh_args, backend::open().as_ref())
+        }
         Mode::Askpass { entry, prompt } => askpass::run(&entry, &prompt, backend::open().as_ref()),
         Mode::Management(command) => mgmt::run(command, backend::open().as_ref()),
     }

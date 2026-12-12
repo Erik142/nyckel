@@ -14,7 +14,7 @@ use crate::selfpath::is_executable_file;
 mod plan;
 mod probe;
 
-pub use plan::Plan;
+pub use plan::{Plan, Trace};
 pub(crate) use probe::kill_group;
 use probe::{ProbeError, probe};
 

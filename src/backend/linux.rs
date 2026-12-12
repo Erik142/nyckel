@@ -127,6 +127,10 @@ impl Backend for SecretService {
     fn list(&self) -> Result<Vec<String>, BackendError> {
         with_collection(list_names)
     }
+
+    fn label(&self) -> &'static str {
+        "Secret Service"
+    }
 }
 
 fn read_secret<'a>(c: &'a Collection<'a>, entry: &EntryName) -> Result<Secret, BackendError> {

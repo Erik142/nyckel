@@ -50,13 +50,50 @@ pub struct Plan {
     /// The `ssh` that passed the version check; the one to exec in plain and mapping mode.
     pub ssh: PathBuf,
     /// Mapping mode only: the others do not ask `ssh -G`.
-    #[allow(dead_code, reason = "read by --dry-run and explain, a later task")]
+    #[allow(
+        dead_code,
+        reason = "the report prints the trace lines, not this field; kept for later tasks"
+    )]
     pub destination: Option<Destination>,
     pub entry: EntryName,
-    #[allow(dead_code, reason = "read by --dry-run and explain, a later task")]
     pub host_check: HostCheck,
     /// `SSH_PASS_BINDING` for the target (FR-142, FR-168); `None` removes the variable (FR-143).
     pub binding: Option<String>,
+}
+
+/// What the pre-flight determined before it ended, as the `key: value` lines of BR-36 items 1
+/// to 6 (display form). `explain` and `--dry-run` print them, so they cannot disagree with `-v`.
+#[derive(Debug, Default)]
+pub struct Trace {
+    pub lines: Vec<String>,
+    /// The existence check (step 5) ran, so BR-36 items 7 and 8 are known.
+    pub entry_checked: bool,
+}
+
+/// The debug log and the trace of one pre-flight run; a line goes to both.
+struct Run<'a> {
+    log: &'a DebugLog,
+    trace: Trace,
+}
+
+impl<'a> Run<'a> {
+    fn new(log: &'a DebugLog) -> Self {
+        Self {
+            log,
+            trace: Trace::default(),
+        }
+    }
+
+    /// A debug line that is also a report line.
+    fn line(&mut self, text: String) {
+        self.log.line(&text);
+        self.trace.lines.push(text);
+    }
+
+    /// A report line that has no debug line.
+    fn report_only(&mut self, text: &str) {
+        self.trace.lines.push(text.to_owned());
+    }
 }
 
 /// Step 2 of BR-14 with its debug line.
@@ -78,13 +115,19 @@ struct Choice {
 }
 
 /// BR-29 with its debug lines; E-52 when no rule and no default apply.
-fn choose(config: &Config, destination: &Destination, log: &DebugLog) -> Result<Choice, Failure> {
-    let selection = config
-        .select(destination)
-        .ok_or_else(|| config.no_entry(destination))?;
-    log.line(&format!("rule: {}", config.rule_text(&selection)));
+fn choose(
+    config: &Config,
+    destination: &Destination,
+    run: &mut Run<'_>,
+) -> Result<Choice, Failure> {
+    let Some(selection) = config.select(destination) else {
+        run.report_only("rule: none");
+        run.report_only("entry: none");
+        return Err(config.no_entry(destination));
+    };
+    run.line(format!("rule: {}", config.rule_text(&selection)));
     if let Some(warning) = config.warning_text(&selection) {
-        log.line(&warning);
+        run.line(warning);
     }
     let binding = match selection {
         Selection::Rule { .. } => Some(binding_data::encode(config.rules_through(&selection))),
@@ -111,7 +154,7 @@ fn bound_to_no_host(entry: &EntryName, location: Option<&Path>) -> Failure {
 
 /// The `binding:` debug lines (BR-35 a 4), one per rule naming `entry`, each followed by its
 /// warning. Returns how many rules name it.
-fn log_bindings(config: &Config, entry: &EntryName, log: &DebugLog) -> usize {
+fn log_bindings(config: &Config, entry: &EntryName, run: &mut Run<'_>) -> usize {
     let naming = config
         .rules()
         .iter()
@@ -120,14 +163,15 @@ fn log_bindings(config: &Config, entry: &EntryName, log: &DebugLog) -> usize {
     let mut count = 0;
     for (index, rule) in naming {
         let selection = Selection::Rule { index, rule };
-        log.line(&format!("binding: {}", config.rule_text(&selection)));
+        run.line(format!("binding: {}", config.rule_text(&selection)));
         if let Some(warning) = config.warning_text(&selection) {
-            log.line(&warning);
+            run.line(warning);
         }
         count += 1;
     }
     if count == 0 {
-        log.line("binding: none");
+        // BR-35 a 4 debug line only: BR-36 has no `binding:` line without a rule.
+        run.log.line("binding: none");
     }
     count
 }
@@ -136,9 +180,28 @@ impl Plan {
     /// BR-14 for plain wrapper mode with `--pass` (steps 2 and 5): the config file is never
     /// read (FR-132).
     pub fn pass(entry: &EntryName, backend: &dyn Backend, log: &DebugLog) -> Result<Self, Failure> {
-        let ssh = checked_ssh(log)?;
-        log.line("config: not read (--pass)");
-        log.line("rule: --pass");
+        Self::pass_traced(entry, backend, log).0
+    }
+
+    /// `pass`, and the report lines determined on the way (also when it fails).
+    pub fn pass_traced(
+        entry: &EntryName,
+        backend: &dyn Backend,
+        log: &DebugLog,
+    ) -> (Result<Self, Failure>, Trace) {
+        let mut run = Run::new(log);
+        let planned = Self::pass_in(entry, backend, &mut run);
+        (planned, run.trace)
+    }
+
+    fn pass_in(
+        entry: &EntryName,
+        backend: &dyn Backend,
+        run: &mut Run<'_>,
+    ) -> Result<Self, Failure> {
+        let ssh = checked_ssh(run.log)?;
+        run.log.line("config: not read (--pass)");
+        run.line("rule: --pass".to_owned());
         Self {
             ssh,
             destination: None,
@@ -146,7 +209,7 @@ impl Plan {
             host_check: HostCheck::PassOption,
             binding: None,
         }
-        .confirmed(backend, log)
+        .confirmed(backend, run)
     }
 
     /// BR-14 for generic mode (steps 2, 3, 4, 5): some rule must name the entry (FR-141); the
@@ -156,11 +219,34 @@ impl Plan {
         backend: &dyn Backend,
         log: &DebugLog,
     ) -> Result<Self, Failure> {
-        let ssh = checked_ssh(log)?;
+        Self::generic_traced(entry, backend, log).0
+    }
+
+    /// `generic`, and the report lines determined on the way (also when it fails).
+    pub fn generic_traced(
+        entry: &EntryName,
+        backend: &dyn Backend,
+        log: &DebugLog,
+    ) -> (Result<Self, Failure>, Trace) {
+        let mut run = Run::new(log);
+        let planned = Self::generic_in(entry, backend, &mut run);
+        (planned, run.trace)
+    }
+
+    fn generic_in(
+        entry: &EntryName,
+        backend: &dyn Backend,
+        run: &mut Run<'_>,
+    ) -> Result<Self, Failure> {
+        let ssh = checked_ssh(run.log)?;
         let location = config::location_from_env();
         let config = config::load(location.as_deref())?;
-        log.line(&format!("config: {}", config.summary()));
-        if log_bindings(&config, entry, log) == 0 {
+        run.log.line(&format!("config: {}", config.summary()));
+        run.report_only("rule: --pass");
+        let bound = log_bindings(&config, entry, run);
+        if bound == 0 {
+            // FR-156: the entry is known, so the report names it; -v has no line for it here.
+            run.report_only(&format!("entry: {entry}"));
             return Err(bound_to_no_host(entry, location.as_deref()));
         }
         Self {
@@ -170,7 +256,7 @@ impl Plan {
             host_check: HostCheck::EachPrompt,
             binding: Some(binding_data::encode(config.rules())),
         }
-        .confirmed(backend, log)
+        .confirmed(backend, run)
     }
 
     /// BR-14 for mapping mode: version check, config file, `ssh -G` with entry selection,
@@ -181,12 +267,31 @@ impl Plan {
         backend: &dyn Backend,
         log: &DebugLog,
     ) -> Result<Self, Failure> {
-        let ssh = checked_ssh(log)?;
+        Self::mapping_traced(ssh_args, backend, log).0
+    }
+
+    /// `mapping`, and the report lines determined on the way (also when it fails).
+    pub fn mapping_traced(
+        ssh_args: &[OsString],
+        backend: &dyn Backend,
+        log: &DebugLog,
+    ) -> (Result<Self, Failure>, Trace) {
+        let mut run = Run::new(log);
+        let planned = Self::mapping_in(ssh_args, backend, &mut run);
+        (planned, run.trace)
+    }
+
+    fn mapping_in(
+        ssh_args: &[OsString],
+        backend: &dyn Backend,
+        run: &mut Run<'_>,
+    ) -> Result<Self, Failure> {
+        let ssh = checked_ssh(run.log)?;
         let config = config::load(config::location_from_env().as_deref())?;
-        log.line(&format!("config: {}", config.summary()));
+        run.log.line(&format!("config: {}", config.summary()));
         let destination = destination::resolve(&ssh, ssh_args)?;
-        log.line(&format!("destination: {destination}"));
-        let choice = choose(&config, &destination, log)?;
+        run.line(format!("destination: {destination}"));
+        let choice = choose(&config, &destination, run)?;
         Self {
             ssh,
             destination: Some(destination),
@@ -194,13 +299,14 @@ impl Plan {
             host_check: choice.host_check,
             binding: choice.binding,
         }
-        .confirmed(backend, log)
+        .confirmed(backend, run)
     }
 
     /// Step 5 of BR-14 after the `entry:` and `host check:` debug lines.
-    fn confirmed(self, backend: &dyn Backend, log: &DebugLog) -> Result<Self, Failure> {
-        log.line(&format!("entry: {}", self.entry));
-        log.line(&format!("host check: {}", self.host_check));
+    fn confirmed(self, backend: &dyn Backend, run: &mut Run<'_>) -> Result<Self, Failure> {
+        run.line(format!("entry: {}", self.entry));
+        run.line(format!("host check: {}", self.host_check));
+        run.trace.entry_checked = true;
         check_entry_exists(&self.entry, backend)?;
         Ok(self)
     }

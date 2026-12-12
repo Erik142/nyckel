@@ -107,7 +107,7 @@ impl AskpassEnv {
 
 /// Program and arguments to exec for `target` (FR-56, FR-57). `ssh` is the executable that
 /// passed the version check.
-fn program_and_args(target: Target, ssh: PathBuf) -> (OsString, Vec<OsString>) {
+pub(crate) fn program_and_args(target: Target, ssh: PathBuf) -> (OsString, Vec<OsString>) {
     match target {
         Target::Ssh { args } => {
             let mut full: Vec<OsString> = vec!["-o".into(), "NumberOfPasswordPrompts=1".into()];
@@ -133,7 +133,7 @@ fn exec_failure(program: &OsStr, error: &io::Error) -> Failure {
 /// The words of the command as the `exec:` debug line shows them: a word that is empty or holds
 /// a space, TAB, `"`, `'` or `\` is enclosed in `"`, with `"` and `\` preceded by `\` (BR-36
 /// item 9), in display form (BR-21 h).
-fn command_words(program: &OsStr, args: &[OsString]) -> String {
+pub(crate) fn command_words(program: &OsStr, args: &[OsString]) -> String {
     let quote = |word: &OsStr| {
         let shown = display_one_line(word);
         if shown.is_empty() || shown.contains([' ', '\t', '"', '\'', '\\']) {
