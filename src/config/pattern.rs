@@ -1,16 +1,33 @@
 //! Patterns of `match` (BR-28 f, BR-30) and the wildcard warning predicate (FR-171).
 
 use super::MAX_MATCH_LEN;
+use super::cidr::{self, RangeProblem};
 
-/// Why a `match` value is not a valid pattern (BR-28 f).
+pub(super) use super::cidr::is_cidr_rule;
+
+/// Why a `match` value is not a valid pattern (BR-28 f, BR-39 a, b).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PatternProblem {
     Empty,
     TooLong,
     ControlCharacter,
+    NotAnAddressRange,
+    InvalidPrefixLength,
+    HostBitsSet,
 }
 
-/// BR-28 f: 1 to 255 bytes, no control character (U+0000 to U+001F, U+007F).
+impl From<RangeProblem> for PatternProblem {
+    fn from(problem: RangeProblem) -> Self {
+        match problem {
+            RangeProblem::NotAnAddressRange => Self::NotAnAddressRange,
+            RangeProblem::InvalidPrefixLength => Self::InvalidPrefixLength,
+            RangeProblem::HostBitsSet => Self::HostBitsSet,
+        }
+    }
+}
+
+/// BR-28 f: 1 to 255 bytes, no control character (U+0000 to U+001F, U+007F), and a host part
+/// with `/` is a valid address range (BR-39 a, b).
 pub(super) fn validate(pattern: &str) -> Result<(), PatternProblem> {
     if pattern.is_empty() {
         Err(PatternProblem::Empty)
@@ -18,26 +35,31 @@ pub(super) fn validate(pattern: &str) -> Result<(), PatternProblem> {
         Err(PatternProblem::TooLong)
     } else if pattern.chars().any(|c| c < ' ' || c == '\u{7f}') {
         Err(PatternProblem::ControlCharacter)
+    } else if is_cidr_rule(pattern) {
+        cidr::validate_host_part(cidr::host_part(pattern)).map_err(PatternProblem::from)
     } else {
         Ok(())
     }
 }
 
-/// BR-30: whether `pattern` matches the destination. The user is compared case-sensitively,
-/// the hostname ASCII-case-insensitively. Bytes that are not UTF-8 match no pattern.
+/// BR-30, BR-39 d: whether `pattern` matches the destination. The user is compared
+/// case-sensitively, the hostname ASCII-case-insensitively; the host part of a CIDR rule matches
+/// numeric addresses only. Bytes that are not UTF-8 match no pattern.
 pub(super) fn matches(pattern: &str, user: &[u8], hostname: &[u8]) -> bool {
     let (Ok(user), Ok(hostname)) = (std::str::from_utf8(user), std::str::from_utf8(hostname))
     else {
         return false;
     };
-    let host_matches =
-        |host_pattern: &str| glob(host_pattern, hostname, |a, b| a.eq_ignore_ascii_case(b));
-    match pattern.rsplit_once('@') {
-        Some((user_pattern, host_pattern)) => {
-            glob(user_pattern, user, |a, b| a == b) && host_matches(host_pattern)
-        }
-        None => host_matches(pattern),
-    }
+    let (user_pattern, host_pattern) = match pattern.rsplit_once('@') {
+        Some((user_pattern, host_pattern)) => (Some(user_pattern), host_pattern),
+        None => (None, pattern),
+    };
+    let host_matches = if host_pattern.contains('/') {
+        cidr::host_matches(host_pattern, hostname)
+    } else {
+        glob(host_pattern, hostname, |a, b| a.eq_ignore_ascii_case(b))
+    };
+    host_matches && user_pattern.is_none_or(|p| glob(p, user, |a, b| a == b))
 }
 
 /// `*` matches any sequence, `?` one character, everything else itself (`same`), whole string.
@@ -71,6 +93,10 @@ fn glob(pattern: &str, text: &str, same: fn(&char, &char) -> bool) -> bool {
 /// FR-171: the host pattern has a character other than `*` and a `*` that is not directly
 /// followed by `.` (a `*` at the end counts), so it can match hostnames of other domains.
 pub fn needs_wildcard_warning(pattern: &str) -> bool {
+    // A CIDR rule matches no name, so there is nothing to warn about (A-53).
+    if is_cidr_rule(pattern) {
+        return false;
+    }
     let host_pattern: Vec<char> = pattern
         .rsplit_once('@')
         .map_or(pattern, |(_, host)| host)
@@ -117,6 +143,65 @@ mod tests {
                 "{pattern} {user:?} {host:?}"
             );
         }
+    }
+
+    // SC-168, user and hostname rows (the host-part rows are in cidr.rs).
+    #[test]
+    fn cidr_rules_match_the_user_as_a_case_sensitive_glob() {
+        let rows: [(&str, &[u8], &[u8], bool); 6] = [
+            ("root@10.0.5.0/24", b"root", b"10.0.5.7", true),
+            ("root@10.0.5.0/24", b"admin", b"10.0.5.7", false),
+            ("root@10.0.5.0/24", b"Root", b"10.0.5.7", false),
+            ("*@10.0.5.0/24", b"x", b"10.0.5.255", true),
+            ("10.0.5.0/24", b"x", b"10.0.5.0", true),
+            (
+                "root@10.0.5.0/24",
+                b"root",
+                b"10.0.5.7.attacker.example",
+                false,
+            ),
+        ];
+        for (pattern, user, host, expected) in rows {
+            assert_eq!(
+                matches(pattern, user, host),
+                expected,
+                "{pattern} {user:?} {host:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_slash_in_the_user_part_only_is_still_a_glob_rule() {
+        assert!(matches("a/b@h", b"a/b", b"h"));
+        assert!(!matches("a/b@h", b"a", b"h"));
+        assert!(matches("a/*@10.0.0.*", b"a/x", b"10.0.0.7"));
+    }
+
+    #[test]
+    fn a_host_part_with_a_slash_is_never_matched_as_a_glob() {
+        // validated rules never get here, but matching must not fall back to the glob
+        assert!(!matches("h/1", b"u", b"h/1"));
+        assert!(!matches("10.0.5.0/24", b"u", b"10.0.5.0/24"));
+    }
+
+    #[test]
+    fn a_hostname_that_is_not_utf8_matches_no_cidr_rule() {
+        assert!(!matches("0.0.0.0/0", b"u", b"1.2.3.4\xff"));
+    }
+
+    #[test]
+    fn validate_reports_the_cidr_problem_of_the_host_part() {
+        assert_eq!(validate("root@10.0.5.0/24"), Ok(()));
+        assert_eq!(
+            validate("root@10.0.5.7/24"),
+            Err(PatternProblem::HostBitsSet)
+        );
+        assert_eq!(
+            validate("10.0.5.0/33"),
+            Err(PatternProblem::InvalidPrefixLength)
+        );
+        assert_eq!(validate("a/b@db/1"), Err(PatternProblem::NotAnAddressRange));
+        assert_eq!(validate("a/b@h"), Ok(()));
     }
 
     #[test]
@@ -178,6 +263,18 @@ mod tests {
         ];
         for (pattern, expected) in cases {
             assert_eq!(needs_wildcard_warning(pattern), expected, "{pattern}");
+        }
+    }
+
+    #[test]
+    fn a_cidr_rule_gets_no_warning() {
+        for pattern in [
+            "*@10.0.5.0/24",
+            "10.0.5.0/24",
+            "root@::/0",
+            "a*b@2001:db8::/32",
+        ] {
+            assert!(!needs_wildcard_warning(pattern), "{pattern}");
         }
     }
 

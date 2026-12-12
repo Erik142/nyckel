@@ -4,6 +4,7 @@
 //! numbers), `pattern` (BR-30, FR-171) and `binding_data` (BR-31, BR-34, DN-12).
 
 pub mod binding_data;
+mod cidr;
 mod load;
 mod pattern;
 mod schema;

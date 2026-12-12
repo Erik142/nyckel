@@ -136,6 +136,15 @@ fn match_pattern(item: &Item, line: usize) -> Result<String, SchemaError> {
                 PatternProblem::ControlCharacter => {
                     "'match' contains a control character".to_owned()
                 }
+                PatternProblem::NotAnAddressRange => {
+                    "'match' is not a valid address range".to_owned()
+                }
+                PatternProblem::InvalidPrefixLength => {
+                    "'match' has an invalid prefix length".to_owned()
+                }
+                PatternProblem::HostBitsSet => {
+                    "'match' has host bits set beyond the prefix length".to_owned()
+                }
             },
         )
     })?;
