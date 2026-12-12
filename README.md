@@ -104,6 +104,21 @@ to the devices and to nothing else.
   `StrictHostKeyChecking` to `no` or `accept-new` for the range: any machine that obtains an
   address in the range would then receive the password.
 
+## Notes
+
+- An IPv6 range also matches the IPv6 forms that embed an IPv4 address. `::/0` or
+  `::ffff:0:0/96` matches `::ffff:192.0.2.1`, which ssh can reach over IPv4. The NAT64 range
+  `64:ff9b::/96` and 6to4 behave the same way. An IPv4 range never matches these forms. Write
+  IPv4 ranges for IPv4 devices.
+- A range that does not match is not a deny. The destination falls through to the later rules,
+  the `default` entry, or pass-through. Forms that ssh prints as names fall through too: an
+  address with a zone index (`fe80::1%en0`) and a name with a trailing dot (`10.0.5.7.`). Put a
+  catch-all `*` rule after a range only if you want it to apply to those destinations.
+- Start ssh through ssh-pass with the `--ssh` form everywhere: the shell function or alias,
+  `GIT_SSH_COMMAND` (`ssh-pass --ssh`) and `ProxyCommand`. Under an outer ssh-pass wrapper
+  `SSH_PASS_ENTRY` is set, and a bare `ssh-pass <host>` with a single argument is read as
+  askpass mode and does not connect. `--ssh` never selects askpass mode.
+
 ## License
 
 Licensed under either of Apache License 2.0 ([LICENSE-APACHE](LICENSE-APACHE)) or MIT license
