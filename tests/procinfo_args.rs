@@ -9,6 +9,7 @@ mod procinfo;
 
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -36,7 +37,22 @@ fn slow_askpass(dir: &Path) -> PathBuf {
 /// `fake-ssh` records `argv` once it runs, so the file proves the `exec` has happened and the
 /// kernel reports the final arguments.
 fn spawn_fake_ssh(record_dir: &Path, args: &[&str]) -> Running {
-    let child = Command::new(env!("CARGO_BIN_EXE_fake-ssh"))
+    spawn_fake_ssh_as(
+        Path::new(env!("CARGO_BIN_EXE_fake-ssh")),
+        None,
+        record_dir,
+        args,
+    )
+}
+
+/// Like `spawn_fake_ssh`, started through `exe` (the path the kernel reports) and, if given, with
+/// `arg0` as argv[0].
+fn spawn_fake_ssh_as(exe: &Path, arg0: Option<&str>, record_dir: &Path, args: &[&str]) -> Running {
+    let mut command = Command::new(exe);
+    if let Some(arg0) = arg0 {
+        command.arg0(arg0);
+    }
+    let child = command
         .args(args)
         .env("FAKE_SSH_RECORD_DIR", record_dir)
         .env("FAKE_SSH_PROMPT", "hold")
@@ -82,4 +98,78 @@ fn live_read_of_a_missing_process_is_unreadable() {
         err.to_string().starts_with("cannot read the arguments: "),
         "{err}"
     );
+}
+
+/// A symlink to `fake-ssh` in `dir` whose full path has `residue` modulo 8 bytes.
+#[cfg(target_os = "macos")]
+fn symlink_with_path_len_residue(dir: &Path, residue: usize) -> PathBuf {
+    let base = dir.as_os_str().len() + 1; // the directory, a slash, then the name
+    let name_len = (4..12)
+        .find(|n| (base + n) % 8 == residue)
+        .expect("one of eight consecutive lengths fits");
+    let link = dir.join("s".repeat(name_len));
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_fake-ssh"), &link).expect("symlink");
+    assert_eq!(link.as_os_str().len() % 8, residue);
+    link
+}
+
+// Security audit LOW: the macOS parser infers the padding from the path length, so every residue
+// of that length modulo 8 is read against the real kernel, not only the measured lengths.
+#[cfg(target_os = "macos")]
+#[test]
+fn live_read_is_correct_for_every_executable_path_length_residue_modulo_8() {
+    let links = tempfile::tempdir().expect("tempdir");
+    for residue in 0..8 {
+        let link = symlink_with_path_len_residue(links.path(), residue);
+        let record = tempfile::tempdir().expect("tempdir");
+        let child = spawn_fake_ssh_as(&link, None, record.path(), &["-p", "22", "admin@h", ""]);
+
+        let args = query_args(pid_of(&child))
+            .unwrap_or_else(|e| panic!("residue {residue} ({link:?}): {e}"));
+
+        let expected: Vec<OsString> = [link.to_str().unwrap(), "-p", "22", "admin@h", ""]
+            .iter()
+            .map(OsString::from)
+            .collect();
+        assert_eq!(args, expected, "residue {residue}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn live_read_with_an_empty_argv0_is_ambiguous_on_macos() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let child = spawn_fake_ssh_as(
+        Path::new(env!("CARGO_BIN_EXE_fake-ssh")),
+        Some(""),
+        dir.path(),
+        &["-p", "22", "admin@h"],
+    );
+
+    let err = query_args(pid_of(&child)).expect_err("empty argv[0] is ambiguous");
+
+    assert_eq!(
+        err.to_string(),
+        "cannot read the arguments: ambiguous argument data (empty argv[0] or unexpected padding)"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn live_read_with_an_empty_argv0_keeps_it_on_linux() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let child = spawn_fake_ssh_as(
+        Path::new(env!("CARGO_BIN_EXE_fake-ssh")),
+        Some(""),
+        dir.path(),
+        &["-p", "22", "admin@h"],
+    );
+
+    let args = query_args(pid_of(&child)).expect("arguments readable");
+
+    let expected: Vec<OsString> = ["", "-p", "22", "admin@h"]
+        .iter()
+        .map(OsString::from)
+        .collect();
+    assert_eq!(args, expected);
 }

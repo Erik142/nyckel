@@ -207,6 +207,28 @@ fn an_empty_binding_value_is_present_and_invalid() {
     );
 }
 
+// SC-174 rows 8-9 and A-54 through the real host check.
+#[test]
+fn cidr_data_is_invalid_in_version_1_and_an_unknown_version_and_released_in_version_2() {
+    let cidr_rule = "router\troot@10.0.5.0/24";
+    for (version, released) in [("3", false), ("1", false), ("2", true)] {
+        let (world, fake) = (world(), Fake::resolving_to("root", "10.0.5.7"));
+        let value = format!("{version}\n{cidr_rule}");
+
+        let verdict = world.check(&fake, Some(&value), "router");
+
+        if released {
+            assert_eq!(verdict, Verdict::Bound, "version {version}");
+            continue;
+        }
+        let line = delegated(verdict);
+        assert!(
+            line.ends_with("invalid binding data; prompt delegated"),
+            "version {version}: {line}"
+        );
+    }
+}
+
 #[test]
 fn a_bound_destination_passes_and_logs_the_rule_that_names_the_entry() {
     let (world, fake) = (world(), Fake::resolving_to("admin", "good"));

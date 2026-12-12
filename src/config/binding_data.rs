@@ -201,6 +201,20 @@ mod tests {
     }
 
     #[test]
+    fn an_ipv6_cidr_rule_binds_addresses_in_the_range_only() {
+        let rules = decode(b"2\nrouter\troot@2001:db8::/32").unwrap();
+        let router = entry("router");
+
+        assert!(is_bound(
+            &rules,
+            &router,
+            &destination("root", "2001:db8::9")
+        ));
+        assert!(!is_bound(&rules, &router, &destination("root", "fe80::1")));
+        assert!(!is_bound(&rules, &router, &destination("root", "10.0.5.7")));
+    }
+
+    #[test]
     fn decoding_rejects_a_bad_range_a_cidr_rule_in_version_1_and_an_unknown_version() {
         let cases: [&[u8]; 6] = [
             b"2\nrouter\troot@10.0.5.7/24",
