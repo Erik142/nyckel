@@ -15,7 +15,7 @@ use std::os::fd::RawFd;
 use std::time::Duration;
 
 use crate::binding::Requester;
-use crate::delegate::display_one_line;
+use crate::display::display_one_line;
 use crate::process_guard;
 use crate::procinfo::{self, Pid};
 

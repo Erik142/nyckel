@@ -33,6 +33,7 @@ fn canary_guard_finds_the_canary_in_home_tmp_xdg_and_recorded_argv_and_env() {
     assert_found_at(&sandbox, "home/.ssh/config", &embedded);
     assert_found_at(&sandbox, "tmp/ssh-pass-501/record", CANARY.as_bytes());
     assert_found_at(&sandbox, "xdg/ssh-pass/1234-5", CANARY.as_bytes());
+    assert_found_at(&sandbox, "config/ssh-pass/config.toml", CANARY.as_bytes());
     assert_found_at(&sandbox, "records/argv", CANARY.as_bytes());
     assert_found_at(&sandbox, "records/env", CANARY.as_bytes());
     assert_found_at(&sandbox, "records/scp/argv", CANARY.as_bytes());
@@ -46,6 +47,29 @@ fn canary_guard_ignores_records_that_hold_the_released_secret_by_design() {
     }
 
     assert_eq!(sandbox.canary_findings(), Vec::<String>::new());
+}
+
+#[test]
+fn canary_guard_skips_a_fifo_instead_of_blocking_on_it() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let sandbox = Sandbox::new();
+    let fifo = sandbox.config_path();
+    fs::create_dir_all(fifo.parent().unwrap()).unwrap();
+    let c_path = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    // SAFETY: c_path is a valid NUL-terminated string that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+    plant(&sandbox.home_dir().join("leak"), CANARY.as_bytes());
+
+    // Opening a FIFO without a writer would block here; the guard must skip it and still
+    // report the regular file next to it.
+    let found = sandbox.canary_findings();
+
+    let leak = sandbox.home_dir().join("leak");
+    assert_eq!(found, [format!("file {}", leak.display())]);
+    fs::remove_file(leak).unwrap();
+    fs::remove_file(fifo).unwrap();
 }
 
 #[test]

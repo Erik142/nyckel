@@ -172,6 +172,10 @@ impl Backend for Keychain {
         names.dedup();
         Ok(names)
     }
+
+    fn label(&self) -> &'static str {
+        "macOS Keychain"
+    }
 }
 
 fn empty_if_not_found(error: BackendError) -> Result<Vec<String>, BackendError> {

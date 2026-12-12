@@ -7,8 +7,8 @@ mod common;
 #[path = "release/support.rs"]
 mod support;
 
-use common::{CANARY, Sandbox, StoreMode};
-use support::{PASSWORD_PROMPT, only_child_of, self_bound, stderr_of, when_record_exists, wrapper};
+use common::{CANARY, Sandbox, StoreMode, stderr_of};
+use support::{PASSWORD_PROMPT, only_child_of, self_bound, when_record_exists, wrapper};
 
 #[test]
 fn password_prompts_get_the_secret_and_one_lf() {

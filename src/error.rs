@@ -16,6 +16,12 @@ pub mod code {
     /// `ssh` missing, version unrecognised or too old, or `ssh -V` timed out.
     pub const SSH_UNUSABLE: u8 = 6;
     pub const ENTRY_EXISTS: u8 = 7;
+    /// No entry for the destination (E-52) or no rule names the generic-mode entry (E-58).
+    pub const NO_ENTRY_FOR_DESTINATION: u8 = 9;
+    /// Config file error (BR-28, E-55 to E-57).
+    pub const CONFIG_ERROR: u8 = 10;
+    /// `ssh -G` failed or timed out (BR-27 d, E-53, E-54).
+    pub const DESTINATION_FAILED: u8 = 11;
     pub const NOT_EXECUTABLE: u8 = 126;
     pub const NOT_FOUND: u8 = 127;
 }

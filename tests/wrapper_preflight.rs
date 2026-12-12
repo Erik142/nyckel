@@ -9,11 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::Output;
 use std::time::{Duration, Instant};
 
-use common::{CANARY, Sandbox, StoreMode};
-
-fn stderr_of(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
+use common::{CANARY, Sandbox, StoreMode, stderr_of};
 
 fn run_wrapper(sandbox: &Sandbox, args: &[&str], version: Option<&str>) -> Output {
     let mut cmd = sandbox.ssh_pass(args);
@@ -227,6 +223,7 @@ fn sc23_unavailable_backend_is_exit_5_naming_the_backend() {
 #[test]
 fn sc24_unknown_target_is_exit_127() {
     let sandbox = Sandbox::new();
+    sandbox.catch_all_config("router");
 
     let output = run_wrapper(&sandbox, &["--pass", "router", "--", "no-such-cmd"], None);
 
@@ -237,6 +234,7 @@ fn sc24_unknown_target_is_exit_127() {
 #[test]
 fn sc25_target_without_execute_permission_is_exit_126() {
     let sandbox = Sandbox::new();
+    sandbox.catch_all_config("router");
     let tool = sandbox.bin_dir().join("tool");
     fs::write(&tool, "#!/bin/sh\n").unwrap();
     fs::set_permissions(&tool, fs::Permissions::from_mode(0o644)).unwrap();

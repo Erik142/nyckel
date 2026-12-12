@@ -27,6 +27,15 @@ pub enum RecordError {
     Unusable(String),
 }
 
+/// What the read-only lookup of BR-32 g found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RecordLookup {
+    /// A record for this process exists.
+    Found,
+    /// Neither the record nor the directory exists.
+    Absent,
+}
+
 impl fmt::Display for RecordError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -128,7 +137,7 @@ impl RecordStore {
             .as_ref()
             .ok_or_else(|| RecordError::Unusable("cannot read the boot ID".to_owned()))?;
         self.ensure_dir()?;
-        let path = self.dir.join(format!("{pid}-{start}"));
+        let path = self.record_path(pid, start);
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -144,6 +153,27 @@ impl RecordStore {
                 let _ = fs::remove_file(&path);
                 unusable("cannot write the release record", &e)
             })
+    }
+
+    /// Read-only lookup for the host check (BR-32 g, FR-166): creates, changes and deletes
+    /// nothing. `Absent` only when the directory or the record does not exist; every other
+    /// failure is an error, so the caller can fail closed (FR-185).
+    pub fn lookup(&self, pid: Pid, start: &StartTime) -> Result<RecordLookup, RecordError> {
+        match fs::symlink_metadata(&self.dir) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(RecordLookup::Absent),
+            Err(e) => return Err(unusable("cannot examine the record directory", &e)),
+        }
+        self.check_dir()?;
+        match fs::symlink_metadata(self.record_path(pid, start)) {
+            Ok(_) => Ok(RecordLookup::Found),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(RecordLookup::Absent),
+            Err(e) => Err(unusable("cannot examine the release record", &e)),
+        }
+    }
+
+    fn record_path(&self, pid: Pid, start: &StartTime) -> PathBuf {
+        self.dir.join(format!("{pid}-{start}"))
     }
 
     /// Creates the directory with mode 0700 when it does not exist, then checks it.
@@ -223,5 +253,7 @@ fn parse_name(name: &str) -> Option<(Pid, &str)> {
     Some((pid, start))
 }
 
+#[cfg(test)]
+mod lookup_tests;
 #[cfg(test)]
 mod tests;

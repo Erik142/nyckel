@@ -16,6 +16,7 @@ unmaintained = "all"
 yanked = "deny"
 # All three are the zbus 5.x split-crate notices. No safe upgrade exists inside the MSRV 1.85 pins
 # (`zbus =5.13.2`, `secret-service =5.1.0`); the fix is zbus 6.x. Re-evaluate when the pins move.
+# Review note: re-review these three when the MSRV pin moves, or by 2027-06-01 at the latest.
 ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained; superseded by zbus 6.x, blocked by MSRV pin" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained; superseded by zbus 6.x, blocked by MSRV pin" },

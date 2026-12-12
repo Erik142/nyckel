@@ -17,8 +17,8 @@ use std::process::{Command, Output};
 use abort_support::{
     assert_ended_by_signal, assert_no_answer_recorded, assert_stdout_closed_unwritten,
 };
-use common::{Sandbox, StoreMode};
-use support::{PASSWORD_PROMPT, self_bound, stderr_of};
+use common::{Sandbox, StoreMode, stderr_of};
+use support::{PASSWORD_PROMPT, self_bound};
 
 /// A fake ssh that binds itself and asks one password prompt, after `configure` set up the
 /// world.

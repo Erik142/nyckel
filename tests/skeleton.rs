@@ -8,11 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-use common::{CANARY, Sandbox, run, ssh_pass_exe};
-
-fn stderr_of(output: &std::process::Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
+use common::{CANARY, Sandbox, run, ssh_pass_exe, stderr_of};
 
 /// SC-03 and FR-02, FR-09 to FR-13, FR-56 for the given wrapper invocation.
 fn assert_plain_wrapper_invocation(wrapper_args: &[&str]) {
@@ -134,6 +130,7 @@ fn is_version_line(text: &str) -> bool {
 #[test]
 fn generic_mode_passes_arguments_to_the_command_unchanged() {
     let sandbox = Sandbox::new();
+    sandbox.catch_all_config("router");
     sandbox.install_script(
         "scp",
         r#"for a in "$@"; do printf '%s\0' "$a"; done > "$FAKE_SSH_RECORD_DIR/scp_argv""#,
@@ -154,6 +151,7 @@ fn generic_mode_passes_arguments_to_the_command_unchanged() {
 #[test]
 fn generic_mode_with_unknown_command_exits_127() {
     let sandbox = Sandbox::new();
+    sandbox.catch_all_config("router");
 
     let output = run(&mut sandbox.ssh_pass(&["--pass", "router", "--", "no-such-program-t01"]));
 
@@ -166,13 +164,8 @@ fn generic_mode_with_unknown_command_exits_127() {
 
 #[test]
 fn usage_errors_exit_2_with_prefixed_diagnostic_and_start_nothing() {
-    let cases: [&[&str]; 5] = [
-        &["foo"],
-        &["--pass"],
-        &[],
-        &["get", "router"],
-        &["--pass", "bad name", "x"],
-    ];
+    // The rows `foo` and `get router` are mapping-mode invocations since v0.2 (see mapping_basic.rs).
+    let cases: [&[&str]; 3] = [&["--pass"], &[], &["--pass", "bad name", "x"]];
     for args in cases {
         let sandbox = Sandbox::new();
 

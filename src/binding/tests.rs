@@ -50,7 +50,13 @@ fn claim(pid: Pid, start: &str) -> Claim {
 }
 
 fn bound(table: &Table, requester: Pid, claim: &Claim) -> Option<String> {
-    bound_start_time(table, requester, claim).map(|s| s.as_str().to_owned())
+    bound_start_time(table, requester, claim)
+        .ok()
+        .map(|s| s.as_str().to_owned())
+}
+
+fn failed(table: &Table, requester: Pid, claim: &Claim) -> Option<Condition> {
+    bound_start_time(table, requester, claim).err()
 }
 
 /// Wrapper `scp` (pid 10) -> `chain` processes 11.. -> `ssh` at the end; `steps` parent hops.
@@ -159,4 +165,32 @@ fn claim_needs_a_decimal_pid_and_a_start_time() {
         assert_eq!(Claim::parse(bad, text("7")), None, "{bad:?}");
     }
     assert_eq!(Claim::parse(text("42"), None), None);
+}
+
+#[test]
+fn the_first_failing_condition_is_named_in_letter_order() {
+    let wrapper = claim(10, "100");
+    let not_ssh = Table::default().with(10, "scp", 1).with(11, "git", 10);
+    let too_far = Table::default()
+        .with(1, "init", 1)
+        .with(10, "scp", 1)
+        .with(20, "ssh", 1);
+    let stale = Table::default().with(10, "scp", 1).with(11, "ssh", 10);
+    let nested = Table::default().with(10, "ssh", 1).with(11, "ssh", 10);
+
+    assert_eq!(failed(&not_ssh, 11, &wrapper), Some(Condition::A));
+    assert_eq!(failed(&too_far, 20, &wrapper), Some(Condition::C));
+    assert_eq!(failed(&stale, 11, &claim(10, "101")), Some(Condition::D));
+    assert_eq!(failed(&nested, 11, &wrapper), Some(Condition::E));
+    assert_eq!(failed(&stale, 99, &wrapper), Some(Condition::F));
+}
+
+#[test]
+fn an_unbound_requester_reads_as_the_debug_line_of_br35() {
+    let unbound = Unbound {
+        pid: 41,
+        condition: Condition::E,
+    };
+
+    assert_eq!(unbound.to_string(), "requester 41: not bound: BR-04 e");
 }

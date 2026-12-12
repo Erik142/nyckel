@@ -34,19 +34,21 @@ pub fn ssh_pass_exe() -> &'static str {
 
 pub const FAKE_SSH_EXE: &str = env!("CARGO_BIN_EXE_fake-ssh");
 pub const CHAIN_EXE: &str = env!("CARGO_BIN_EXE_chain");
+pub const SSH_RUNNER_EXE: &str = env!("CARGO_BIN_EXE_ssh-runner");
 pub const ORIG_ASKPASS_EXE: &str = env!("CARGO_BIN_EXE_orig-askpass");
 
 /// The test executables every sandbox installs, and the file name each gets in `bin/`.
-const FAKES: [(&str, &str); 3] = [
+const FAKES: [(&str, &str); 4] = [
     ("ssh", FAKE_SSH_EXE),
+    ("ssh-runner", SSH_RUNNER_EXE),
     ("scp", env!("CARGO_BIN_EXE_fake-scp")),
     ("git", env!("CARGO_BIN_EXE_fake-git")),
 ];
 
 /// One test's private directories under a temporary root:
-/// - `bin/`: first in `PATH`; holds fake `ssh`, `scp`, `git`;
+/// - `bin/`: first in `PATH`; holds fake `ssh`, `scp`, `git` and `ssh-runner`;
 /// - `records/`: fake-ssh output, with `scp/`, `git/`, `orig/` and `child/` for the others;
-/// - `home/`, `tmp/`, `xdg/`: `HOME`, `TMPDIR`, `XDG_RUNTIME_DIR`;
+/// - `home/`, `tmp/`, `xdg/`, `config/`: `HOME`, `TMPDIR`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`;
 /// - `state`: the fake-backend state file (absent = preloaded `router` entry).
 pub struct Sandbox {
     root: TempDir,
@@ -59,7 +61,7 @@ impl Sandbox {
             root: tempfile::tempdir().expect("create sandbox"),
             stderr_log: RefCell::new(Vec::new()),
         };
-        for dir in ["bin", "home", "tmp", "xdg"] {
+        for dir in ["bin", "home", "tmp", "xdg", "config"] {
             fs::create_dir(sandbox.path(dir)).unwrap();
         }
         for sub in ["", "scp", "git", "orig", "child"] {
@@ -85,6 +87,29 @@ impl Sandbox {
 
     pub fn home_dir(&self) -> PathBuf {
         self.path("home")
+    }
+
+    /// The config file of ssh-pass inside the sandbox (`XDG_CONFIG_HOME` points at `config/`).
+    pub fn config_path(&self) -> PathBuf {
+        self.path("config").join("ssh-pass").join("config.toml")
+    }
+
+    /// Writes the config file with mode 0600 (BR-28 b accepts it).
+    pub fn write_config(&self, text: &str) {
+        self.write_config_mode(text, 0o600);
+    }
+
+    /// Writes the config file with the given permission bits (for the checks of BR-28 b).
+    pub fn write_config_mode(&self, text: &str, mode: u32) {
+        let path = self.config_path();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// A config file whose only rule matches every destination and names `entry`.
+    pub fn catch_all_config(&self, entry: &str) {
+        self.write_config(&format!("[[host]]\nmatch = \"*\"\nentry = \"{entry}\"\n"));
     }
 
     pub fn state_file(&self) -> PathBuf {
@@ -130,6 +155,7 @@ impl Sandbox {
             )
             .env("HOME", self.home_dir())
             .env("TMPDIR", self.path("tmp"))
+            .env("XDG_CONFIG_HOME", self.path("config"))
             .env("SSH_PASS_TEST_BACKEND", self.state_file())
             .env("FAKE_SSH_RECORD_DIR", self.records_dir())
             .env(
@@ -197,7 +223,12 @@ impl Sandbox {
 
     fn scan_targets<'a>(&'a self, stderr: &'a [Vec<u8>]) -> canary::ScanTargets<'a> {
         canary::ScanTargets {
-            dirs: vec![self.path("home"), self.path("tmp"), self.path("xdg")],
+            dirs: vec![
+                self.path("home"),
+                self.path("tmp"),
+                self.path("xdg"),
+                self.path("config"),
+            ],
             records: self.records_dir(),
             stderr,
             state_file: self.state_file(),
@@ -225,4 +256,24 @@ fn split_nul(raw: &[u8]) -> Vec<String> {
 
 fn read_record(dir: &Path, name: &str) -> Vec<u8> {
     fs::read(dir.join(name)).unwrap_or_else(|e| panic!("record `{name}` missing: {e}"))
+}
+
+/// The captured stderr of `output`, lossily decoded.
+pub fn stderr_of(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// The captured stdout of `output`, lossily decoded.
+pub fn stdout_of(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// The lines fake-ssh logged to the `invocations` record (`V`, `G`, ...); empty when it ran
+/// no ssh at all.
+pub fn invocations(sandbox: &Sandbox) -> Vec<String> {
+    String::from_utf8(sandbox.record("invocations"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
 }

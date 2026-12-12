@@ -5,11 +5,7 @@ mod common;
 
 use std::process::Output;
 
-use common::{CANARY, Sandbox, StoreMode, run_with_stdin};
-
-fn stderr_of(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
+use common::{CANARY, Sandbox, StoreMode, run_with_stdin, stderr_of};
 
 fn run_in(mode: StoreMode, args: &[&str]) -> (Sandbox, Output) {
     let sandbox = Sandbox::new();

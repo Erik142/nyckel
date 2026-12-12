@@ -28,6 +28,39 @@ pub fn write_record(dir: &Path, name: &str, content: impl AsRef<[u8]>) -> io::Re
     fs::write(dir.join(name), content)
 }
 
+/// What each of the descriptors 0, 1 and 2 is, one `<fd> <kind>` line each: `null` (the null
+/// device), `tty`, `pipe`, `file`, `socket`, `other` or `closed`.
+pub fn fd_kinds() -> String {
+    use std::io::IsTerminal;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let null_device = fs::metadata("/dev/null").map(|m| m.rdev()).ok();
+    let kind = |fd: u32| {
+        let Ok(meta) = fs::metadata(format!("/dev/fd/{fd}")) else {
+            return "closed";
+        };
+        let file_type = meta.file_type();
+        let terminal = match fd {
+            0 => io::stdin().is_terminal(),
+            1 => io::stdout().is_terminal(),
+            _ => io::stderr().is_terminal(),
+        };
+        if file_type.is_char_device() && Some(meta.rdev()) == null_device {
+            "null"
+        } else if terminal {
+            "tty"
+        } else if file_type.is_fifo() {
+            "pipe"
+        } else if file_type.is_file() {
+            "file"
+        } else if file_type.is_socket() {
+            "socket"
+        } else {
+            "other"
+        }
+    };
+    (0..3).map(|fd| format!("{fd} {}\n", kind(fd))).collect()
+}
+
 /// Items separated and terminated by NUL, so values may hold any other byte.
 pub fn join_nul<'a>(items: impl Iterator<Item = &'a [u8]>) -> Vec<u8> {
     items
@@ -35,14 +68,30 @@ pub fn join_nul<'a>(items: impl Iterator<Item = &'a [u8]>) -> Vec<u8> {
         .collect()
 }
 
+/// What `-Q` (and `-G -Q`) answers.
+pub const QUERY_ANSWER: &str = "aes128-ctr\n";
+
 /// Records argv (without argv[0]) and the environment as NUL-terminated lists.
 pub fn record_argv_and_env(dir: &Path) -> io::Result<()> {
+    record_argv_and_env_as(dir, "")
+}
+
+/// Like `record_argv_and_env`, with `suffix` appended to the names `argv` and `env`.
+pub fn record_argv_and_env_as(dir: &Path, suffix: &str) -> io::Result<()> {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
-    write_record(dir, "argv", join_nul(args.iter().map(|a| a.as_bytes())))?;
+    write_record(
+        dir,
+        &format!("argv{suffix}"),
+        join_nul(args.iter().map(|a| a.as_bytes())),
+    )?;
     let vars: Vec<Vec<u8>> = env::vars_os()
         .map(|(k, v)| [k.as_bytes(), b"=", v.as_bytes()].concat())
         .collect();
-    write_record(dir, "env", join_nul(vars.iter().map(Vec::as_slice)))
+    write_record(
+        dir,
+        &format!("env{suffix}"),
+        join_nul(vars.iter().map(Vec::as_slice)),
+    )
 }
 
 /// Records PID, start time, executable path and the ancestor PIDs (parent first, comma

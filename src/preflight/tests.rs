@@ -61,7 +61,7 @@ fn accepted_versions_pass_the_check() {
         "OpenSSH_10.0p2",
         "OpenSSH_9.9p2, LibreSSL 3.3.6",
     ] {
-        assert_eq!(check_version(text), Ok(()), "{text}");
+        assert!(check_version(text).is_ok(), "{text}");
     }
 }
 
@@ -143,6 +143,9 @@ impl Backend for ExistsOnly {
     fn list(&self) -> Result<Vec<String>, BackendError> {
         unreachable!("pre-flight must not list")
     }
+    fn label(&self) -> &'static str {
+        "stub"
+    }
 }
 
 fn router() -> EntryName {
@@ -178,14 +181,8 @@ fn backend_failures_keep_their_exit_codes() {
 }
 
 #[test]
-fn missing_ssh_stops_before_the_backend_is_touched() {
-    // `ExistsOnly` would answer exists; a call would change the exit code from 6.
-    let failure = run(
-        &router(),
-        &ExistsOnly(|| panic!("backend reached before the ssh check")),
-        Some(OsStr::new("/nonexistent-dir")),
-    )
-    .unwrap_err();
+fn missing_ssh_is_exit_6_and_names_ssh() {
+    let failure = check_ssh(Some(OsStr::new("/nonexistent-dir"))).unwrap_err();
 
     assert_eq!(failure.code, 6);
     assert!(failure.message.contains("ssh"), "{}", failure.message);

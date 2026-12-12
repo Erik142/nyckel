@@ -89,6 +89,7 @@ fn sandbox_environment_contains_exactly_the_documented_variables() {
         "PATH",
         "SSH_PASS_TEST_BACKEND",
         "TMPDIR",
+        "XDG_CONFIG_HOME",
     ];
     if cfg!(target_os = "linux") {
         expected.push("XDG_RUNTIME_DIR");
@@ -320,4 +321,55 @@ fn blocked_read_waits_for_the_go_file_and_then_releases() {
         assert_eq!(output.status.code(), Some(0));
     });
     assert_eq!(answer(&sandbox.records_dir()), CANARY.as_bytes());
+}
+
+// --- config file helpers ---
+
+#[test]
+fn write_config_creates_the_file_with_mode_0600_under_xdg_config_home() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new();
+
+    sandbox.write_config("text\n");
+
+    let path = sandbox.config_path();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "text\n");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(path.ends_with("config/ssh-pass/config.toml"), "{path:?}");
+    let mut probe = sandbox.command("/usr/bin/env");
+    let env = text(sandbox.run(&mut probe).stdout);
+    let expected = format!(
+        "XDG_CONFIG_HOME={}",
+        sandbox.config_path().ancestors().nth(2).unwrap().display()
+    );
+    assert!(env.lines().any(|l| l == expected), "{env}");
+}
+
+#[test]
+fn write_config_mode_sets_exactly_the_given_permission_bits() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new();
+
+    sandbox.write_config_mode("x", 0o644);
+
+    let mode = fs::metadata(sandbox.config_path())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o644);
+}
+
+#[test]
+fn catch_all_config_holds_one_rule_that_matches_everything_and_names_the_entry() {
+    let sandbox = Sandbox::new();
+
+    sandbox.catch_all_config("router");
+
+    assert_eq!(
+        fs::read_to_string(sandbox.config_path()).unwrap(),
+        "[[host]]\nmatch = \"*\"\nentry = \"router\"\n"
+    );
 }

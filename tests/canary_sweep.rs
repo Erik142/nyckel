@@ -19,7 +19,7 @@ use std::path::Path;
 use std::process::Output;
 
 use common::{CANARY, Sandbox, StoreMode, run_with_stdin};
-use support::{PASSWORD_PROMPT, askpass_env, generic, self_bound, wrapper};
+use support::{PASSWORD_PROMPT, askpass_env, generic, install_orig_askpass, self_bound, wrapper};
 
 /// Runs one scenario and returns every process output it produced.
 type Scenario = fn(&Sandbox) -> Vec<Output>;
@@ -45,6 +45,50 @@ fn plain_release(sandbox: &Sandbox) -> Vec<Output> {
 
 fn generic_release(sandbox: &Sandbox) -> Vec<Output> {
     let mut cmd = generic(sandbox, PASSWORD_PROMPT, &["scp", "a", "b"]);
+    vec![sandbox.run(&mut cmd)]
+}
+
+/// `-v` writes debug lines about every decision (BR-35, FR-163, FR-174): none may carry the
+/// secret (SC-66, `-v` row). The wrapper's `-v` reaches askpass as `SSH_PASS_VERBOSE=1`.
+fn plain_release_verbose(sandbox: &Sandbox) -> Vec<Output> {
+    let orig = install_orig_askpass(sandbox);
+    let mut cmd = sandbox.ssh_pass(&["-v", "--pass", "router", "admin@10.0.0.1"]);
+    cmd.env("FAKE_SSH_PROMPTS", PASSWORD_PROMPT)
+        .env("SSH_ASKPASS", orig);
+    vec![sandbox.run(&mut cmd)]
+}
+
+fn generic_release_verbose(sandbox: &Sandbox) -> Vec<Output> {
+    let orig = install_orig_askpass(sandbox);
+    sandbox.catch_all_config("router");
+    let args = ["-v", "--pass", "router", "--", "scp", "a", "b"];
+    let mut cmd = sandbox.ssh_pass(&args);
+    cmd.env("FAKE_SSH_PROMPTS", PASSWORD_PROMPT)
+        .env("SSH_ASKPASS", orig);
+    vec![sandbox.run(&mut cmd)]
+}
+
+fn second_prompt_abort_verbose(sandbox: &Sandbox) -> Vec<Output> {
+    let prompts = format!("(admin@10.0.0.1) Password: \n{PASSWORD_PROMPT}");
+    let mut cmd = self_bound(sandbox, "ssh", &prompts);
+    cmd.env("SSH_PASS_VERBOSE", "1");
+    vec![sandbox.run(&mut cmd)]
+}
+
+fn delegated_unbound_destination_verbose(sandbox: &Sandbox) -> Vec<Output> {
+    let orig = install_orig_askpass(sandbox);
+    sandbox.write_config("[[host]]\nmatch = \"other@host\"\nentry = \"router\"\n");
+    let args = [
+        "-v",
+        "--pass",
+        "router",
+        "--",
+        "ssh-runner",
+        "admin@10.0.0.1",
+    ];
+    let mut cmd = sandbox.ssh_pass(&args);
+    cmd.env("FAKE_SSH_PROMPTS", PASSWORD_PROMPT)
+        .env("SSH_ASKPASS", orig);
     vec![sandbox.run(&mut cmd)]
 }
 
@@ -100,7 +144,7 @@ fn secret_given_as_an_argument(sandbox: &Sandbox) -> Vec<Output> {
     managed(sandbox, &["set", "sw1", CANARY], "")
 }
 
-const CASES: [Case; 10] = [
+const CASES: [Case; 14] = [
     Case {
         name: "plain wrapper release",
         releases: true,
@@ -115,6 +159,26 @@ const CASES: [Case; 10] = [
         name: "second prompt aborts",
         releases: true,
         run: second_prompt_abort,
+    },
+    Case {
+        name: "plain wrapper release with -v",
+        releases: true,
+        run: plain_release_verbose,
+    },
+    Case {
+        name: "generic mode release with -v",
+        releases: true,
+        run: generic_release_verbose,
+    },
+    Case {
+        name: "second prompt aborts with -v",
+        releases: true,
+        run: second_prompt_abort_verbose,
+    },
+    Case {
+        name: "unbound destination delegated with -v",
+        releases: false,
+        run: delegated_unbound_destination_verbose,
     },
     Case {
         name: "other prompt delegated",

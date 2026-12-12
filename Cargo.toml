@@ -14,6 +14,9 @@ test-backend = []
 # libc: used by the fake backend (flock) now, by procinfo and signal code in later tasks.
 libc = "0.2"
 zeroize = "1"
+# Config file parser (docs/decisions/toml-parser.md). 0.22.27 is the last line that accepts exactly
+# TOML 1.0 (BR-28 e); later lines accept TOML 1.1. Parse only: no serde, no writer, no network.
+toml_edit = { version = "=0.22.27", default-features = false, features = ["parse"] }
 
 # macOS Keychain backend (see docs/decisions/macos-backend.md). Neither crate opens a socket.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -51,6 +54,11 @@ required-features = ["test-backend"]
 [[bin]]
 name = "chain"
 path = "testbins/chain.rs"
+required-features = ["test-backend"]
+
+[[bin]]
+name = "ssh-runner"
+path = "testbins/ssh_runner.rs"
 required-features = ["test-backend"]
 
 [[bin]]

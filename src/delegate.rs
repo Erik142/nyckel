@@ -4,11 +4,11 @@
 
 use std::ffi::OsStr;
 use std::io::Write;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus};
 
 use crate::classify::{Hint, is_host_key_confirmation};
+use crate::display::display_safe;
 use crate::error::{Failure, code};
 use crate::process_guard::{ProtectedLine, SignalGuard, install_failure};
 use crate::selfpath::resolves_to_self;
@@ -52,7 +52,7 @@ fn open_guarded(
 /// An original askpass is usable when it is set, not empty and not ssh-pass itself (E-32).
 /// Whether it can be started is not checked here: failing to start it is E-21, not a reason to
 /// fall back to the terminal.
-fn usable_original(value: Option<&OsStr>) -> Option<&OsStr> {
+pub(crate) fn usable_original(value: Option<&OsStr>) -> Option<&OsStr> {
     value.filter(|v| !v.is_empty() && !resolves_to_self(v))
 }
 
@@ -75,34 +75,6 @@ fn relayed_status(status: ExitStatus) -> u8 {
         .code()
         .or_else(|| status.signal().map(|s| 128 + s))
         .map_or(code::FAILURE, |c| u8::try_from(c).unwrap_or(code::FAILURE))
-}
-
-/// The prompt as it is shown on `/dev/tty`. The server controls the text, so control characters
-/// that could move the cursor, rewrite the screen or fake a prompt become visible: C0 controls
-/// and DEL in caret form (ESC is `^[`), C1 controls as `?`, and each run of bytes that is not
-/// UTF-8 as U+FFFD (BR-21 a). TAB and LF stay. Classification and the original askpass work on the raw prompt, never on this.
-fn display_safe(prompt: &OsStr) -> String {
-    let mut shown = String::new();
-    for ch in String::from_utf8_lossy(prompt.as_bytes()).chars() {
-        match ch {
-            '\t' | '\n' => shown.push(ch),
-            '\u{7f}' => shown.push_str("^?"),
-            '\u{0}'..='\u{1f}' => {
-                shown.push('^');
-                // 0x00..=0x1f plus 0x40 is the printable letter or symbol: ESC -> '['.
-                shown.push(char::from(ch as u8 + 0x40));
-            }
-            _ if ch.is_control() => shown.push('?'),
-            _ => shown.push(ch),
-        }
-    }
-    shown
-}
-
-/// The display form of BR-21 for one line of diagnostic text: LF is shown as `^J` as well
-/// (BR-21 g), so the line stays one line.
-pub fn display_one_line(text: &OsStr) -> String {
-    display_safe(text).replace('\n', "^J")
 }
 
 fn answer_on_terminal(
@@ -151,43 +123,6 @@ mod tests {
 
     use super::*;
     use crate::tty::test_support::{open_pty, set_nonblocking};
-
-    #[test]
-    fn escape_and_other_c0_controls_are_shown_in_caret_form() {
-        let shown = display_safe(OsStr::from_bytes(b"a\x1b[2Jb\rc\x07d\x00e"));
-
-        assert_eq!(shown, "a^[[2Jb^Mc^Gd^@e");
-    }
-
-    #[test]
-    fn del_and_c1_controls_are_made_visible() {
-        let shown = display_safe(OsStr::new("x\u{7f}y\u{9b}z\u{85}"));
-
-        assert_eq!(shown, "x^?y?z?");
-    }
-
-    #[test]
-    fn invalid_utf8_is_replaced_not_passed_through() {
-        // A lone 0x9b is a C1 CSI on a Latin-1 terminal.
-        let shown = display_safe(OsStr::from_bytes(b"a\x9bb\xffc"));
-
-        assert_eq!(shown, "a\u{fffd}b\u{fffd}c");
-    }
-
-    #[test]
-    fn tab_lf_and_printable_text_including_utf8_are_unchanged() {
-        let text = "Password:\tfor \u{e9}\u{2018}x\u{2019} \u{65e5}\u{672c}\n";
-
-        assert_eq!(display_safe(OsStr::new(text)), text);
-    }
-
-    #[test]
-    fn one_line_form_shows_lf_as_caret_j_and_keeps_the_rest_of_the_display_form() {
-        // BR-21 g.
-        let shown = display_one_line(OsStr::from_bytes(b"a\nb\x1bc\td"));
-
-        assert_eq!(shown, "a^Jb^[c\td");
-    }
 
     #[test]
     fn failed_handler_setup_after_open_is_exit_1_and_nothing_reaches_the_terminal() {

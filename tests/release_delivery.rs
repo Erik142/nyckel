@@ -6,8 +6,8 @@ mod common;
 #[path = "release/support.rs"]
 mod support;
 
-use common::Sandbox;
-use support::{PASSWORD_PROMPT, stderr_of, wrapper};
+use common::{Sandbox, stderr_of};
+use support::{PASSWORD_PROMPT, wrapper};
 
 fn store_secret_of(sandbox: &Sandbox, len: usize) {
     sandbox

@@ -6,13 +6,19 @@ mod backend;
 mod binding;
 mod classify;
 mod cli;
+mod config;
+mod debug;
 mod delegate;
+mod destination;
+mod display;
 mod error;
+mod explain;
 mod mgmt;
 mod preflight;
 mod process_guard;
 mod procinfo;
 mod records;
+mod report;
 mod secret;
 mod selfpath;
 mod tty;
@@ -35,8 +41,26 @@ fn run(mode: Mode) -> Result<(), Failure> {
     match mode {
         Mode::Help => print_stdout(cli::USAGE),
         Mode::Version => print_stdout(concat!("ssh-pass ", env!("CARGO_PKG_VERSION"), "\n")),
-        Mode::Wrapper { entry, target } => {
-            Err(wrapper::exec(&entry, target, backend::open().as_ref()))
+        Mode::Wrapper {
+            options,
+            entry,
+            target,
+        } => {
+            let backend = backend::open();
+            if options.dry_run {
+                return report::dry_run_wrapper(options, &entry, target, backend.as_ref());
+            }
+            Err(wrapper::exec(options, &entry, target, backend.as_ref()))
+        }
+        Mode::Mapping { options, ssh_args } => {
+            let backend = backend::open();
+            if options.dry_run {
+                return report::dry_run_mapping(options, ssh_args, backend.as_ref());
+            }
+            Err(wrapper::exec_mapping(options, ssh_args, backend.as_ref()))
+        }
+        Mode::Explain { verbose, ssh_args } => {
+            explain::run(verbose, &ssh_args, backend::open().as_ref())
         }
         Mode::Askpass { entry, prompt } => askpass::run(&entry, &prompt, backend::open().as_ref()),
         Mode::Management(command) => mgmt::run(command, backend::open().as_ref()),

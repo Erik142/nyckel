@@ -5,13 +5,8 @@
 mod common;
 
 use std::fs;
-use std::process::Output;
 
-use common::Sandbox;
-
-fn stderr_of(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
+use common::{Sandbox, stderr_of};
 
 /// Replaces the `ssh` of the sandbox by a script that logs every invocation, `-V` included,
 /// to `invocations` and answers `-V` with an accepted version. A missing log means that
@@ -46,11 +41,65 @@ fn assert_usage_error(args: &[&str]) {
     assert_nothing_started(&sandbox, &format!("{args:?}"));
 }
 
+/// Usage error with the exact BR-38 reason (SC-04, SC-111).
+fn assert_usage_reason(args: &[&str], reason: &str) {
+    let sandbox = Sandbox::new();
+    install_logging_ssh(&sandbox);
+
+    let output = sandbox.run(&mut sandbox.ssh_pass(args));
+
+    assert_eq!(output.status.code(), Some(2), "{args:?}");
+    assert!(output.stdout.is_empty(), "{args:?}");
+    let expected = format!("ssh-pass: {reason}\nUsage:");
+    assert!(
+        stderr_of(&output).starts_with(&expected),
+        "{args:?}: {}",
+        stderr_of(&output)
+    );
+    assert_nothing_started(&sandbox, &format!("{args:?}"));
+}
+
 #[test]
 fn sc04_arguments_that_match_no_mode_are_usage_errors() {
-    let cases: [&[&str]; 4] = [&["foo"], &["--pass"], &[], &["get", "router"]];
-    for args in cases {
-        assert_usage_error(args);
+    let cases: [(&[&str], &str); 3] = [
+        (&["--pass"], "--pass needs an entry name"),
+        (&[], "no arguments"),
+        (&["--help", "extra"], "unrecognised arguments"),
+    ];
+    for (args, reason) in cases {
+        assert_usage_reason(args, reason);
+    }
+}
+
+#[test]
+fn sc111_argument_lists_that_are_usage_errors() {
+    let cases: [(&[&str], &str); 11] = [
+        (&["-v"], "no destination after the options"),
+        (&["--dry-run"], "no destination after the options"),
+        (&["-v", "--dry-run"], "no destination after the options"),
+        (&["-v", "-v", "h"], "option -v given twice"),
+        (&["-v", "ls"], "-v cannot be used with ls"),
+        (
+            &["--dry-run", "add", "sw1"],
+            "--dry-run cannot be used with add",
+        ),
+        (&["-v", "--help"], "-v cannot be used with --help"),
+        (
+            &["--dry-run", "explain", "h"],
+            "--dry-run cannot be used with explain",
+        ),
+        (&["explain"], "explain needs ssh arguments"),
+        (
+            &["--", "scp", "f", "h:/tmp/"],
+            "generic mode needs --pass <entry>",
+        ),
+        (
+            &["-v", "--", "scp", "f", "h:/tmp/"],
+            "generic mode needs --pass <entry>",
+        ),
+    ];
+    for (args, reason) in cases {
+        assert_usage_reason(args, reason);
     }
 }
 
@@ -174,6 +223,7 @@ fn sc10_injected_option_precedes_a_user_supplied_prompt_count() {
 #[test]
 fn sc11_generic_mode_passes_arguments_exactly_and_keeps_the_pid() {
     let sandbox = Sandbox::new();
+    sandbox.catch_all_config("router");
 
     let output = sandbox.run(&mut sandbox.ssh_pass(&[
         "--pass",

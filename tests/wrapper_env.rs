@@ -174,3 +174,52 @@ fn sc17_other_variables_pass_unchanged_and_no_other_name_appears() {
         "a variable was dropped"
     );
 }
+
+/// Names the target gets that the operator's command did not set (minus the macOS addition).
+fn added_names(cmd: &Command, env: &[String]) -> BTreeSet<String> {
+    let operator: BTreeSet<String> = cmd
+        .get_envs()
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .collect();
+    env.iter()
+        .map(|line| line.split('=').next().unwrap().to_owned())
+        .filter(|name| name != "__CF_USER_TEXT_ENCODING")
+        .filter(|name| !operator.contains(name))
+        .collect()
+}
+
+fn names(list: &[&str]) -> BTreeSet<String> {
+    list.iter().map(|n| (*n).to_owned()).collect()
+}
+
+// SC-17 updated: generic mode adds SSH_PASS_BINDING, `-v` adds SSH_PASS_VERBOSE (FR-142, FR-159).
+#[test]
+fn sc17_generic_mode_adds_only_the_binding_variable_to_the_contract() {
+    let sandbox = Sandbox::new();
+    sandbox.catch_all_config("router");
+    let mut cmd = sandbox.ssh_pass(&["--pass", "router", "--", "scp", "f", "h:/"]);
+    cmd.env("FOO", "bar");
+
+    let output = sandbox.run(&mut cmd);
+
+    assert_eq!(output.status.code(), Some(0));
+    let env = sandbox.record_list_in("scp", "env");
+    let mut expected = names(&CONTRACT_NAMES);
+    expected.insert("SSH_PASS_BINDING".to_owned());
+    assert_eq!(added_names(&cmd, &env), expected);
+    assert_eq!(value_of(&env, "FOO").as_deref(), Some("bar"));
+}
+
+#[test]
+fn sc17_v_adds_the_verbose_variable_and_nothing_else() {
+    let sandbox = Sandbox::new();
+
+    let mut cmd = sandbox.ssh_pass(&["-v", "--pass", "router", "h"]);
+
+    let output = sandbox.run(&mut cmd);
+
+    assert_eq!(output.status.code(), Some(0));
+    let mut expected = names(&CONTRACT_NAMES);
+    expected.insert("SSH_PASS_VERBOSE".to_owned());
+    assert_eq!(added_names(&cmd, &sandbox.record_list("env")), expected);
+}

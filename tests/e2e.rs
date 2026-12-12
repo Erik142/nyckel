@@ -20,16 +20,13 @@ mod e2e_common;
 
 use std::fs;
 use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
 
-use common::CANARY;
+use common::{CANARY, stderr_of};
 use e2e_common::prompts::{record, record_fixture};
 use e2e_common::{Client, E2eEnv, Server, World};
 
 const WRONG_PASSWORD: &str = "wrong-pw";
-
-fn stderr_of(output: &std::process::Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
 
 /// A world whose entry `router` holds `secret`.
 fn world_with_router(env: &E2eEnv, secret: &str) -> World {
@@ -217,6 +214,149 @@ fn sc_85_prompt_fixtures_are_recorded_for_both_servers() {
             server.name()
         );
     }
+}
+
+const BOUND_ONLY: &str = "[[host]]\nmatch = \"admin@localhost\"\nentry = \"router\"\n";
+
+#[test]
+#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+fn sc_142_generic_mode_releases_to_a_bound_destination() {
+    let env = E2eEnv::require();
+    let world = World::new(&env);
+    let log = world.log(Server::Pw);
+    // `generic` writes a catch-all config; the scenario needs the single bound rule instead.
+    let mut cmd = world.generic(
+        "router",
+        "scp",
+        &["-P", "2201", "/etc/hostname", "admin@localhost:/tmp/x"],
+    );
+    // Order matters: this must follow `generic`, which writes the catch-all config. Swapped,
+    // the scenario would silently run against the catch-all rule.
+    world.write_config(BOUND_ONLY);
+
+    let output = world.run(&mut cmd);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    log.assert_counts(&[("Accepted password for admin", 1)]);
+    assert_eq!(world.store().count("read", "router"), 1);
+}
+
+fn assert_explain_destination(world: &World, ssh_config: Option<&Path>, args: &str, want: &str) {
+    let words: Vec<&str> = args.split_whitespace().collect();
+    let output = world.run(&mut world.explain(ssh_config, &words));
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        stdout.starts_with(&format!("destination: {want}\n")),
+        "args `{args}`: expected destination {want}, got:\n{stdout}"
+    );
+}
+
+/// A world with the catch-all rule, for the SC-143 rows.
+fn sc143_world(env: &E2eEnv) -> World {
+    let world = World::new(env);
+    world.catch_all_config("router");
+    world
+}
+
+// SC-143 row 1: the hostname is lowercased by `ssh -G`, the user keeps its case (C-17)
+#[test]
+#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+fn sc_143_row_1_explain_lowercases_the_hostname_as_resolved_by_ssh_g() {
+    let env = E2eEnv::require();
+    let world = sc143_world(&env);
+
+    assert_explain_destination(&world, None, "-p 2201 ADMIN@LocalHost", "ADMIN@localhost");
+}
+
+// SC-143 row 2: a Host alias resolves to its Hostname and User; HostKeyAlias is not shown (A-34)
+#[test]
+#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+fn sc_143_row_2_explain_resolves_a_host_alias_to_its_hostname_and_user() {
+    let env = E2eEnv::require();
+    let world = sc143_world(&env);
+    let alias_config = world.ssh_config_file(
+        "Host myalias\n    Hostname 127.0.0.1\n    User admin\n    HostKeyAlias other\n",
+    );
+
+    assert_explain_destination(&world, Some(&alias_config), "myalias", "admin@127.0.0.1");
+}
+
+// SC-143 row 3: CanonicalizeHostname appends the canonical domain (needs name resolution)
+#[test]
+#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+fn sc_143_row_3_explain_shows_the_canonicalised_hostname() {
+    let env = E2eEnv::require();
+    let world = sc143_world(&env);
+    e2e_common::require_resolvable("target.e2e.test");
+
+    assert_explain_destination(
+        &world,
+        None,
+        "-o CanonicalizeHostname=yes -o CanonicalDomains=e2e.test admin@target",
+        "admin@target.e2e.test",
+    );
+}
+
+// SC-143 row 4: an at sign inside the -l value stays part of the user
+#[test]
+#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+fn sc_143_row_4_explain_keeps_an_at_sign_in_the_login_name() {
+    let env = E2eEnv::require();
+    let world = sc143_world(&env);
+
+    assert_explain_destination(
+        &world,
+        None,
+        "-l alice@corp localhost",
+        "alice@corp@localhost",
+    );
+}
+
+#[test]
+#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+fn sc_154_generic_mode_delegates_an_unbound_destination() {
+    let env = E2eEnv::require();
+    let world = World::new(&env);
+    let jump_askpass = world.script("jump-askpass", "printf 'jump-pw-1\\n'");
+    let log = world.log(Server::Jump);
+    let mut cmd = world.generic(
+        "router",
+        "ssh",
+        &["-p", "2203", "jumpuser@localhost", "true"],
+    );
+    // Order matters: this must follow `generic`, which writes the catch-all config. Swapped,
+    // the scenario would silently run against the catch-all rule.
+    world.write_config(BOUND_ONLY);
+    cmd.env("SSH_ASKPASS", jump_askpass);
+
+    let output = world.run(&mut cmd);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    assert!(
+        stderr_of(&output).contains("not bound to jumpuser@localhost"),
+        "{}",
+        stderr_of(&output)
+    );
+    log.assert_counts(&[("Accepted password for jumpuser", 1)]);
+    assert_eq!(world.store().count("read", "router"), 0);
+}
+
+#[test]
+#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+fn sc_155_mapping_mode_checks_the_host_at_the_prompt() {
+    let env = E2eEnv::require();
+    let world = World::new(&env);
+    world.catch_all_config("router");
+    let log = world.log(Server::Pw);
+
+    let output = world.run(&mut world.mapping(&["-p", "2201", "admin@localhost", "echo", "ok"]));
+
+    assert_eq!(output.stdout, b"ok\n", "{}", stderr_of(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    log.assert_counts(&[("Accepted password for admin", 1)]);
+    assert_eq!(world.store().count("read", "router"), 1);
 }
 
 #[test]

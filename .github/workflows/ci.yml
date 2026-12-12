@@ -73,6 +73,10 @@ jobs:
 
       # NFR-04: the suite runs with no network, no native keychain / Secret Service and no sshd.
       # Native (#[ignore]) and E2E tests are separate targets (native.yml, e2e.yml).
+      # NFR-15: every non-ignored Linux test, including the v0.2 ones (host mapping, binding,
+      # explain, askpass host check), runs here as the non-root runner user with the network off
+      # on x86_64 and aarch64; the new tests need no network, so no step needs a change. The v2.1
+      # fake-backend tests (pass-through, CIDR rules) run here too; SC-175 and SC-176 are E2E (e2e.yml).
       - name: tests, network disabled (Linux network namespace)
         if: runner.os == 'Linux'
         run: |

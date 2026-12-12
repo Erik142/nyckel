@@ -1,9 +1,48 @@
 //! Test double for OpenSSH `ssh`. Compiled, not a script, because BR-04 reads the executable
 //! path. Tests copy it to a temporary directory as `ssh` (or `ssh2`, `notssh`).
 //!
-//! `fake-ssh -V` (exactly one argument) prints `FAKE_SSH_VERSION` to stderr. Otherwise it
-//! records its invocation and then, in this order: starts the child (if configured), runs
-//! askpass once per prompt. Configuration, all through the environment:
+//! `fake-ssh -V` (exactly one argument) prints `FAKE_SSH_VERSION` to stderr. `fake-ssh -Q <arg>`
+//! (first argument `-Q`) prints `aes128-ctr` to stdout and starts nothing. `fake-ssh -G <args>`
+//! (first argument `-G`) prints the resolution of the destination in `<args>` (see below) and
+//! starts nothing. When `FAKE_SSH_RECORD_DIR` is set, every invocation appends one line to
+//! `invocations`: `V`, `Q`, `G` or `connect`. A `V` or `Q` invocation also records `argv_V` /
+//! `argv_Q`, `env_V` / `env_Q` and `pid_V` / `pid_Q` (from the second one of that kind on with
+//! the suffix `.<n>`), so the last `-V` is the one that replaced ssh-pass after the version
+//! check; the names `argv`, `env` and `pid` mean "a connecting run" and stay absent. Otherwise it records its invocation and then, in this
+//! order: starts the child (if configured), runs askpass once per prompt. Configuration is
+//! through the environment (the `-G` knobs first, then the rest).
+//!
+//! `-G` knobs (`fake-ssh -G <args>`; code in `fake_ssh_g.rs`). Without a knob, `-G` writes
+//! `host <destination>`, `user <user>`, `hostname <hostname>`, `port 22` and exits 0. The
+//! destination is the first argument that is no option and no value of `-B -b -c -D -E -e -F
+//! -I -i -J -L -l -m -O -o -P -p -Q -R -S -W -w`; user: the `-l` value, else the part before
+//! the last `@`, else `$USER` (`fakeuser` when it is unset); hostname: the part after the last
+//! `@`, ASCII-lowercased. Every `-G` invocation (and every other one) records `fds_G` / `fds`:
+//! lines `<fd> <kind>` for 0, 1, 2, kind = `null` (the null device), `tty`, `pipe`, `file`,
+//! `socket`, `other` or `closed`. `-G` records `argv_G`, `exe_G`, `cwd_G`, `fds_G`; from the
+//! second `-G` invocation on the names carry the suffix `.<n>`. The number of `-G` invocations is
+//! the number of `G` lines in `invocations`. Knobs:
+//!
+//! - `FAKE_SSH_G_TABLE`: rows `<destination> TAB <user> TAB <hostname>`, LF separated; a
+//!   destination in the table gets that user and hostname. `FAKE_SSH_G_TABLE2` replaces it
+//!   from the second invocation on.
+//! - `FAKE_SSH_G_FAIL_FROM_SECOND=1`: from the second invocation on, exit 255 without output.
+//! - `FAKE_SSH_G_EXIT=<n>`: exit status (after the output). `FAKE_SSH_G_STDERR=<text>`: written
+//!   to stderr as it is (add the LF yourself), before anything else.
+//! - `FAKE_SSH_G_SLEEP_MS=<ms>`: sleep before the output.
+//! - `-G` with `-V` or `-Q` anywhere in the arguments (C-21): exit 0, no `user` and no
+//!   `hostname` line; stdout is empty for `-V` and `aes128-ctr` for `-Q`.
+//! - `FAKE_SSH_G_OMIT=user|hostname|both`: leave that line out (`both`: the `user` and the
+//!   `hostname` line, V2-A14). `FAKE_SSH_G_EMPTY=user|hostname`:
+//!   print `<key> ` with an empty value.
+//! - `FAKE_SSH_G_BIG=1`: after the lines, 2 MiB of `padding xxx...` lines on stdout.
+//! - `FAKE_SSH_G_KILL=1`: SIGKILL itself before any output.
+//! - `FAKE_SSH_G_MARKER=1`: extra line `MARKER-G`. `FAKE_SSH_G_SECOND_USER=<name>`: a second
+//!   `user <name>` line after `port 22`. `FAKE_SSH_G_HOSTNAME_CR=1`: the hostname value is
+//!   followed by `CR x`.
+//! - `-G` never runs askpass and never starts a child.
+//!
+//! Other knobs (`fds`, like `fds_G`, is recorded for a connection too):
 //!
 //! - `FAKE_SSH_VERSION`: text for `-V` (default: an OpenSSH 10.6p1 string).
 //! - `FAKE_SSH_RECORD_DIR` (required): receives `argv`, `env` (NUL-terminated lists), `pid`,
@@ -36,6 +75,8 @@
 //! that is still writing then dies of SIGPIPE (or sees EPIPE), non-deterministically for a single
 //! write that is only a little longer, and the answer is empty.
 
+#[path = "fake_ssh_g.rs"]
+mod resolution;
 #[path = "support.rs"]
 mod support;
 
@@ -228,6 +269,8 @@ fn apply_process_options(dir: &Path) -> Result<(), String> {
     }
     support::record_argv_and_env(dir).map_err(|e| format!("cannot record invocation: {e}"))?;
     support::record_process(dir).map_err(|e| format!("cannot record process: {e}"))?;
+    support::write_record(dir, "fds", support::fd_kinds())
+        .map_err(|e| format!("cannot record descriptors: {e}"))?;
     match env::var("FAKE_SSH_SIGTERM").as_deref() {
         Ok("ignore") => sigterm::ignore(),
         Ok("catch") => sigterm::catch_and_record(&dir.join("sigterm_arrival"))
@@ -306,15 +349,62 @@ fn finish_all(children: Vec<Child>, dir: &Path, next_index: &AtomicUsize) -> Res
     })
 }
 
+/// Appends one line to `invocations` (see the header).
+fn log_invocation(dir: &Path, kind: &str) -> Result<(), String> {
+    use std::io::Write;
+    let failed = |e: std::io::Error| format!("cannot log invocation: {e}");
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("invocations"))
+        .map_err(failed)?;
+    writeln!(file, "{kind}").map_err(failed)
+}
+
+/// How many invocations of `kind` (the one being logged included) the invocation log holds.
+fn count_invocations(dir: &Path, kind: &str) -> Result<usize, String> {
+    let log = std::fs::read_to_string(dir.join("invocations"))
+        .map_err(|e| format!("cannot read invocations: {e}"))?;
+    Ok(log.lines().filter(|line| *line == kind).count())
+}
+
+/// Logs and records a `-V` or `-Q` invocation: `argv_<kind>`, `env_<kind>` and `pid_<kind>`,
+/// with the suffix `.<n>` from the second invocation of that kind on. The names `argv` and `pid`
+/// stay for connecting runs.
+fn record_query(dir: &Path, kind: &str) -> Result<(), String> {
+    log_invocation(dir, kind)?;
+    let suffix = format!(
+        "_{kind}{}",
+        support::record_suffix(count_invocations(dir, kind)?)
+    );
+    let failed = |e: std::io::Error| format!("cannot record invocation: {e}");
+    support::record_argv_and_env_as(dir, &suffix).map_err(failed)?;
+    support::write_record(dir, &format!("pid{suffix}"), std::process::id().to_string())
+        .map_err(failed)
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
+    let record_dir = env::var_os("FAKE_SSH_RECORD_DIR");
     if args.len() == 1 && args[0] == "-V" {
+        if let Some(dir) = &record_dir {
+            record_query(Path::new(dir), "V")?;
+        }
         let version = env::var("FAKE_SSH_VERSION").unwrap_or_else(|_| DEFAULT_VERSION.into());
         eprintln!("{version}");
         return Ok(());
     }
-    let dir = env::var_os("FAKE_SSH_RECORD_DIR").ok_or("FAKE_SSH_RECORD_DIR is not set")?;
+    let dir = record_dir.ok_or("FAKE_SSH_RECORD_DIR is not set")?;
     let dir = Path::new(&dir);
+    if args.first().is_some_and(|a| a == "-G") {
+        return resolution::run(dir, &args);
+    }
+    if args.first().is_some_and(|a| a == "-Q") {
+        record_query(dir, "Q")?;
+        print!("{}", support::QUERY_ANSWER);
+        return Ok(());
+    }
+    log_invocation(dir, "connect")?;
     apply_process_options(dir)?;
     if let Some(child) = env::var_os("FAKE_SSH_CHILD") {
         run_child(&child)?;

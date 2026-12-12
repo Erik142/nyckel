@@ -14,8 +14,12 @@ mod infra;
 mod pty;
 #[path = "fixtures_selftest/ssh.rs"]
 mod ssh;
+#[path = "fixtures_selftest/ssh_g.rs"]
+mod ssh_g;
 #[path = "fixtures_selftest/ssh_options.rs"]
 mod ssh_options;
+#[path = "fixtures_selftest/ssh_runner.rs"]
+mod ssh_runner;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
