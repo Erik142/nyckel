@@ -65,7 +65,7 @@ fn collect_and_reap(child: &mut Child) -> String {
     String::from_utf8_lossy(&text).into_owned()
 }
 
-fn kill_group(pid: u32) {
+pub(crate) fn kill_group(pid: u32) {
     let Ok(group) = libc::pid_t::try_from(pid) else {
         return;
     };

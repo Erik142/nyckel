@@ -61,7 +61,7 @@ fn accepted_versions_pass_the_check() {
         "OpenSSH_10.0p2",
         "OpenSSH_9.9p2, LibreSSL 3.3.6",
     ] {
-        assert_eq!(check_version(text), Ok(()), "{text}");
+        assert!(check_version(text).is_ok(), "{text}");
     }
 }
 

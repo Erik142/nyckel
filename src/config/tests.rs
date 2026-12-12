@@ -348,3 +348,57 @@ fn a_file_without_hosts_and_with_a_default_selects_the_default() {
 
     assert_eq!(selection.entry().as_str(), "router");
 }
+
+#[test]
+fn the_summary_names_what_was_read() {
+    let with_default = parse_text("default = \"fb\"\n[[host]]\nmatch = \"h\"\nentry = \"r\"\n");
+    let without = parse_text("[[host]]\nmatch = \"h\"\nentry = \"r\"\n");
+
+    assert_eq!(
+        with_default.unwrap().summary(),
+        "/cfg/config.toml: 1 rules, default 'fb'"
+    );
+    assert_eq!(
+        without.unwrap().summary(),
+        "/cfg/config.toml: 1 rules, no default"
+    );
+    assert_eq!(Config::empty(Source::NoLocation).summary(), "no location");
+    assert_eq!(
+        Config::empty(Source::Missing("/x/c.toml".into())).summary(),
+        "/x/c.toml: not found"
+    );
+}
+
+#[test]
+fn the_rule_text_has_the_header_line_and_the_pattern_or_is_default() {
+    let config = parse_text(
+        "default = \"fb\"\n# c\n[[host]]\nmatch = \"a@h\"\nentry = \"r\"\n\
+         [[host]]\nmatch = \"*.lan\"\nentry = \"l\"\n",
+    )
+    .unwrap();
+    let rule = config.select(&destination("bob", "x.lan")).unwrap();
+    let default = config.select(&destination("bob", "zzz")).unwrap();
+
+    assert_eq!(config.rule_text(&rule), "/cfg/config.toml:6 *.lan");
+    assert_eq!(config.rule_text(&default), "default");
+}
+
+#[test]
+fn the_warning_text_is_only_for_a_rule_whose_host_pattern_needs_it() {
+    let config = parse_text(
+        "[[host]]\nmatch = \"admin@10.0.0.*\"\nentry = \"r\"\n\
+         [[host]]\nmatch = \"*.corp\"\nentry = \"c\"\n",
+    )
+    .unwrap();
+    let warned = config.select(&destination("admin", "10.0.0.7")).unwrap();
+    let quiet = config.select(&destination("bob", "a.corp")).unwrap();
+
+    let text = config.warning_text(&warned).unwrap();
+    assert_eq!(
+        text,
+        "warning: host pattern '10.0.0.*' has a '*' that is not followed by '.', so it also \
+         matches hostnames in other domains; prefer an exact hostname or a suffix pattern that \
+         starts with '*.', such as '*.corp.example'"
+    );
+    assert_eq!(config.warning_text(&quiet), None);
+}

@@ -9,8 +9,11 @@ use std::process::Command;
 
 use crate::backend::{Backend, EntryName};
 use crate::cli::Target;
+use crate::debug::DebugLog;
+use crate::display::display_one_line;
 use crate::error::{Failure, code};
-use crate::{config, destination, preflight, procinfo, selfpath};
+use crate::preflight::Plan;
+use crate::{preflight, procinfo, selfpath};
 
 const ORIG_ASKPASS_VAR: &str = "SSH_PASS_ORIG_ASKPASS";
 
@@ -118,49 +121,56 @@ fn prepare(entry: &EntryName, backend: &dyn Backend) -> Result<(PathBuf, Askpass
     Ok((ssh, AskpassEnv::of_this_process(entry)?))
 }
 
-/// Pre-flight of mapping mode in the order of BR-14: version check, config file, `ssh -G` with
-/// entry selection, existence check. Returns the `ssh` to exec and the target environment,
-/// which names the selected entry.
-fn prepare_mapping(
-    ssh_args: &[OsString],
-    backend: &dyn Backend,
-) -> Result<(PathBuf, AskpassEnv), Failure> {
-    let path_var = std::env::var_os("PATH");
-    let ssh = preflight::check_ssh(path_var.as_deref())?;
-    let config = config::load(config::location_from_env().as_deref())?;
-    let destination = destination::resolve(&ssh, ssh_args)?;
-    let selection = config
-        .select(&destination)
-        .ok_or_else(|| config.no_entry(&destination))?;
-    preflight::check_entry_exists(selection.entry(), backend)?;
-    Ok((ssh, AskpassEnv::of_this_process(selection.entry())?))
+/// The words of the command as the `exec:` debug line shows them: a word that is empty or holds
+/// a space, TAB, `"`, `'` or `\` is enclosed in `"`, with `"` and `\` preceded by `\` (BR-36
+/// item 9), in display form (BR-21 h).
+fn command_words(program: &OsStr, args: &[OsString]) -> String {
+    let quote = |word: &OsStr| {
+        let shown = display_one_line(word);
+        if shown.is_empty() || shown.contains([' ', '\t', '"', '\'', '\\']) {
+            format!("\"{}\"", shown.replace('\\', "\\\\").replace('"', "\\\""))
+        } else {
+            shown
+        }
+    };
+    let words = std::iter::once(program).chain(args.iter().map(OsString::as_os_str));
+    words.map(quote).collect::<Vec<_>>().join(" ")
 }
 
-/// Replaces this process with `target`. Returns only when that fails.
-fn replace_process(target: Target, ssh: PathBuf, env: &AskpassEnv) -> Failure {
-    let (program, args) = program_and_args(target, ssh);
-    let mut command = Command::new(&program);
-    command.args(&args);
+/// Replaces this process with `program`. Returns only when that fails.
+fn replace_process(program: &OsStr, args: &[OsString], env: &AskpassEnv) -> Failure {
+    let mut command = Command::new(program);
+    command.args(args);
     env.apply(&mut command);
-    exec_failure(&program, &command.exec())
+    exec_failure(program, &command.exec())
 }
 
 /// Plain wrapper mode and generic mode: replaces this process with the target. Returns only
 /// when that fails.
 pub fn exec(entry: &EntryName, target: Target, backend: &dyn Backend) -> Failure {
     match prepare(entry, backend) {
-        Ok((ssh, env)) => replace_process(target, ssh, &env),
+        Ok((ssh, env)) => {
+            let (program, args) = program_and_args(target, ssh);
+            replace_process(&program, &args, &env)
+        }
         Err(failure) => failure,
     }
 }
 
 /// Mapping mode: the config file and `ssh -G` pick the entry, then this process is replaced by
 /// `ssh`. Returns only when that fails.
-pub fn exec_mapping(ssh_args: Vec<OsString>, backend: &dyn Backend) -> Failure {
-    match prepare_mapping(&ssh_args, backend) {
-        Ok((ssh, env)) => replace_process(Target::Ssh { args: ssh_args }, ssh, &env),
-        Err(failure) => failure,
-    }
+pub fn exec_mapping(ssh_args: Vec<OsString>, backend: &dyn Backend, log: &DebugLog) -> Failure {
+    let plan = match Plan::mapping(&ssh_args, backend, log) {
+        Ok(plan) => plan,
+        Err(failure) => return failure,
+    };
+    let env = match AskpassEnv::of_this_process(&plan.entry) {
+        Ok(env) => env,
+        Err(failure) => return failure,
+    };
+    let (program, args) = program_and_args(Target::Ssh { args: ssh_args }, plan.ssh);
+    log.line(&format!("exec: {}", command_words(&program, &args)));
+    replace_process(&program, &args, &env)
 }
 
 #[cfg(test)]

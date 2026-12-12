@@ -58,10 +58,6 @@ impl Flag {
 /// The ssh-pass options of an invocation (FR-120).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options {
-    #[allow(
-        dead_code,
-        reason = "read by the debug-line writer (BR-35), a later task"
-    )]
     pub verbose: bool,
     pub dry_run: bool,
 }

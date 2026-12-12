@@ -26,6 +26,7 @@ pub use pattern::needs_wildcard_warning;
 
 use crate::backend::EntryName;
 use crate::destination::Destination;
+use crate::display;
 use crate::error::{Failure, code};
 
 const MAX_RULES: usize = 1000;
@@ -67,6 +68,8 @@ pub struct Config {
     source: Source,
     default: Option<EntryName>,
     rules: Vec<Rule>,
+    /// Line of each rule's `[[host]]` header, parallel to `rules`.
+    rule_lines: Vec<usize>,
 }
 
 /// The outcome of BR-29.
@@ -126,6 +129,7 @@ pub fn parse(bytes: &[u8], path: &Path) -> Result<Config, Failure> {
         source: Source::Read(path.to_owned()),
         default: parsed.default,
         rules: parsed.rules,
+        rule_lines: parsed.rule_lines,
     })
 }
 
@@ -135,6 +139,7 @@ impl Config {
             source,
             default: None,
             rules: Vec::new(),
+            rule_lines: Vec::new(),
         }
     }
 
@@ -164,6 +169,52 @@ impl Config {
             Selection::Rule { index, .. } => &self.rules[..=*index],
             Selection::Default(_) => &[],
         }
+    }
+
+    /// BR-35 a 2: what was read, for the `config:` debug line (after its prefix).
+    pub fn summary(&self) -> String {
+        let shown = |path: &Path| display::display_one_line(path.as_os_str());
+        match &self.source {
+            Source::NoLocation => "no location".to_owned(),
+            Source::Missing(path) => format!("{}: not found", shown(path)),
+            Source::Read(path) => {
+                let default = self.default.as_ref().map_or_else(
+                    || "no default".to_owned(),
+                    |entry| format!("default '{entry}'"),
+                );
+                format!("{}: {} rules, {default}", shown(path), self.rules.len())
+            }
+        }
+    }
+
+    /// BR-36 `rule:` value: `<path>:<line> <pattern>` or `default`.
+    pub fn rule_text(&self, selection: &Selection<'_>) -> String {
+        match (selection, &self.source) {
+            (Selection::Rule { index, rule }, Source::Read(path)) => format!(
+                "{}:{} {}",
+                display::display_one_line(path.as_os_str()),
+                self.rule_lines[*index],
+                display::text_one_line(rule.pattern()),
+            ),
+            _ => "default".to_owned(),
+        }
+    }
+
+    /// BR-36 item 3: the `warning:` line of the selected rule, if FR-171 requires one.
+    pub fn warning_text(&self, selection: &Selection<'_>) -> Option<String> {
+        let Selection::Rule { rule, .. } = selection else {
+            return None;
+        };
+        let pattern = rule.pattern();
+        pattern::needs_wildcard_warning(pattern).then(|| {
+            let host = pattern.rsplit_once('@').map_or(pattern, |(_, host)| host);
+            format!(
+                "warning: host pattern '{}' has a '*' that is not followed by '.', so it also \
+                 matches hostnames in other domains; prefer an exact hostname or a suffix pattern \
+                 that starts with '*.', such as '*.corp.example'",
+                display::text_one_line(host)
+            )
+        })
     }
 
     /// E-52: no entry for the destination. Exit 9.

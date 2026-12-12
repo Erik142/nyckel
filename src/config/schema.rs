@@ -14,6 +14,8 @@ use crate::backend::EntryName;
 pub(super) struct Parsed {
     pub default: Option<EntryName>,
     pub rules: Vec<Rule>,
+    /// Line of each rule's `[[host]]` header, parallel to `rules` (BR-36).
+    pub rule_lines: Vec<usize>,
 }
 
 /// A failed check: the reason of BR-28 g and, where there is one, its line.
@@ -67,23 +69,26 @@ fn check_schema(root: &Table, text: &str) -> Result<Parsed, SchemaError> {
     let mut parsed = Parsed {
         default: None,
         rules: Vec::new(),
+        rule_lines: Vec::new(),
     };
     for (name, item) in root {
         let line = key_line(root, name, 1, text);
         match name {
             "default" => parsed.default = Some(entry_name(item, "default", line)?),
-            "host" => parsed.rules = check_hosts(item, line, text)?,
+            "host" => (parsed.rules, parsed.rule_lines) = check_hosts(item, line, text)?,
             _ => return Err(SchemaError::at(line, "unknown key")),
         }
     }
     Ok(parsed)
 }
 
-fn check_hosts(item: &Item, key_line: usize, text: &str) -> Result<Vec<Rule>, SchemaError> {
+type Hosts = (Vec<Rule>, Vec<usize>);
+
+fn check_hosts(item: &Item, key_line: usize, text: &str) -> Result<Hosts, SchemaError> {
     let tables = item
         .as_array_of_tables()
         .ok_or_else(|| SchemaError::wrong_type(key_line, "host"))?;
-    let mut rules = Vec::new();
+    let (mut rules, mut lines) = (Vec::new(), Vec::new());
     for (index, table) in tables.iter().enumerate() {
         let header_line = table
             .span()
@@ -95,8 +100,9 @@ fn check_hosts(item: &Item, key_line: usize, text: &str) -> Result<Vec<Rule>, Sc
             ));
         }
         rules.push(check_rule(table, header_line, text)?);
+        lines.push(header_line);
     }
-    Ok(rules)
+    Ok((rules, lines))
 }
 
 fn check_rule(table: &Table, header_line: usize, text: &str) -> Result<Rule, SchemaError> {

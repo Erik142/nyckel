@@ -60,7 +60,12 @@ fn run(mode: Mode) -> Result<(), Failure> {
         }
         Mode::Mapping { options, ssh_args } => {
             reject_dry_run(options)?;
-            Err(wrapper::exec_mapping(ssh_args, backend::open().as_ref()))
+            let log = debug::DebugLog::new(options.verbose);
+            Err(wrapper::exec_mapping(
+                ssh_args,
+                backend::open().as_ref(),
+                &log,
+            ))
         }
         Mode::Explain { .. } => Err(Failure::general("explain is not available yet")),
         Mode::Askpass { entry, prompt } => askpass::run(&entry, &prompt, backend::open().as_ref()),

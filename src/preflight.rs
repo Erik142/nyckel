@@ -2,6 +2,7 @@
 //! entry-existence check (FR-08). Nothing here reads a secret.
 
 use std::ffi::OsStr;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -10,8 +11,11 @@ use crate::backend::{Backend, EntryName};
 use crate::error::{Failure, code};
 use crate::selfpath::is_executable_file;
 
+mod plan;
 mod probe;
 
+pub use plan::Plan;
+pub(crate) use probe::kill_group;
 use probe::{ProbeError, probe};
 
 /// How long `ssh -V` may run before it is killed (E-08).
@@ -22,24 +26,37 @@ const VERSION_PREFIX: &str = "OpenSSH_";
 
 /// OpenSSH `<major>.<minor>`; the derived order compares major first, numerically (BR-08).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Version {
+pub struct Version {
     major: u32,
     minor: u32,
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
+}
+
+/// The `ssh` executable that passed the version check, and the version it reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshCheck {
+    pub path: PathBuf,
+    pub version: Version,
 }
 
 const MIN_VERSION: Version = Version { major: 8, minor: 4 };
 
 /// Step 2 of BR-14: finds `ssh` in `path_var` and checks its version. Returns the executable
 /// that passed, so the wrapper can exec that very file (SC-09).
-pub fn check_ssh(path_var: Option<&OsStr>) -> Result<PathBuf, Failure> {
+pub fn check_ssh(path_var: Option<&OsStr>) -> Result<SshCheck, Failure> {
     let ssh = find_ssh(path_var).ok_or_else(|| {
         Failure::new(
             code::SSH_UNUSABLE,
             "ssh: not found in PATH (OpenSSH 8.4 or newer is required)",
         )
     })?;
-    verify_ssh_version(&ssh, PROBE_TIMEOUT)?;
-    Ok(ssh)
+    let version = verify_ssh_version(&ssh, PROBE_TIMEOUT)?;
+    Ok(SshCheck { path: ssh, version })
 }
 
 /// Runs the plain-wrapper pre-flight in BR-14 order (steps 2 and 5) and returns the `ssh`
@@ -51,7 +68,7 @@ pub fn run(
 ) -> Result<PathBuf, Failure> {
     let ssh = check_ssh(path_var)?;
     check_entry_exists(entry, backend)?;
-    Ok(ssh)
+    Ok(ssh.path)
 }
 
 /// First `ssh` in `path_var` that is a regular file with an execute bit, as `execvp` would
@@ -74,7 +91,7 @@ pub fn check_entry_exists(entry: &EntryName, backend: &dyn Backend) -> Result<()
     }
 }
 
-fn verify_ssh_version(ssh: &Path, timeout: Duration) -> Result<(), Failure> {
+fn verify_ssh_version(ssh: &Path, timeout: Duration) -> Result<Version, Failure> {
     let mut command = Command::new(ssh);
     command.arg("-V");
     match probe(command, timeout) {
@@ -96,7 +113,7 @@ fn probe_failure(ssh: &Path, timeout: Duration, error: &ProbeError) -> Failure {
     Failure::new(code::SSH_UNUSABLE, message)
 }
 
-fn check_version(output: &str) -> Result<(), Failure> {
+fn check_version(output: &str) -> Result<Version, Failure> {
     let Some(found) = parse_version(output) else {
         return Err(Failure::new(
             code::SSH_UNUSABLE,
@@ -115,7 +132,7 @@ fn check_version(output: &str) -> Result<(), Failure> {
             ),
         ));
     }
-    Ok(())
+    Ok(found)
 }
 
 /// First `OpenSSH_<major>.<minor>` in `text` (BR-08).
