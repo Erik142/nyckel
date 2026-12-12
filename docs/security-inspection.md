@@ -161,7 +161,12 @@ verified by unit tests of the signal path plus this reading:
    is held) or `kill`; then atomics and volatile stores to zero every registered buffer
    (`:330-344`), `tcgetattr`/`tcsetattr` to restore ECHO (`:347-362`, FR-71), one `write` of a
    fixed notice (`:365-374`), then `_exit(128+n)` (`:318`, `:321-327`, FR-72). It writes nothing
-   to stdout. (pending security review, v0.2)
+   to stdout. Security review (v0.2): async-signal-safe and approved; `getppid`, `kill` and
+   `pidfd_send_signal` are plain system calls and every other step is an atomic or volatile store
+   or a direct `write`. Residuals: the window between `getppid` and `kill` in which the requester
+   can exit and its PID be reused (A-16; a held pidfd on Linux narrows it, `kill` on macOS does not);
+   SIGTERM only, with no SIGKILL escalation; and `getppid` returns 0 across a PID namespace
+   boundary, where the requester is not signalled at all (fail safe).
 3. The staged answer is a `ProtectedLine` registered at creation (`process_guard.rs:94-120`,
    `askpass.rs:117-118`), so a signal during the write zeroes it. Windows: see FR-47.
 
@@ -233,6 +238,21 @@ Line numbers are those of the commit that added them.
    prompt in display form, a PID, a destination, a pattern, an entry name, a failure cause or an
    abort reason. None receives a `Secret`, a terminal answer or the original askpass's output
    (`delegate_prompt` logs only the label chosen from `SSH_PASS_ORIG_ASKPASS` and the hint).
+
+6. macOS argv[0] ambiguity (`parse_procargs2`, `src/procinfo/args.rs:100`). `KERN_PROCARGS2` does
+   not record the padding after the executable path, so an empty argv[0] (`exec -a "" ssh evil.host
+   trusted.lan x`) looked like more padding and shifted the list by one; `arguments[1..]`
+   (`hostcheck.rs:162`) then resolved `trusted.lan`. The kernel pads path plus NULs to a multiple
+   of 8 bytes with at least one NUL (measured on macOS); the parser requires exactly that padding
+   and returns `ArgsError::Read("ambiguous argument data ...")` for any other run, so the host
+   check is "undeterminable" and delegates (fail closed). Linux `/proc/<pid>/cmdline` has no such
+   ambiguity: every argument is NUL-terminated at a known offset (`parse_cmdline`,
+   `src/procinfo/args.rs:82`). If a future macOS changes the padding, ssh is rejected, not
+   misparsed.
+7. The binding variables (`SSH_PASS_BINDING`, `SSH_PASS_WRAPPER_PID`, `SSH_PASS_WRAPPER_START`) can
+   be forged by code that runs under the target (ssh, its `ProxyCommand` or `LocalCommand`). Accepted
+   by A-38 d and stated in the README: the check protects against a wrong destination, not against
+   hostile code already running as the same user inside the session.
 
 Tests: `src/askpass/hostcheck/tests.rs`, `tests/hostcheck_generic.rs`,
 `tests/hostcheck_mapping.rs`, `tests/hostcheck_debug.rs`, the `-v` rows of

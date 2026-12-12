@@ -86,8 +86,10 @@ EOF
 }
 
 # SC-143 needs a name that resolves to 127.0.0.1 and differs from the typed alias (REQS E2E
-# environment, "resolver entry"). Idempotent; uses sudo when not root. CI runners only.
+# environment, "resolver entry"). Idempotent; uses sudo when not root. CI runners only: it edits
+# /etc/hosts, so it refuses to run on a developer machine (CI=true on common CI systems).
 cmd_resolver() {
+    [ -n "${CI:-}" ] || { echo "run.sh: resolver: CI only (it edits /etc/hosts)" >&2; exit 1; }
     local entry='127.0.0.1 target.e2e.test'
     if getent hosts target.e2e.test 2>/dev/null | grep -q '^127\.0\.0\.1[[:space:]]'; then return 0; fi
     if [ "$(id -u)" = 0 ]; then

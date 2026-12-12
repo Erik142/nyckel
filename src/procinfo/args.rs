@@ -34,7 +34,10 @@ impl fmt::Display for ArgsError {
     }
 }
 
-type Parser = fn(&[u8]) -> Option<Vec<OsString>>;
+/// A parser returns the arguments or the static cause string of BR-32 d.
+type Parser = fn(&[u8]) -> Result<Vec<OsString>, &'static str>;
+
+const UNEXPECTED: &str = "unexpected argument data";
 
 /// The parser for the bytes that `os::raw_args` returns on this platform.
 #[cfg(target_os = "linux")]
@@ -62,7 +65,7 @@ pub fn query_args(pid: Pid) -> Result<Vec<OsString>, ArgsError> {
 
 fn decode(raw: io::Result<Vec<u8>>, parse: Parser) -> Result<Vec<OsString>, ArgsError> {
     let bytes = raw.map_err(|e| ArgsError::Read(e.to_string()))?;
-    parse(&bytes).ok_or_else(|| ArgsError::Read("unexpected argument data".to_owned()))
+    parse(&bytes).map_err(|cause| ArgsError::Read(cause.to_owned()))
 }
 
 /// A parent that changed means R exited and ssh-pass was re-parented, so the data may be stale.
@@ -76,29 +79,45 @@ fn check_parent(pid: Pid, parent_after: Pid) -> Result<(), ArgsError> {
 
 /// Linux (DN-11): NUL-terminated arguments until end of file; empty means no memory (zombie).
 #[cfg(any(target_os = "linux", test))]
-pub(super) fn parse_cmdline(bytes: &[u8]) -> Option<Vec<OsString>> {
-    let body = bytes.strip_suffix(&[0])?;
-    Some(body.split(|&b| b == 0).map(to_os).collect())
+pub(super) fn parse_cmdline(bytes: &[u8]) -> Result<Vec<OsString>, &'static str> {
+    // Unambiguous: every argument, empty or not, is NUL-terminated at a known offset, so an empty
+    // argv[0] is the single byte `\0` at offset 0 and cannot be mistaken for padding.
+    let body = bytes.strip_suffix(&[0]).ok_or(UNEXPECTED)?;
+    Ok(body.split(|&b| b == 0).map(to_os).collect())
 }
 
 /// macOS (DN-11): `int` argc, executable path, NUL padding, argc NUL-terminated strings, then
 /// the environment. Fewer than argc strings, or argc below one, is unreadable.
+///
+/// The padding length is not recorded, so an empty argv[0] (`exec -a "" ssh ...`) looks like one
+/// more padding byte and would shift every argument by one. The kernel pads path plus NULs to a
+/// multiple of 8 bytes with at least one NUL (measured on macOS: path lengths 3, 4, 9, 10, 11, 51,
+/// 52, 58 give 5, 4, 7, 6, 5, 5, 4, 6 NULs; an empty argv[0] adds exactly one). A NUL run of any
+/// other length is ambiguous and is rejected, never guessed: the host check then delegates. A
+/// rule "basename(argv[0]) == basename(path)" was rejected: it fails shebang scripts and
+/// `exec -a`, and does not stop `exec -a "" ssh ssh host`, whose shifted view still starts "ssh".
 #[cfg(any(target_os = "macos", test))]
-pub(super) fn parse_procargs2(bytes: &[u8]) -> Option<Vec<OsString>> {
-    let (head, rest) = bytes.split_first_chunk::<4>()?;
+pub(super) fn parse_procargs2(bytes: &[u8]) -> Result<Vec<OsString>, &'static str> {
+    const ALIGN: usize = 8;
+    let (head, rest) = bytes.split_first_chunk::<4>().ok_or(UNEXPECTED)?;
     let argc = usize::try_from(i32::from_ne_bytes(*head))
         .ok()
-        .filter(|&n| n > 0)?;
-    let after_path = &rest[rest.iter().position(|&b| b == 0)?..];
-    // argv[0] of ssh is never empty, so the first non-NUL byte after the path starts it.
-    let mut remaining = &after_path[after_path.iter().position(|&b| b != 0)?..];
+        .filter(|&n| n > 0)
+        .ok_or(UNEXPECTED)?;
+    let path_len = rest.iter().position(|&b| b == 0).ok_or(UNEXPECTED)?;
+    let after_path = &rest[path_len..];
+    let padding = after_path.iter().position(|&b| b != 0).ok_or(UNEXPECTED)?;
+    if padding != ALIGN - path_len % ALIGN {
+        return Err("ambiguous argument data (empty argv[0] or unexpected padding)");
+    }
+    let mut remaining = &after_path[padding..];
     let mut args = Vec::new();
     for _ in 0..argc {
-        let end = remaining.iter().position(|&b| b == 0)?;
+        let end = remaining.iter().position(|&b| b == 0).ok_or(UNEXPECTED)?;
         args.push(to_os(&remaining[..end]));
         remaining = &remaining[end + 1..];
     }
-    Some(args)
+    Ok(args)
 }
 
 fn to_os(bytes: &[u8]) -> OsString {
@@ -119,8 +138,12 @@ mod tests {
         check_parent(41, ppid).map(|()| args)
     }
 
-    fn procargs(argc: i32, tail: &[u8]) -> Vec<u8> {
+    /// A macOS buffer as the kernel lays it out: argc, `path`, NULs up to a multiple of 8 bytes
+    /// from the path start (at least one), then `tail` (arguments and environment).
+    fn procargs(argc: i32, path: &[u8], tail: &[u8]) -> Vec<u8> {
         let mut buf = argc.to_ne_bytes().to_vec();
+        buf.extend_from_slice(path);
+        buf.resize(buf.len() + 8 - path.len() % 8, 0);
         buf.extend_from_slice(tail);
         buf
     }
@@ -152,8 +175,16 @@ mod tests {
 
     #[test]
     fn linux_cmdline_without_final_nul_is_unreadable() {
-        assert_eq!(parse_cmdline(b"ssh\0h"), None);
-        assert_eq!(parse_cmdline(b"ssh"), None);
+        assert_eq!(parse_cmdline(b"ssh\0h"), Err(UNEXPECTED));
+        assert_eq!(parse_cmdline(b"ssh"), Err(UNEXPECTED));
+    }
+
+    #[test]
+    fn linux_cmdline_keeps_an_empty_argv0() {
+        assert_eq!(
+            parse_cmdline(b"\0evil\0trusted\0"),
+            Ok(strs(&["", "evil", "trusted"]))
+        );
     }
 
     #[test]
@@ -164,7 +195,7 @@ mod tests {
 
     #[test]
     fn macos_buffer_with_padding_and_environment_parses() {
-        let buf = procargs(3, b"/usr/bin/ssh\0\0\0ssh\0\0h\0HOME=/x\0");
+        let buf = procargs(3, b"/usr/bin/ssh", b"ssh\0\0h\0HOME=/x\0");
         assert_eq!(
             run(Ok(buf), parse_procargs2, 41),
             Ok(strs(&["ssh", "", "h"]))
@@ -172,8 +203,58 @@ mod tests {
     }
 
     #[test]
+    fn macos_padding_follows_the_eight_byte_rule_for_every_path_length() {
+        for len in 1..=24 {
+            let path = vec![b'p'; len];
+            let buf = procargs(2, &path, b"ssh\0h\0");
+            assert_eq!(parse_procargs2(&buf), Ok(strs(&["ssh", "h"])), "len {len}");
+        }
+    }
+
+    #[test]
+    fn macos_empty_argv0_is_ambiguous_and_unreadable() {
+        // Probe of `exec -a "" /bin/sleep 30`: the empty string adds one NUL to the padding.
+        let buf = procargs(
+            2,
+            b"/bin/sleep",
+            &[b"\0".as_slice(), b"30\0SHELL=/bin/zsh\0"].concat(),
+        );
+        let got = run(Ok(buf), parse_procargs2, 41).expect_err("must not shift argv");
+        assert!(
+            matches!(&got, ArgsError::Read(c) if c.starts_with("ambiguous")),
+            "{got}"
+        );
+    }
+
+    #[test]
+    fn macos_empty_argv0_of_ssh_cannot_hide_the_destination() {
+        let buf = procargs(
+            4,
+            b"/usr/bin/ssh",
+            b"\0evil.host\0trusted.lan\0x\0HOME=/x\0",
+        );
+        assert!(matches!(parse_procargs2(&buf), Err(c) if c.starts_with("ambiguous")));
+    }
+
+    #[test]
+    fn macos_too_little_padding_is_unreadable() {
+        let mut buf = 2_i32.to_ne_bytes().to_vec();
+        buf.extend_from_slice(b"/bin/ssh\0ssh\0h\0"); // length 8 needs 8 NULs, has 1
+        assert!(matches!(parse_procargs2(&buf), Err(c) if c.starts_with("ambiguous")));
+    }
+
+    #[test]
+    fn macos_argv0_may_be_a_path_or_differ_from_the_executable() {
+        let buf = procargs(2, b"/usr/bin/ssh", b"/opt/x/ssh-wrapper\0h\0");
+        assert_eq!(
+            parse_procargs2(&buf),
+            Ok(strs(&["/opt/x/ssh-wrapper", "h"]))
+        );
+    }
+
+    #[test]
     fn macos_buffer_with_fewer_strings_than_argc_is_unreadable() {
-        let buf = procargs(3, b"/usr/bin/ssh\0\0\0ssh\0-p\0");
+        let buf = procargs(3, b"/usr/bin/ssh", b"ssh\0-p\0");
         assert_eq!(run(Ok(buf), parse_procargs2, 41), Err(unexpected()));
     }
 
@@ -182,22 +263,22 @@ mod tests {
         let cases: [Vec<u8>; 9] = [
             Vec::new(),
             vec![3, 0, 0],
-            procargs(0, b"/bin/ssh\0\0ssh\0"),
-            procargs(-1, b"/bin/ssh\0\0ssh\0"),
-            procargs(1, b""),
-            procargs(1, b"/bin/ssh"),
-            procargs(1, b"/bin/ssh\0\0\0"),
-            procargs(2, b"/bin/ssh\0\0ssh\0h"),
-            procargs(i32::MAX, b"/s\0\0a\0"),
+            procargs(0, b"/bin/ssh", b"ssh\0"),
+            procargs(-1, b"/bin/ssh", b"ssh\0"),
+            procargs(1, b"/bin/ssh", b""),
+            [1_i32.to_ne_bytes().as_slice(), b"/bin/ssh"].concat(),
+            procargs(2, b"/bin/ssh", b"ssh\0h"),
+            procargs(i32::MAX, b"/s", b"a\0"),
+            [1_i32.to_ne_bytes().as_slice(), b"/bin/ssh\0\0\0"].concat(),
         ];
         for case in &cases {
-            assert_eq!(parse_procargs2(case), None, "case {case:?}");
+            assert!(parse_procargs2(case).is_err(), "case {case:?}");
         }
     }
 
     #[test]
     fn macos_arguments_keep_non_utf8_bytes() {
-        let buf = procargs(2, b"/bin/ssh\0ssh\0\xff\x80\0");
+        let buf = procargs(2, b"/bin/ssh", b"ssh\0\xff\x80\0");
         let got = parse_procargs2(&buf).expect("parses");
         assert_eq!(got[1].as_encoded_bytes(), b"\xff\x80");
     }
