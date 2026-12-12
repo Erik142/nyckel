@@ -4,9 +4,7 @@
 
 mod common;
 
-use std::process::Output;
-
-use common::Sandbox;
+use common::{Sandbox, invocations, stderr_of};
 
 const ENTRIES: [&str; 6] = ["router", "lan", "rootpw", "other", "ad", "fallback"];
 
@@ -27,15 +25,6 @@ entry = "other"
 match = "alice@corp@h"
 entry = "ad"
 "#;
-
-fn stderr_of(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
-
-fn invocations(sandbox: &Sandbox) -> Vec<String> {
-    let log = String::from_utf8(sandbox.record("invocations")).unwrap();
-    log.lines().map(str::to_owned).collect()
-}
 
 fn store_with(sandbox: &Sandbox, entries: &[&str]) {
     let store = sandbox.fake_store();

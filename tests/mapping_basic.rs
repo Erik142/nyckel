@@ -10,24 +10,11 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::process::{Output, Stdio};
+use std::process::Stdio;
 
-use common::Sandbox;
+use common::{Sandbox, invocations, stderr_of};
 
 const ROUTER_RULE: &str = "[[host]]\nmatch = \"admin@h\"\nentry = \"router\"\n";
-
-fn stderr_of(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
-
-fn invocations(sandbox: &Sandbox) -> Vec<String> {
-    let log = sandbox.record("invocations");
-    String::from_utf8(log)
-        .unwrap()
-        .lines()
-        .map(str::to_owned)
-        .collect()
-}
 
 fn ssh_argv(ssh_args: &[&str]) -> Vec<String> {
     ["-o", "NumberOfPasswordPrompts=1"]

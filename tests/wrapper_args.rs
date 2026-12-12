@@ -5,13 +5,8 @@
 mod common;
 
 use std::fs;
-use std::process::Output;
 
-use common::Sandbox;
-
-fn stderr_of(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
+use common::{Sandbox, stderr_of};
 
 /// Replaces the `ssh` of the sandbox by a script that logs every invocation, `-V` included,
 /// to `invocations` and answers `-V` with an accepted version. A missing log means that

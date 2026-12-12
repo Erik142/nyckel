@@ -9,11 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::Output;
 use std::time::{Duration, Instant};
 
-use common::{CANARY, Sandbox, StoreMode};
-
-fn stderr_of(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
+use common::{CANARY, Sandbox, StoreMode, stderr_of};
 
 fn run_wrapper(sandbox: &Sandbox, args: &[&str], version: Option<&str>) -> Output {
     let mut cmd = sandbox.ssh_pass(args);

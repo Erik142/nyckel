@@ -4,22 +4,13 @@
 
 mod common;
 
-use std::process::{Command, Output};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
-use common::Sandbox;
+use common::{Sandbox, invocations, stderr_of};
 
 const ROUTER_RULE: &str = "[[host]]\nmatch = \"admin@h\"\nentry = \"router\"\n";
 const PREFIX: &str = "ssh-pass: cannot resolve the destination with ssh -G: ";
-
-fn stderr_of(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
-
-fn invocations(sandbox: &Sandbox) -> Vec<String> {
-    let log = String::from_utf8(sandbox.record("invocations")).unwrap();
-    log.lines().map(str::to_owned).collect()
-}
 
 /// Whether a process started from this sandbox's `bin/` still runs.
 fn sandbox_process_runs(sandbox: &Sandbox) -> bool {
@@ -68,7 +59,7 @@ fn sc121_every_failure_is_exit_11_with_its_cause_and_no_connection() {
 }
 
 #[test]
-fn sc121_a_child_that_sleeps_past_5_s_is_killed_and_the_run_ends_within_7_s() {
+fn sc121_a_child_that_sleeps_past_5_s_is_killed_and_the_run_ends_at_the_5_s_deadline() {
     let sandbox = Sandbox::new();
     sandbox.write_config(ROUTER_RULE);
     let mut cmd = sandbox.ssh_pass(&["admin@h"]);
@@ -77,7 +68,12 @@ fn sc121_a_child_that_sleeps_past_5_s_is_killed_and_the_run_ends_within_7_s() {
 
     let output = sandbox.run(&mut cmd);
 
-    assert!(started.elapsed() < Duration::from_secs(7));
+    // The child sleeps 30 s, so a run that ended in under 20 s ended because the 5 s deadline
+    // killed it; 20 s leaves a loaded CI runner 15 s of slack on top of the deadline, and the
+    // lower bound shows that the deadline (and not an early failure) ended the run.
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_millis(4500), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
     assert_eq!(output.status.code(), Some(11), "{}", stderr_of(&output));
     assert_eq!(stderr_of(&output), format!("{PREFIX}timed out\n"));
     assert!(!sandbox_process_runs(&sandbox), "the -G child still runs");

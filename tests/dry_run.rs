@@ -8,25 +8,12 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Output;
 
-use common::Sandbox;
+use common::{Sandbox, invocations, stderr_of, stdout_of};
 
 const WARNING: &str = "warning: host pattern '10.0.0.*' has a '*' that is not followed by '.', \
 so it also matches hostnames in other domains; prefer an exact hostname or a suffix pattern \
 that starts with '*.', such as '*.corp.example'";
 const RULE: &str = "[[host]]\nmatch = \"admin@h\"\nentry = \"router\"\n";
-
-fn stdout_of(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr_of(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
-
-fn invocations(sandbox: &Sandbox) -> Vec<String> {
-    let log = String::from_utf8(sandbox.record("invocations")).unwrap_or_default();
-    log.lines().map(str::to_owned).collect()
-}
 
 fn assert_nothing_started(sandbox: &Sandbox) {
     assert!(

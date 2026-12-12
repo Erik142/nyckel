@@ -8,11 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-use common::{CANARY, Sandbox, run, ssh_pass_exe};
-
-fn stderr_of(output: &std::process::Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
+use common::{CANARY, Sandbox, run, ssh_pass_exe, stderr_of};
 
 /// SC-03 and FR-02, FR-09 to FR-13, FR-56 for the given wrapper invocation.
 fn assert_plain_wrapper_invocation(wrapper_args: &[&str]) {

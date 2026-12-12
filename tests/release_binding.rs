@@ -13,10 +13,9 @@ mod support;
 
 use std::os::unix::process::CommandExt;
 
-use common::{CANARY, CHAIN_EXE, FAKE_SSH_EXE, Sandbox, ssh_pass_exe};
+use common::{CANARY, CHAIN_EXE, FAKE_SSH_EXE, Sandbox, ssh_pass_exe, stderr_of};
 use support::{
-    ORIG_ANSWER, PASSWORD_PROMPT, askpass_env, generic, record_names, self_bound, stderr_of,
-    wrapper,
+    ORIG_ANSWER, PASSWORD_PROMPT, askpass_env, generic, record_names, self_bound, wrapper,
 };
 
 /// Askpass answered by the operator's program and never read the backend.
