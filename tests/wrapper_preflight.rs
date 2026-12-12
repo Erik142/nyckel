@@ -227,6 +227,7 @@ fn sc23_unavailable_backend_is_exit_5_naming_the_backend() {
 #[test]
 fn sc24_unknown_target_is_exit_127() {
     let sandbox = Sandbox::new();
+    sandbox.catch_all_config("router");
 
     let output = run_wrapper(&sandbox, &["--pass", "router", "--", "no-such-cmd"], None);
 
@@ -237,6 +238,7 @@ fn sc24_unknown_target_is_exit_127() {
 #[test]
 fn sc25_target_without_execute_permission_is_exit_126() {
     let sandbox = Sandbox::new();
+    sandbox.catch_all_config("router");
     let tool = sandbox.bin_dir().join("tool");
     fs::write(&tool, "#!/bin/sh\n").unwrap();
     fs::set_permissions(&tool, fs::Permissions::from_mode(0o644)).unwrap();

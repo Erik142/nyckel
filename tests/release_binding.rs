@@ -84,6 +84,10 @@ fn nested_wrapper_with_its_own_entry_releases_each_hops_secret() {
         .configure()
         .entry("jumppw", "canary-jump-21")
         .save();
+    // Only the inner wrapper (generic mode, `--pass jumppw`) needs a rule: it must name
+    // `jumppw`, and the catch-all matches the jump hop's destination. The outer wrapper is
+    // plain `--pass router`, which has no host check and so needs no rule.
+    sandbox.catch_all_config("jumppw");
     sandbox.install_script(
         "proxy",
         &format!("exec '{}' --pass jumppw -- ssh \"$@\"", ssh_pass_exe()),

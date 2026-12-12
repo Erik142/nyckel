@@ -28,6 +28,39 @@ pub fn write_record(dir: &Path, name: &str, content: impl AsRef<[u8]>) -> io::Re
     fs::write(dir.join(name), content)
 }
 
+/// What each of the descriptors 0, 1 and 2 is, one `<fd> <kind>` line each: `null` (the null
+/// device), `tty`, `pipe`, `file`, `socket`, `other` or `closed`.
+pub fn fd_kinds() -> String {
+    use std::io::IsTerminal;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let null_device = fs::metadata("/dev/null").map(|m| m.rdev()).ok();
+    let kind = |fd: u32| {
+        let Ok(meta) = fs::metadata(format!("/dev/fd/{fd}")) else {
+            return "closed";
+        };
+        let file_type = meta.file_type();
+        let terminal = match fd {
+            0 => io::stdin().is_terminal(),
+            1 => io::stdout().is_terminal(),
+            _ => io::stderr().is_terminal(),
+        };
+        if file_type.is_char_device() && Some(meta.rdev()) == null_device {
+            "null"
+        } else if terminal {
+            "tty"
+        } else if file_type.is_fifo() {
+            "pipe"
+        } else if file_type.is_file() {
+            "file"
+        } else if file_type.is_socket() {
+            "socket"
+        } else {
+            "other"
+        }
+    };
+    (0..3).map(|fd| format!("{fd} {}\n", kind(fd))).collect()
+}
+
 /// Items separated and terminated by NUL, so values may hold any other byte.
 pub fn join_nul<'a>(items: impl Iterator<Item = &'a [u8]>) -> Vec<u8> {
     items

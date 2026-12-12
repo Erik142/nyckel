@@ -37,7 +37,7 @@ impl World {
             stderr_log: RefCell::new(Vec::new()),
             _serial: serial,
         };
-        for dir in ["home", "tmp", "xdg"] {
+        for dir in ["home", "tmp", "xdg", "config"] {
             fs::create_dir(world.path(dir)).unwrap();
         }
         world
@@ -76,14 +76,29 @@ impl World {
         cmd
     }
 
-    /// `ssh-pass --pass <entry> -- <program> -F <config> <tail>`: generic mode.
+    /// `ssh-pass --pass <entry> -- <program> -F <config> <tail>`: generic mode, with the
+    /// catch-all config file of `entry` (every destination maps to it).
     pub fn generic(&self, entry: &str, program: &str, tail: &[&str]) -> Command {
+        self.catch_all_config(entry);
         let config = self.env.ssh_config.to_string_lossy().into_owned();
         let mut cmd = Command::new(ssh_pass_exe());
         cmd.args(["--pass", entry, "--", program, "-F", &config])
             .args(tail);
         self.apply_env(&mut cmd);
         cmd
+    }
+
+    /// Writes the config file of ssh-pass: one rule, `match = "*"`, mode 0600.
+    fn catch_all_config(&self, entry: &str) {
+        let dir = self.path("config").join("ssh-pass");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.toml");
+        fs::write(
+            &file,
+            format!("[[host]]\nmatch = \"*\"\nentry = \"{entry}\"\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
     /// The real `ssh` on its own (no ssh-pass), one password try, with the E2E config.
@@ -112,6 +127,7 @@ impl World {
             .env("PATH", path)
             .env("HOME", self.path("home"))
             .env("TMPDIR", self.path("tmp"))
+            .env("XDG_CONFIG_HOME", self.path("config"))
             .env("SSH_PASS_TEST_BACKEND", self.path("state"));
         if cfg!(target_os = "linux") {
             cmd.env("XDG_RUNTIME_DIR", self.path("xdg"));
@@ -121,7 +137,12 @@ impl World {
     fn assert_no_canary(&self) {
         let stderr = self.stderr_log.borrow();
         canary::assert_clean(&ScanTargets {
-            dirs: vec![self.path("home"), self.path("tmp"), self.path("xdg")],
+            dirs: vec![
+                self.path("home"),
+                self.path("tmp"),
+                self.path("xdg"),
+                self.path("config"),
+            ],
             records: self.path("no-records"),
             stderr: &stderr,
             state_file: self.path("state"),

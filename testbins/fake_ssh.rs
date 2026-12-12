@@ -2,12 +2,40 @@
 //! path. Tests copy it to a temporary directory as `ssh` (or `ssh2`, `notssh`).
 //!
 //! `fake-ssh -V` (exactly one argument) prints `FAKE_SSH_VERSION` to stderr. `fake-ssh -G <args>`
-//! (first argument `-G`) prints the default resolution of the destination in `<args>` (`user`,
-//! `hostname` and `port 22` lines, user `fakeuser` unless `user@` or `-l` gives one), records
-//! its arguments as `argv_G` and starts nothing. When `FAKE_SSH_RECORD_DIR` is set, every
-//! invocation appends one line to `invocations`: `V`, `G` or `connect`. Otherwise it
-//! records its invocation and then, in this order: starts the child (if configured), runs
-//! askpass once per prompt. Configuration, all through the environment:
+//! (first argument `-G`) prints the resolution of the destination in `<args>` (see below) and
+//! starts nothing. When `FAKE_SSH_RECORD_DIR` is set, every invocation appends one line to
+//! `invocations`: `V`, `G` or `connect`. Otherwise it records its invocation and then, in this
+//! order: starts the child (if configured), runs askpass once per prompt. Configuration is
+//! through the environment (the `-G` knobs first, then the rest).
+//!
+//! `-G` knobs (`fake-ssh -G <args>`; code in `fake_ssh_g.rs`). Without a knob, `-G` writes
+//! `host <destination>`, `user <user>`, `hostname <hostname>`, `port 22` and exits 0. The
+//! destination is the first argument that is no option and no value of `-B -b -c -D -E -e -F
+//! -I -i -J -L -l -m -O -o -P -p -Q -R -S -W -w`; user: the `-l` value, else the part before
+//! the last `@`, else `$USER` (`fakeuser` when it is unset); hostname: the part after the last
+//! `@`, ASCII-lowercased. Every `-G` invocation (and every other one) records `fds_G` / `fds`:
+//! lines `<fd> <kind>` for 0, 1, 2, kind = `null` (the null device), `tty`, `pipe`, `file`,
+//! `socket`, `other` or `closed`. `-G` records `argv_G`, `exe_G`, `cwd_G`, `fds_G`; from the
+//! second `-G` invocation on the names carry the suffix `.<n>`. The number of `-G` invocations is
+//! the number of `G` lines in `invocations`. Knobs:
+//!
+//! - `FAKE_SSH_G_TABLE`: rows `<destination> TAB <user> TAB <hostname>`, LF separated; a
+//!   destination in the table gets that user and hostname. `FAKE_SSH_G_TABLE2` replaces it
+//!   from the second invocation on.
+//! - `FAKE_SSH_G_FAIL_FROM_SECOND=1`: from the second invocation on, exit 255 without output.
+//! - `FAKE_SSH_G_EXIT=<n>`: exit status (after the output). `FAKE_SSH_G_STDERR=<text>`: written
+//!   to stderr as it is (add the LF yourself), before anything else.
+//! - `FAKE_SSH_G_SLEEP_MS=<ms>`: sleep before the output.
+//! - `FAKE_SSH_G_OMIT=user|hostname`: leave that line out. `FAKE_SSH_G_EMPTY=user|hostname`:
+//!   print `<key> ` with an empty value.
+//! - `FAKE_SSH_G_BIG=1`: after the lines, 2 MiB of `padding xxx...` lines on stdout.
+//! - `FAKE_SSH_G_KILL=1`: SIGKILL itself before any output.
+//! - `FAKE_SSH_G_MARKER=1`: extra line `MARKER-G`. `FAKE_SSH_G_SECOND_USER=<name>`: a second
+//!   `user <name>` line after `port 22`. `FAKE_SSH_G_HOSTNAME_CR=1`: the hostname value is
+//!   followed by `CR x`.
+//! - `-G` never runs askpass and never starts a child.
+//!
+//! Other knobs (`fds`, like `fds_G`, is recorded for a connection too):
 //!
 //! - `FAKE_SSH_VERSION`: text for `-V` (default: an OpenSSH 10.6p1 string).
 //! - `FAKE_SSH_RECORD_DIR` (required): receives `argv`, `env` (NUL-terminated lists), `pid`,
@@ -40,6 +68,8 @@
 //! that is still writing then dies of SIGPIPE (or sees EPIPE), non-deterministically for a single
 //! write that is only a little longer, and the answer is empty.
 
+#[path = "fake_ssh_g.rs"]
+mod resolution;
 #[path = "support.rs"]
 mod support;
 
@@ -232,6 +262,8 @@ fn apply_process_options(dir: &Path) -> Result<(), String> {
     }
     support::record_argv_and_env(dir).map_err(|e| format!("cannot record invocation: {e}"))?;
     support::record_process(dir).map_err(|e| format!("cannot record process: {e}"))?;
+    support::write_record(dir, "fds", support::fd_kinds())
+        .map_err(|e| format!("cannot record descriptors: {e}"))?;
     match env::var("FAKE_SSH_SIGTERM").as_deref() {
         Ok("ignore") => sigterm::ignore(),
         Ok("catch") => sigterm::catch_and_record(&dir.join("sigterm_arrival"))
@@ -310,34 +342,6 @@ fn finish_all(children: Vec<Child>, dir: &Path, next_index: &AtomicUsize) -> Res
     })
 }
 
-/// Options of ssh whose value is the next argument.
-const VALUE_OPTIONS: &str = "BbcDEeFIiJLlmOoPpQRSWw";
-const DEFAULT_USER: &str = "fakeuser";
-
-/// The `user` and `hostname` that `ssh -G <args>` would report for the destination in `args`.
-fn resolve(args: &[OsString]) -> (String, String) {
-    let mut user = None;
-    let mut destination = String::new();
-    let mut iter = args.iter().map(|a| a.to_string_lossy().into_owned());
-    while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "-l" => user = iter.next(),
-            option if option.len() == 2 && VALUE_OPTIONS.contains(&option[1..]) => {
-                drop(iter.next());
-            }
-            flag if flag.starts_with('-') => {}
-            _ => {
-                destination = arg;
-                break;
-            }
-        }
-    }
-    match destination.rsplit_once('@') {
-        Some((name, host)) => (name.to_owned(), host.to_owned()),
-        None => (user.unwrap_or_else(|| DEFAULT_USER.into()), destination),
-    }
-}
-
 /// Appends one line to `invocations` (see the header).
 fn log_invocation(dir: &Path, kind: &str) -> Result<(), String> {
     use std::io::Write;
@@ -348,15 +352,6 @@ fn log_invocation(dir: &Path, kind: &str) -> Result<(), String> {
         .open(dir.join("invocations"))
         .map_err(failed)?;
     writeln!(file, "{kind}").map_err(failed)
-}
-
-fn run_resolution(dir: &Path, args: &[OsString]) -> Result<(), String> {
-    log_invocation(dir, "G")?;
-    let recorded = support::join_nul(args.iter().map(|a| a.as_bytes()));
-    support::write_record(dir, "argv_G", recorded).map_err(|e| format!("cannot record: {e}"))?;
-    let (user, hostname) = resolve(&args[1..]);
-    println!("user {user}\nhostname {hostname}\nport 22");
-    Ok(())
 }
 
 fn run() -> Result<(), String> {
@@ -373,7 +368,7 @@ fn run() -> Result<(), String> {
     let dir = record_dir.ok_or("FAKE_SSH_RECORD_DIR is not set")?;
     let dir = Path::new(&dir);
     if args.first().is_some_and(|a| a == "-G") {
-        return run_resolution(dir, &args);
+        return resolution::run(dir, &args);
     }
     log_invocation(dir, "connect")?;
     apply_process_options(dir)?;

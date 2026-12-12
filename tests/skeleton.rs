@@ -134,6 +134,7 @@ fn is_version_line(text: &str) -> bool {
 #[test]
 fn generic_mode_passes_arguments_to_the_command_unchanged() {
     let sandbox = Sandbox::new();
+    sandbox.catch_all_config("router");
     sandbox.install_script(
         "scp",
         r#"for a in "$@"; do printf '%s\0' "$a"; done > "$FAKE_SSH_RECORD_DIR/scp_argv""#,
@@ -154,6 +155,7 @@ fn generic_mode_passes_arguments_to_the_command_unchanged() {
 #[test]
 fn generic_mode_with_unknown_command_exits_127() {
     let sandbox = Sandbox::new();
+    sandbox.catch_all_config("router");
 
     let output = run(&mut sandbox.ssh_pass(&["--pass", "router", "--", "no-such-program-t01"]));
 

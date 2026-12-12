@@ -34,17 +34,19 @@ pub fn ssh_pass_exe() -> &'static str {
 
 pub const FAKE_SSH_EXE: &str = env!("CARGO_BIN_EXE_fake-ssh");
 pub const CHAIN_EXE: &str = env!("CARGO_BIN_EXE_chain");
+pub const SSH_RUNNER_EXE: &str = env!("CARGO_BIN_EXE_ssh-runner");
 pub const ORIG_ASKPASS_EXE: &str = env!("CARGO_BIN_EXE_orig-askpass");
 
 /// The test executables every sandbox installs, and the file name each gets in `bin/`.
-const FAKES: [(&str, &str); 3] = [
+const FAKES: [(&str, &str); 4] = [
     ("ssh", FAKE_SSH_EXE),
+    ("ssh-runner", SSH_RUNNER_EXE),
     ("scp", env!("CARGO_BIN_EXE_fake-scp")),
     ("git", env!("CARGO_BIN_EXE_fake-git")),
 ];
 
 /// One test's private directories under a temporary root:
-/// - `bin/`: first in `PATH`; holds fake `ssh`, `scp`, `git`;
+/// - `bin/`: first in `PATH`; holds fake `ssh`, `scp`, `git` and `ssh-runner`;
 /// - `records/`: fake-ssh output, with `scp/`, `git/`, `orig/` and `child/` for the others;
 /// - `home/`, `tmp/`, `xdg/`, `config/`: `HOME`, `TMPDIR`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`;
 /// - `state`: the fake-backend state file (absent = preloaded `router` entry).
@@ -94,10 +96,15 @@ impl Sandbox {
 
     /// Writes the config file with mode 0600 (BR-28 b accepts it).
     pub fn write_config(&self, text: &str) {
+        self.write_config_mode(text, 0o600);
+    }
+
+    /// Writes the config file with the given permission bits (for the checks of BR-28 b).
+    pub fn write_config_mode(&self, text: &str, mode: u32) {
         let path = self.config_path();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, text).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
     }
 
     /// A config file whose only rule matches every destination and names `entry`.
@@ -216,7 +223,12 @@ impl Sandbox {
 
     fn scan_targets<'a>(&'a self, stderr: &'a [Vec<u8>]) -> canary::ScanTargets<'a> {
         canary::ScanTargets {
-            dirs: vec![self.path("home"), self.path("tmp"), self.path("xdg")],
+            dirs: vec![
+                self.path("home"),
+                self.path("tmp"),
+                self.path("xdg"),
+                self.path("config"),
+            ],
             records: self.records_dir(),
             stderr,
             state_file: self.state_file(),

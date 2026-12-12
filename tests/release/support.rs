@@ -37,9 +37,10 @@ pub fn wrapper(sandbox: &Sandbox, entry: &str, prompts: &str) -> Command {
 }
 
 /// Generic mode: `ssh-pass --pass router -- <program> <args>` with the same environment as
-/// `wrapper`.
+/// `wrapper`, and the catch-all config of the entry `router` (every destination maps to it).
 pub fn generic(sandbox: &Sandbox, prompts: &str, command: &[&str]) -> Command {
     let orig = install_orig_askpass(sandbox);
+    sandbox.catch_all_config("router");
     let mut args = vec!["--pass", "router", "--"];
     args.extend_from_slice(command);
     let mut cmd = sandbox.ssh_pass(&args);
