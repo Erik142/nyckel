@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Benchmark for NFR-01, NFR-02 and NFR-16 to NFR-18 on the macOS development machine, with the
+# Benchmark for NFR-01, NFR-02 and NFR-16 to NFR-19 on the macOS development machine, with the
 # native Keychain backend. All are "Should" targets: a miss is printed as a FINDING and does
 # not fail the script.
 #
@@ -9,11 +9,16 @@
 #   NFR-17  askpass release latency with the host check (generic mode, and mapping mode with a
 #           matched rule; record lookup, argument read, ssh -G): p95 <= 200 ms
 #   NFR-18  `ssh-pass explain` run time to exit 0: p95 <= 200 ms
+#   NFR-19  pass-through pre-exec overhead (destination matched by no rule, no `default`; ssh -V,
+#           config file, ssh -G, exec; no backend access): p95 <= 200 ms
 #
 # NFR-16 to NFR-18 run against a generated config file of 100 [[host]] rules, only the last of
 # which matches, mode 0600, in a temporary XDG_CONFIG_HOME. The generated ssh has no `Match exec`
 # and no hostname canonicalisation; no unlock dialog is expected (answer the keychain's first
 # access prompt with "Always Allow", or the first run will include the prompt time).
+# NFR-19 runs against its own 100-rule config (no rule matches the destination, no `default`,
+# mode 0600, separate temporary XDG_CONFIG_HOME). Pass-through never touches the backend, so that
+# measurement uses no keychain entry.
 #
 # It uses the REAL login keychain: it creates one entry `ssh-pass-bench-<pid>` (a made-up
 # password, not a secret), reads it 100+ times, and removes it on exit. It refuses to run
@@ -22,7 +27,7 @@
 #   SSH_PASS_BENCH_NATIVE=1 scripts/bench.sh
 #
 # Environment: BENCH_RUNS (default 50), BENCH_BUDGET_MS (NFR-01/02, default 150),
-# BENCH_BUDGET_V2_MS (NFR-16 to NFR-18, default 200).
+# BENCH_BUDGET_V2_MS (NFR-16 to NFR-19, default 200).
 #
 # Method (per measurement BENCH_RUNS consecutive runs, wall clock of fork+exec+wait in perl,
 # one unrecorded warm-up run first; estimate = p95 of the runs minus the median of the baseline):
@@ -35,6 +40,10 @@
 #            estimate is slightly pessimistic.
 #   NFR-18:  `ssh-pass explain host` with the stub, same pre-flight and the warning check, no
 #            exec. Baseline: the stub alone.
+#   NFR-19:  `ssh-pass pt-host` and `ssh-pass --ssh pt-host` with the stub, the 100-rule config
+#            of which none matches `pt-host` and no default: `ssh -V`, the config file, `ssh -G`,
+#            exec of the stub, no existence check. Baseline: the stub alone (a shell script run
+#            three times, one run subtracted: slightly pessimistic). Needs code with pass-through.
 #   NFR-02:  fake-ssh (a compiled stand-in named `ssh`, so process binding works) binds itself
 #            and runs `ssh-pass` as askpass once. Baseline: the same fake-ssh without a prompt.
 #   NFR-17:  the wrapper execs fake-ssh, which asks for one password: `ssh-pass --pass <entry>
@@ -57,7 +66,7 @@ rules=100
 
 die() { echo "bench.sh: $*" >&2; exit 1; }
 
-[ "$(uname -s)" = Darwin ] || die "NFR-01/NFR-02/NFR-16 to NFR-18 are measured on macOS with the native Keychain"
+[ "$(uname -s)" = Darwin ] || die "NFR-01/NFR-02/NFR-16 to NFR-19 are measured on macOS with the native Keychain"
 if [ "${SSH_PASS_BENCH_NATIVE:-}" != 1 ]; then
     awk '/^# Method/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}" >&2
     die "set SSH_PASS_BENCH_NATIVE=1 to run against your login keychain"
@@ -119,6 +128,23 @@ write_config() {
     [ "$(grep -c '^\[\[host\]\]' "$dir/config.toml")" = "$rules" ] || die "generated config has the wrong rule count"
 }
 write_config
+
+# write_config_passthrough: $rules [[host]] rules in $work/xdg-pt/ssh-pass/config.toml (mode 0600),
+# none of which matches `pt-host`, and no `default`.
+write_config_passthrough() {
+    local dir="$work/xdg-pt/ssh-pass" i
+    mkdir -p "$dir"
+    (
+        umask 077
+        for ((i = 1; i <= rules; i++)); do
+            printf '[[host]]\nmatch = "nomatch-%03d.invalid"\nentry = "%s-other"\n\n' "$i" "$entry"
+        done
+    ) >"$dir/config.toml"
+    chmod 0600 "$dir/config.toml"
+    [ "$(grep -c '^\[\[host\]\]' "$dir/config.toml")" = "$rules" ] || die "generated pass-through config has the wrong rule count"
+    ! grep -q '^default' "$dir/config.toml" || die "generated pass-through config has a default"
+}
+write_config_passthrough
 
 # time_runs <n> <command...>: one elapsed time in ms per line; fails when a run exits non-zero.
 time_runs() {
@@ -216,6 +242,17 @@ echo "== NFR-18 explain run time, $rules rules ($runs runs) =="
 report "stub target alone (baseline)" "$work/explain-alone.ms"
 report "ssh-pass explain bench-host" "$work/explain.ms"
 
+echo "== NFR-19 pass-through pre-exec overhead, $rules rules, no match, no default ($runs runs) =="
+(
+    export PATH="$work/stub:$PATH" XDG_CONFIG_HOME="$work/xdg-pt"
+    stub_overhead passthru "$ssh_pass" pt-host
+    stub_overhead passthru-ssh "$ssh_pass" --ssh pt-host
+)
+report "stub target alone (baseline)" "$work/passthru-alone.ms"
+report "ssh-pass pt-host + stub target" "$work/passthru.ms"
+report "stub target alone (baseline)" "$work/passthru-ssh-alone.ms"
+report "ssh-pass --ssh pt-host + stub" "$work/passthru-ssh.ms"
+
 echo "== NFR-02 askpass release latency, no host check ($runs runs) =="
 (
     export FAKE_SSH_RECORD_DIR="$work/rec" FAKE_SSH_SELF_BIND=1 SSH_ASKPASS="$ssh_pass" SSH_PASS_ENTRY="$entry"
@@ -242,3 +279,5 @@ verdict "NFR-16" "$(net_p95 "$work/mapping.ms" "$work/mapping-alone.ms")" "$budg
 verdict "NFR-17 generic mode" "$(net_p95 "$work/generic.ms" "$work/generic-alone.ms")" "$budget_v2_ms"
 verdict "NFR-17 mapping mode" "$(net_p95 "$work/bound.ms" "$work/bound-alone.ms")" "$budget_v2_ms"
 verdict "NFR-18" "$(net_p95 "$work/explain.ms" "$work/explain-alone.ms")" "$budget_v2_ms"
+verdict "NFR-19 plain form" "$(net_p95 "$work/passthru.ms" "$work/passthru-alone.ms")" "$budget_v2_ms"
+verdict "NFR-19 --ssh form" "$(net_p95 "$work/passthru-ssh.ms" "$work/passthru-ssh-alone.ms")" "$budget_v2_ms"
