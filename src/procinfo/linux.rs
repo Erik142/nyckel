@@ -57,6 +57,7 @@ mod proc_fs {
     use std::path::PathBuf;
 
     use super::{Pid, Unreadable, parse_boot_id, parse_stat, strip_deleted};
+    use crate::procinfo::args::MAX_ARGS_BYTES;
     use crate::procinfo::{BootId, StartLookup, StartTime, means_gone};
 
     fn read_stat(pid: Pid) -> Result<super::Stat, Unreadable> {
@@ -89,6 +90,21 @@ mod proc_fs {
         Ok(PathBuf::from(OsStr::from_bytes(bytes)))
     }
 
+    /// `/proc/<pid>/cmdline` until end of file, at most `MAX_ARGS_BYTES`; more is an error.
+    pub(in crate::procinfo) fn raw_args(pid: Pid) -> std::io::Result<Vec<u8>> {
+        use std::io::Read;
+
+        let limit = MAX_ARGS_BYTES as u64 + 1;
+        let mut bytes = Vec::new();
+        std::fs::File::open(format!("/proc/{pid}/cmdline"))?
+            .take(limit)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_ARGS_BYTES {
+            return Err(std::io::Error::other("argument list exceeds the size cap"));
+        }
+        Ok(bytes)
+    }
+
     pub(in crate::procinfo) fn boot_id() -> Result<BootId, Unreadable> {
         let text =
             std::fs::read_to_string("/proc/sys/kernel/random/boot_id").map_err(|_| Unreadable)?;
@@ -97,7 +113,9 @@ mod proc_fs {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) use proc_fs::{boot_id, executable_path, parent_pid, start_lookup, start_time};
+pub(super) use proc_fs::{
+    boot_id, executable_path, parent_pid, raw_args, start_lookup, start_time,
+};
 
 #[cfg(test)]
 mod tests {
