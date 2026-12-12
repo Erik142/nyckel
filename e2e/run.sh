@@ -5,6 +5,7 @@
 #   e2e/run.sh down        stop and remove the container
 #   e2e/run.sh logs        print the three sshd logs
 #   e2e/run.sh reset-logs  truncate the sshd logs (use after probes, before the tests count lines)
+#   e2e/run.sh resolver    map target.e2e.test to 127.0.0.1 in /etc/hosts (sudo; SC-143, C-17)
 #   e2e/run.sh env         print `export` lines for the variables below
 #
 # Contract (PLAN A5): servers on 127.0.0.1:2201 (sshd-pw), :2202 (sshd-ki), :2203 (sshd-jump).
@@ -84,6 +85,20 @@ EOF
     print_env
 }
 
+# SC-143 needs a name that resolves to 127.0.0.1 and differs from the typed alias (REQS E2E
+# environment, "resolver entry"). Idempotent; uses sudo when not root. CI runners only.
+cmd_resolver() {
+    local entry='127.0.0.1 target.e2e.test'
+    if getent hosts target.e2e.test 2>/dev/null | grep -q '^127\.0\.0\.1[[:space:]]'; then return 0; fi
+    if [ "$(id -u)" = 0 ]; then
+        echo "$entry" >>/etc/hosts
+    else
+        echo "$entry" | sudo tee -a /etc/hosts >/dev/null
+    fi
+    getent hosts target.e2e.test | grep -q '^127\.0\.0\.1[[:space:]]' \
+        || { echo "run.sh: target.e2e.test does not resolve to 127.0.0.1" >&2; exit 1; }
+}
+
 cmd_down() {
     docker rm -f "$E2E_CONTAINER" >/dev/null 2>&1 || true
 }
@@ -110,6 +125,7 @@ case "${1:-}" in
     down) cmd_down ;;
     logs) cmd_logs ;;
     reset-logs) cmd_reset_logs ;;
+    resolver) cmd_resolver ;;
     env) print_env | sed 's/^/export /' ;;
-    *) echo "usage: $0 up|down|logs|reset-logs|env" >&2; exit 2 ;;
+    *) echo "usage: $0 up|down|logs|reset-logs|resolver|env" >&2; exit 2 ;;
 esac
