@@ -1,4 +1,4 @@
-# Security inspection notes (v0.1)
+# Security inspection notes (v0.1 and v0.2)
 
 Result of reading every path through which ssh-pass writes output, starts a process, writes a
 file, holds a secret or opens a connection. It backs the requirements that tests can only
@@ -33,7 +33,7 @@ Every process-spawn site in non-test code:
 | `wrapper.rs:150-154` (`replace_process`) | `exec` of the target: the operator's own arguments, plus `-o NumberOfPasswordPrompts=1` in plain mode (`wrapper.rs:113`, `program_and_args`) | No: no secret has been read in this mode |
 | `preflight.rs:83-84` (`verify_ssh_version`) | `<ssh> -V` | No |
 | `delegate.rs:66` (`run_original`) | original askpass with the prompt text as the only argument | No: the prompt is the server's text |
-| `destination.rs:63-64` (`resolve_within`), spawned at `:108` (`run`) | `<ssh> -G <ssh_args>`: stdin on `/dev/null`, own process group, 5 s deadline | No: the arguments are those of the ssh process being inspected (`hostcheck.rs:162`); in the mapping-mode pre-flight (`preflight/plan.rs:292`, `Plan::mapping`) they are the operator's own ssh arguments from the command line, and no secret has been read at that point; in askpass mode the call is in the host check, before `Release::run` reads the secret (`askpass.rs:339`, `:65`) |
+| `destination.rs:63-64` (`resolve_within`), spawned at `:108` (`run`) | `<ssh> -G <ssh_args>`: stdin on `/dev/null`, own process group, 5 s deadline | No: the arguments are those of the ssh process being inspected (`hostcheck.rs:151`); in the mapping-mode pre-flight (`preflight/plan.rs:335`, `mapping_in`) they are the operator's own ssh arguments from the command line, and no secret has been read at that point; in askpass mode the call is in the host check, before `Release::run` reads the secret (`askpass.rs:339`, `:62` (`Release::run`)) |
 | `preflight/probe.rs:25-33` (`probe`) | the command passed in; its only non-test caller is `verify_ssh_version` (`preflight.rs:85`), so `<ssh> -V`; stdin on `/dev/null`, own process group | No |
 
 The native backends start no process: macOS calls Security.framework in process
@@ -221,7 +221,7 @@ Line numbers are those of the commit that added them.
    arm reaches `release_to_bound` (`:151`), and inside it `Release::run` (`:62`) creates the record
    (`create_record`, `:64`) before `backend.read` (`:65-68`). So the host check precedes the record
    creation and the backend read (FR-148). The check itself is
-   `HostCheck::run` (`src/askpass/hostcheck.rs:96`): record lookup (`records.lookup`, `:102`), then the arguments of R, then `ssh -G`
+   `HostCheck::run` (`src/askpass/hostcheck.rs:85`): record lookup (`records.lookup`, `:91`), then the arguments of R, then `ssh -G`
    (`target.resolve` in `destination_and_rules`, `:162`), then the binding data.
 2. No secret is in memory during the check: the secret exists only inside `Release::run`
    (`src/askpass.rs:65-75`), after the check. The `ssh -G` child therefore cannot inherit one.
@@ -242,7 +242,7 @@ Line numbers are those of the commit that added them.
 6. macOS argv[0] ambiguity (`parse_procargs2`, `src/procinfo/args.rs:100`). `KERN_PROCARGS2` does
    not record the padding after the executable path, so an empty argv[0] (`exec -a "" ssh evil.host
    trusted.lan x`) looked like more padding and shifted the list by one; `arguments[1..]`
-   (`hostcheck.rs:162`) then resolved `trusted.lan`. The kernel pads path plus NULs to a multiple
+   (`hostcheck.rs:151`) then resolved `trusted.lan`. The kernel pads path plus NULs to a multiple
    of 8 bytes with at least one NUL (measured on macOS); the parser requires exactly that padding
    and returns `ArgsError::Read("ambiguous argument data ...")` for any other run, so the host
    check is "undeterminable" and delegates (fail closed). Linux `/proc/<pid>/cmdline` has no such
