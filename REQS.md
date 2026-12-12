@@ -1,9 +1,9 @@
 ## Feature: Supply SSH passwords from the OS secret store, selected and bound by host (ssh-pass v0.1 MVP + v0.2 host mapping)
 status:            ready
 priority:          must
-version:           2.0
+version:           2.1
 quality-pillars:   5,4,4,4,4,5,5,5
-quality-reviewed:  2026-12-11
+quality-reviewed:  2026-12-12
 
 ### Problem Statement
 
@@ -11,12 +11,16 @@ Operators who administer SSH hosts that accept only password authentication (net
 
 v0.2 addresses two remaining problems. First, the operator has to name the entry on every call. v0.2 lets the operator map host patterns to entries once, in a configuration file that holds no secrets, so that `ssh-pass root@host` selects the entry for that host, optionally through one opt-in default entry, and still with exactly one entry per connection (C-04). The operator can see which entry and which rule would be used without the secret being read (`ssh-pass explain`, `--dry-run`), and can trace prompt classification and mapping decisions (`-v`) without a secret appearing in any output. Second, in generic (`--`) mode v0.1 hands the secret to every outermost ssh process regardless of its destination (A-05), so a wrapped command that connects to an unintended server sends that server the password. v0.2 ties each release in generic mode, and in mapping mode when a rule selected the entry, to the destination the entry is bound to, checked again at each password prompt, so that generic mode is no longer limited to trusted commands.
 
+Revision 2.1 adds two v0.2 features. First, pass-through: an operator who defines the shell function `function ssh; ssh-pass --ssh $argv; end` wants every `ssh` command to behave as the plain OpenSSH client, with its own keys, agent and password prompt, and wants ssh-pass to supply a stored password only where a rule or the `default` entry maps the destination. In 2.0 a destination without a rule and without a default ended in exit 9 (E-52), and ssh-pass read some first arguments (`-v`, `ls`, `rm`) as its own, so ssh-pass could not stand in for `ssh`. Pass-through releases no secret (A-38 j). Second, address ranges: embedded Linux devices on DHCP get addresses that are not known in advance, share one user and password, and cannot hold SSH keys. The rule `root@10.0.5.*` that reaches them also matches names such as `10.0.5.1.attacker.example` (A-38 h). A CIDR rule such as `root@10.0.5.0/24` matches only numeric addresses inside the range and never a name (BR-39).
+
 Source: `FEATURES.md`, section "MVP (v0.1)" items 1-8 and section "v0.2: defaults and mapping" items 9-12; decision A-05 (host binding deferred to v0.2); README section "Generic mode (`--`): trusted commands only". Later phases (v0.3, nice-to-have) and the Non-goals are listed under Out of Scope.
 
-Revision 2.0: approved by owner at Gate A on 2026-12-11. It evolves spec 1.8 (v0.1 only; audit 2026-12-11: pillars 5,4,3,4,4,4,4,5, READY) into one spec for v0.1 + v0.2. IDs of 1.8 are kept; new IDs continue the numbering; retired IDs are listed under Retired IDs. The v0.2 requirements follow the owner's answers to Q10 to Q30 (decisions A-22 to A-42, 2026-12-11).
+Revision 2.1: approved by owner at Gate A on 2026-12-12 (pass-through, `--ssh` proxy form, CIDR rules; audit 35/40 READY, findings M1-M6 and L1-L7 applied). Revision 2.0: approved by owner at Gate A on 2026-12-11. It evolves spec 1.8 (v0.1 only; audit 2026-12-11: pillars 5,4,3,4,4,4,4,5, READY) into one spec for v0.1 + v0.2. IDs of 1.8 are kept; new IDs continue the numbering; retired IDs are listed under Retired IDs. The v0.2 requirements follow the owner's answers to Q10 to Q30 (decisions A-22 to A-42, 2026-12-11).
+
+Revision 2.1 (draft until Gate A): owner decision of 2026-12-12 to add pass-through and CIDR rules to v0.2, with the answers to Q31 to Q38 (decisions A-44 to A-55). No ID is renumbered; new IDs continue the numbering (FR-186 to FR-207, BR-39 to BR-41, E-68 to E-71, SC-158 to SC-176, NFR-19, C-21, DN-16); FR-127 is retired.
 
 Contract changes in 2.0 (v0.1 behaviour that changes; implementers and tests must follow):
-1. A first argument (after the ssh-pass options of BR-26) that is not `--pass`, `--`, a command word or a help or version flag selects mapping mode (FR-121). In v0.1 such an invocation was a usage error (E-01, exit 2). Example: `ssh-pass foo` now runs `ssh -V`, reads the config file and runs `ssh -G foo`; without a matching rule it exits 9 (E-52). SC-04 lost its rows `foo` and `get router`; SC-113 and SC-114 cover these invocations.
+1. A first argument (after the ssh-pass options of BR-26) that is not `--pass`, `--`, a command word or a help or version flag selects mapping mode (FR-121). In v0.1 such an invocation was a usage error (E-01, exit 2). Example: `ssh-pass foo` now runs `ssh -V`, reads the config file and runs `ssh -G foo`; without a matching rule it exits 9 (E-52; since 2.1 it passes through, contract change 11). SC-04 lost its rows `foo` and `get router`; SC-113 and SC-114 cover these invocations.
 2. Generic mode releases a secret only to an ssh process whose destination passes the host check (BR-04 g, BR-32), and the wrapper refuses to start when no config rule names the entry (exit 9, E-58). The v0.1 generic-mode scenarios run with the fixture config file of the Acceptance Criteria (one catch-all rule for their entry).
 3. In generic mode and in mapping mode with a matched rule, an invalid `SSH_PASS_ENTRY` fails the host check, so the prompt is delegated (E-59) instead of aborted (E-18).
 4. The wrapper sets or removes two more environment variables, `SSH_PASS_BINDING` (FR-142, FR-143) and `SSH_PASS_VERBOSE` (FR-159, FR-160); FR-18 and SC-17 name them.
@@ -26,6 +30,17 @@ Contract changes in 2.0 (v0.1 behaviour that changes; implementers and tests mus
 8. Mapping mode with a matched rule also releases only after the host check at the prompt (A-42, FR-168).
 9. Closed standard file descriptors are connected to `/dev/null` at start (FR-169); the Rust standard library runtime is expected to do this already (DN-14).
 10. A second password prompt of an ssh process that already has a release record is aborted before the host check (BR-32 g), also when that host check would fail.
+
+Contract changes in 2.1 (2.0 behaviour that changes; implementers and tests must follow):
+11. Mapping mode with no matching rule and no default entry, including a missing config file or no location, passes through (BR-40): it replaces itself with `ssh`, passing the ssh arguments and the environment unchanged, instead of exiting 9 (E-52). `explain` and `--dry-run` report `rule: none (pass-through)` and exit 0 instead of 9. FR-127 is retired; exit 9 remains only for E-58. Changed scenarios: SC-114, SC-115, SC-116 (row "an empty file"), SC-120 (last row), SC-125 (row 2).
+12. In pass-through the wrapper adds, changes and removes no environment variable (FR-191, FR-203, FR-204), injects no `-o NumberOfPasswordPrompts=1` (FR-189) and does not access the backend (FR-190, FR-202). FR-08, FR-11 to FR-17, FR-56, FR-67, FR-129, FR-159 and FR-160 name pass-through as an exception; BR-11 allows no entry for it.
+13. With no rules and no default entry, mapping mode and `--dry-run` do not run `ssh -G` (FR-194), so an `ssh -G` failure no longer exits 11 there. `explain` still runs `ssh -G`.
+14. In the pre-flight of mapping mode, `explain` and `--dry-run`, an `ssh -G` child that exits 0 with neither a `user` nor a `hostname` line (`-V`, `-Q`; C-21) no longer fails with `no user or hostname` (exit 11): the invocation passes through (BR-27 e). In the host check (BR-32) the same output still fails.
+15. New argument form `--ssh` (proxy form, BR-26 f, FR-186, FR-187). `--ssh` is a reserved word (BR-12) and joins the list of FR-121, so `ssh-pass --ssh h` is no longer a mapping-mode invocation whose first ssh argument is `--ssh`.
+16. A `match` value whose host part contains `/` is a CIDR rule (BR-39). A value that is not a valid range fails the config check (exit 10, E-57); in 2.0 it was a glob that could match only a hostname containing `/`.
+17. Report and debug line values (BR-35 a, BR-36): `rule: none` becomes `rule: none (pass-through)`; `entry: none` is also written in pass-through; `destination:` is not written when `ssh -G` was not run or reported no destination; `command:` in pass-through lists the ssh arguments without the injected option.
+18. The README text of BR-37 gains a mapping-mode section (pass-through, `--ssh`, address ranges) and, in the generic-mode section, adds one sentence on address ranges and changes the sentence "It binds names, not addresses"; SC-153 checks the new text.
+19. Binding data that holds at least one CIDR rule starts with format version `2` instead of `1` (BR-34, DN-12, A-54); binding data without a CIDR rule is unchanged. An askpass of 2.1 rejects version `1` data that holds a pattern whose host part contains `/`.
 
 #### Constraints (fixed decisions, not open for change in v0.1 or v0.2)
 - C-01: Implementation language Rust (stable toolchain, edition 2024); deliverable is one executable named `ssh-pass`.
@@ -38,7 +53,7 @@ Contract changes in 2.0 (v0.1 behaviour that changes; implementers and tests mus
 - C-10: `ssh` exits with the remote command's status, or with 255 if an error occurred (`man ssh`, EXIT STATUS). Because the wrapper replaces itself with the target program, the target's exit status is the final exit status.
 
 #### Verified OpenSSH behaviour
-Source: the OpenSSH 10.6p1 and 8.4p1 portable sources, read on 2026-12-11: C-07, C-08 and C-11 to C-16 for v0.1; C-17 to C-20 for revision 2.0, from `ssh.c`, `readconf.c`, `sshconnect.c`, `sshconnect2.c`, `readpass.c` and `openbsd-compat/setproctitle.c` at the git tags `V_8_4_P1` and `V_10_6_P1` of openssh-portable. The E2E suite (NFR-11, NFR-14) re-checks C-07, C-08, C-14 and C-15 (SC-79 to SC-85), C-17 (SC-143) and C-19, C-20 (SC-142, SC-154, SC-155) at run time.
+Source: the OpenSSH 10.6p1 and 8.4p1 portable sources, read on 2026-12-11: C-07, C-08 and C-11 to C-16 for v0.1; C-17 to C-20 for revision 2.0, from `ssh.c`, `readconf.c`, `sshconnect.c`, `sshconnect2.c`, `readpass.c` and `openbsd-compat/setproctitle.c` at the git tags `V_8_4_P1` and `V_10_6_P1` of openssh-portable. The E2E suite (NFR-11, NFR-14) re-checks C-07, C-08, C-14 and C-15 (SC-79 to SC-85), C-17 (SC-143) and C-19, C-20 (SC-142, SC-154, SC-155) at run time. C-21 was observed on 2026-12-12 with the local 10.6p1 client for revision 2.1; SC-175 re-checks it with both client versions.
 - C-07: `readpass.c` `ssh_askpass`: ssh reads the askpass output until end of file or 1023 bytes, closes the pipe, then waits for the askpass process to exit; the answer is cut at the first CR or LF. If the askpass process exits non-zero or is killed by a signal, `read_passphrase` returns an empty answer to its caller. Effects: a password or keyboard-interactive prompt sends an empty response to the server; a host-key confirmation counts as "no" (`sshconnect.c` `confirm`); an empty key passphrase skips that key (`sshconnect2.c` `load_identity_file`). Exception: the new-password prompt of a server-requested password change (`Enter <user>@<host>'s new password: `, read with `RP_ALLOW_EOF` in `sshconnect2.c`) receives no answer (NULL), and ssh abandons the password change. Same in 8.4p1 and 10.6p1.
 - C-08: OpenSSH 10.6p1 shows keyboard-interactive prompts as `(<user>@<host>) <server prompt>` (`sshconnect2.c` `input_userauth_info_req`). OpenSSH 8.4p1 shows the server prompt unchanged. BR-03 accepts both forms.
 - C-11: ssh ignores SIGPIPE from startup (`ssh.c`), and the askpass child inherits the ignored disposition. A write to a closed askpass pipe therefore fails with EPIPE; it does not kill ssh-pass.
@@ -51,6 +66,7 @@ Source: the OpenSSH 10.6p1 and 8.4p1 portable sources, read on 2026-12-11: C-07,
 - C-18: The password prompt `<user>@<host>'s password: ` (`sshconnect2.c` `userauth_passwd`) and the 10.6p1 keyboard-interactive prefix `(<user>@<host>) ` (`input_userauth_info_req`; absent in 8.4p1) show the `HostKeyAlias` instead of the host when one is set. Otherwise `<host>` is the value that `ssh -G` prints as `hostname` (`ssh.c` passes the same variable to `ssh_login`). A server can also send any text as a keyboard-interactive prompt. The prompt text therefore does not identify the destination (A-29).
 - C-19: ssh starts the askpass program with `fork` and `execlp` after redirecting only its stdout to a pipe (`readpass.c` `ssh_askpass`). The askpass process inherits ssh's working directory, environment (plus `SSH_ASKPASS_PROMPT` for hints), stdin and stderr.
 - C-20: The ssh client leaves the memory of its argument strings unchanged until authentication has completed: `compat_init_setproctitle` only records the area, and the client's only `setproctitle` call (`ssh.c` `control_persist_detach`, ControlPersist master) runs after authentication. While ssh waits for askpass (C-12), its arguments as read from the operating system (DN-11) are those it was started with.
+- C-21 (observed 2026-12-12, OpenSSH 10.6p1 on the macOS development machine, `ssh -F /dev/null -G <arguments>`). SC-175 re-checks it at run time: with the distribution's client on every pull request (NFR-11), with OpenSSH 8.4p1 built from source nightly and before each release (NFR-14), and with the macOS 10.6p1 client before each release (NFR-12). The Linux values in SC-175 (glibc) are expected, not observed; the first run confirms or corrects them here and in SC-175: `-V` and `-Q <query>` are carried out while ssh parses its options. With `-G`, ssh writes the version (stderr) or the query result (stdout) and exits 0 without a `user` or `hostname` line (`-G -V`, `-G -V host`, `-G -Q cipher`). Without a destination (`-G` alone, `-G -G`, `-G -T`) it exits 255 and writes its usage text to stderr. A numeric address is printed normalised (C-17): `10.5` as `10.0.0.5`; `010.0.5.7`, `0x0a.0.5.7` and `10.0.5.007` as `10.0.5.7`; `2001:DB8:0:0:0:0:0:7` as `2001:db8::7`. `fe80::1%lo0` is printed with its zone and `::ffff:10.0.5.7` unchanged. `10.0.5.7.`, `[::1]` and `1.2.3.4/24` are printed unchanged as names.
 
 #### Decisions (answered by the project owner on 2026-12-11; Q1-Q9 for v0.1, Q10-Q30 for v0.2) and assumptions
 - A-01: The problem statement above is derived from FEATURES.md (mechanism and item 7); it is not stated there verbatim.
@@ -79,7 +95,7 @@ Source: the OpenSSH 10.6p1 and 8.4p1 portable sources, read on 2026-12-11: C-07,
 - A-25 (decided, Q13): `-v` writes debug lines (BR-35) to stderr only; the wrapper passes `SSH_PASS_VERBOSE=1` so that askpass mode logs too; one level; not accepted with management commands (FR-158 to FR-164).
 - A-26 (decided, Q14): A password prompt from an ssh process that fails the host check (destination not bound, or not determinable) is delegated like a prompt from a process that is not bound (FR-25, FR-27), with one stderr line (FR-145, FR-146). Consequence (accepted): without a usable original askpass and without a terminal, ssh sends one empty response to that server (E-22).
 - A-27 (decided, Q15): Config file checks per BR-28: OpenSSH's ownership and permission rule for `~/.ssh/config`, at most 64 KiB, strict schema, no value from the file in a diagnostic. A missing file is not an error. Plain wrapper mode with `--pass` never reads the file (FR-132).
-- A-28 (decided, Q16): The destination comes from `ssh -G` (BR-27), run after the version check with a 5 s timeout. New exit codes: 9 (no entry for the destination, or a generic-mode entry that no rule names), 10 (config file error), 11 (`ssh -G` failed).
+- A-28 (decided, Q16): The destination comes from `ssh -G` (BR-27), run after the version check with a 5 s timeout. New exit codes: 9 (no entry for the destination, or a generic-mode entry that no rule names), 10 (config file error), 11 (`ssh -G` failed). Revision 2.1: mapping mode passes through when no entry is selected (A-44), so exit 9 remains only for generic mode (E-58).
 - A-29 (decided, Q17; extended to mapping mode by A-42): Host-binding signal: in generic mode and in mapping mode with a matched rule, askpass mode reads the arguments of the requesting ssh process from the operating system (BR-33) and runs `ssh -G` with that process's executable and arguments (BR-27 a). The prompt text (C-18), hints from the wrapper and `HostKeyAlias` are not used. Plain wrapper mode with `--pass` needs no host check (A-05).
 - A-30 (decided, Q18): In generic mode an entry is bound to the destinations whose first matching rule names it (BR-31), using the rules as read by the wrapper at start (BR-34); later edits of the file do not affect a running command. There is no `--host` option.
 - A-31 (decided, Q19): Precedence: `--pass` (config file not read) over the first matching rule over `default`. `default` is opt-in, must exist at pre-flight (E-09), is used only by mapping mode (and shown by `explain` and `--dry-run`), is never tried after another entry, and does not count for generic-mode binding; a catch-all binding needs an explicit `match = "*"` rule. The default entry is unbound by design: no host check runs for it (FR-143, A-38 g).
@@ -89,13 +105,25 @@ Source: the OpenSSH 10.6p1 and 8.4p1 portable sources, read on 2026-12-11: C-07,
 - A-35 (decided, Q23): Performance budgets NFR-16 to NFR-18.
 - A-36 (decided, Q24): Generic mode without `--pass` is not supported in v0.2 (E-51).
 - A-37 (decided, Q25): The v0.2 exclusions are listed under Out of Scope.
-- A-38 (decided, Q26, owner 2026-12-11; clarifies A-02 for host binding): The host binding protects against (a) a wrapped command or a mapped connection that reaches a server other than the intended one (another remote, a script that reaches several hosts, a typing error, an OpenSSH configuration that changed after the wrapper started, A-40); (b) a server that tries to obtain the password with a prompt that names another host, because the destination comes from the ssh process's own arguments, not from the prompt (C-18); (c) another local user who tries to redirect an entry through the config file (BR-28 b). Directories on the path to the config file are not checked (as in OpenSSH): another user who can write one of them can replace the file, for example with a symbolic link to another file owned by the operator or root. It does not protect against (d) processes running as the same OS user, which can edit the config file, set or remove `SSH_PASS_BINDING`, `SSH_PASS_ENTRY` and the other variables, or start ssh with ssh-pass as askpass themselves (A-02); (e) name-resolution or network attacks that make a bound hostname reach another machine: ssh-pass binds names, not addresses, and OpenSSH's host-key verification is the protection there. Precondition: `known_hosts` holds the keys of the bound hosts and `StrictHostKeyChecking` is neither `no` nor `accept-new`; with these settings a redirected connection is not stopped before the password is sent; (f) OpenSSH configurations whose `ProxyCommand`, `ProxyJump` or `Match exec` route a bound hostname to another machine; (g) the `default` entry in mapping mode, which is unbound by design (A-31); (h) a host pattern with a `*` that is not directly followed by `.`, such as `10.0.0.*`, `db*` or `*corp.example`, also matches names in other domains, such as `10.0.0.1.attacker.example` or `evilcorp.example`, so a command that connects to such a name (for example through a remote URL chosen by someone else) receives the password; owner decision 2026-12-11 (F-01): `*` keeps its OpenSSH-like meaning, the README recommends exact hostnames or suffix patterns that start with `*.` (BR-37), and `explain`, `--dry-run` and `-v` print a warning for such a pattern (FR-171, FR-172); (i) a matched rule that matches every destination, such as `match = "*"`, binds its entry to every destination that no earlier rule matches (BR-31).
+- A-38 (decided, Q26, owner 2026-12-11; clarifies A-02 for host binding): The host binding protects against (a) a wrapped command or a mapped connection that reaches a server other than the intended one (another remote, a script that reaches several hosts, a typing error, an OpenSSH configuration that changed after the wrapper started, A-40); (b) a server that tries to obtain the password with a prompt that names another host, because the destination comes from the ssh process's own arguments, not from the prompt (C-18); (c) another local user who tries to redirect an entry through the config file (BR-28 b). Directories on the path to the config file are not checked (as in OpenSSH): another user who can write one of them can replace the file, for example with a symbolic link to another file owned by the operator or root. It does not protect against (d) processes running as the same OS user, which can edit the config file, set or remove `SSH_PASS_BINDING`, `SSH_PASS_ENTRY` and the other variables, or start ssh with ssh-pass as askpass themselves (A-02); (e) name-resolution or network attacks that make a bound hostname reach another machine: ssh-pass binds the names and numeric addresses that `ssh -G` prints, not the machines, and OpenSSH's host-key verification is the protection there. Precondition: `known_hosts` holds the keys of the bound hosts and `StrictHostKeyChecking` is neither `no` nor `accept-new`; with these settings a redirected connection is not stopped before the password is sent; (f) OpenSSH configurations whose `ProxyCommand`, `ProxyJump` or `Match exec` route a bound hostname to another machine; (g) the `default` entry in mapping mode, which is unbound by design (A-31); (h) a host pattern with a `*` that is not directly followed by `.`, such as `10.0.0.*`, `db*` or `*corp.example`, also matches names in other domains, such as `10.0.0.1.attacker.example` or `evilcorp.example`, so a command that connects to such a name (for example through a remote URL chosen by someone else) receives the password; owner decision 2026-12-11 (F-01): `*` keeps its OpenSSH-like meaning, the README recommends exact hostnames or suffix patterns that start with `*.` (BR-37), and `explain`, `--dry-run` and `-v` print a warning for such a pattern (FR-171, FR-172); (i) a matched rule that matches every destination, such as `match = "*"`, binds its entry to every destination that no earlier rule matches (BR-31). Revision 2.1 (owner 2026-12-12) adds: (j) pass-through grants no secret. ssh-pass sets no askpass variable and does not access the backend (BR-40), so the started `ssh` authenticates as the plain client would. A pass-through `ssh` started under another ssh-pass wrapper inherits that wrapper's variables unchanged and is subject to its binding (BR-04, BR-32) like any other `ssh` process (A-45); (k) a CIDR rule binds its entry to the numeric addresses in its range as `ssh -G` prints them, never to a name (BR-39). An address that DHCP gives to another device sends the password to that device unless OpenSSH's host-key check stops the connection, with the precondition of (e). A name that resolves into the range is not bound by the CIDR rule. `0.0.0.0/0` and `::/0` bind every address of their family that no earlier rule matches, as in (i).
 - A-39 (decided, Q27, owner 2026-12-11; basis A-29): The host check runs `ssh -G` once per password prompt of an ssh process in generic mode or in mapping mode with a matched rule, so `Match exec` commands of the operator's OpenSSH configuration run once more per prompt, and `CanonicalizeHostname` can cause DNS lookups (C-17). Their side effects and their duration, bounded by the 5 s timeout of BR-27, are accepted.
 - A-40 (decided, Q28, owner 2026-12-11): `ssh -G` sees the arguments, environment and working directory of the ssh process (C-19), but not the state of the OpenSSH configuration files at the time that process started. An edit of these files between the start of the ssh process and its prompt can make the host check use a destination other than the one ssh connects to. In mapping mode the wrapper's `ssh -G` (step 4 of BR-14) and the host check can likewise see different files; a destination that no longer matches the selected rule then fails the host check and the prompt is delegated (E-59). Accepted, because only the operator edits these files (A-02).
 - A-41 (decided, Q29, owner 2026-12-11; accepted residual risk, E-62): The host check (up to 5 s for `ssh -G`) runs before the release state (BR-22 a). A handled signal in this window ends ssh-pass with its inherited disposition; the ssh process then receives an empty answer (C-07) and sends one empty response. A SIGINT typed at the terminal is also delivered to the ssh process, which is in the same foreground process group. An `ssh -G` child that is running at that moment is not stopped by ssh-pass; it ends by itself.
 
 - A-42 (decided, Q30, owner 2026-12-11, audit finding F-04): Mapping mode checks the host at the prompt too. When a rule selected the entry, the wrapper passes the rules from the first one up to and including that rule as binding data (FR-168, BR-34), and askpass mode runs the same host check as in generic mode (BR-32) before the release. Plain wrapper mode with `--pass` stays unchecked (A-05), and so does the default entry (A-31). `explain` and `--dry-run` therefore show a prediction (BR-36): the release is decided again at each password prompt.
 - A-43 (accepted residual risk, BR-32 g): a record directory that has vanished (for example removed by the operator or by a cleaner of temporary files) reads as "none" in the lookup of FR-166. The host check then runs and, if it passes, BR-24 creates a new record and a second release can follow. This is the same exposure as in v0.1 when release records are deleted (BR-05); deleting them needs the operator's rights (A-02).
+- A-44 (decided, owner 2026-12-12): Pass-through is the default, with no opt-in. When mapping mode selects no entry, ssh-pass replaces itself with the `ssh` that passed the version check (FR-07, FR-09), passes the ssh arguments unchanged without `-o NumberOfPasswordPrompts=1`, and does not access the backend (BR-40, FR-188 to FR-190). This replaces exit 9 of E-52 (FR-127 retired).
+- A-45 (decided, Q32, answer (a)): In pass-through the environment is passed unchanged, exactly as plain `ssh` would receive it (FR-191, FR-203, FR-204). Started under another ssh-pass wrapper, the pass-through `ssh` is subject to that wrapper's binding (E-70). Rejected alternative: removing the `SSH_PASS_*` variables while keeping an inherited `SSH_ASKPASS` that names ssh-pass would make ssh's askpass call `ssh-pass "<prompt>"` lose `SSH_PASS_ENTRY`. FR-01 would then not select askpass mode, the prompt would be read as a mapping-mode argument, and ssh would send an empty answer.
+- A-46 (decided, Q31, answer (a)): Invocations without a destination: with no ssh arguments, ssh-pass passes through without running `ssh -G` (FR-193). When `ssh -G` exits 0 with neither a `user` nor a `hostname` line (`-V`, `-Q`; C-21), ssh-pass passes through (BR-27 e). Every other `ssh -G` failure stays exit 11 (E-53, E-54), for example `ssh-pass --ssh -G` or `ssh-pass --ssh -p 22` without a host, whose cause is the first line of ssh's usage text. ssh-pass does not interpret OpenSSH's option grammar. Accepted consequences: when the config file has a rule or a `default`, the wrapper's `ssh -G` evaluates the OpenSSH configuration before `ssh` does, so `Match exec` commands run twice per pass-through invocation (and once more per password prompt in mapping mode with a matched rule, A-39), and an `ssh -G` slower than 5 s ends the invocation with exit 11 (E-54) instead of running `ssh`. When neither `XDG_CONFIG_HOME` nor `HOME` holds an absolute path there is no config file location (BR-25), so the invocation now passes through without `ssh -G` (A-49, FR-194); in 2.0 it exited 9. BR-37 names these exits for the `--ssh` function.
+- A-47 (decided, Q33, default): The OpenSSH version check (FR-07, BR-14 step 2) also gates pass-through. A missing `ssh`, a non-OpenSSH `ssh` or OpenSSH older than 8.4 exits 6 (E-05 to E-08) also for a destination that no rule maps (E-71).
+- A-48 (decided, Q34, answer (a)): Proxy form `ssh-pass [-v] [--dry-run] --ssh [<ssh arguments>...]` (BR-26 f). ssh-pass interprets no argument after `--ssh`. `--ssh` is a reserved word (BR-12), so the proxy form never selects askpass mode, also under `SSH_PASS_ENTRY` (the limitation of A-22 does not apply to it). The README recommends `function ssh; ssh-pass --ssh $argv; end` (BR-37). The bare mapping form and every other form are unchanged; in the bare form, first arguments such as `-v`, `-V`, `ls`, `add`, `set`, `rm` and `explain` keep their ssh-pass meaning.
+- A-49 (decided, Q35, default): When the config file yields no rules and no default entry (no location, a missing file, or a file without `host` tables and without `default`), mapping mode and `--dry-run` pass through without running `ssh -G` (FR-194). `explain` still runs `ssh -G` and reports the destination.
+- A-50 (decided, owner items 4, 5 and 7, 2026-12-12): Pass-through is never a fallback after an error. A usage error (exit 2), a failed version check (exit 6), a config file error (exit 10), an `ssh -G` failure of BR-27 d (exit 11) and a selected entry that does not exist (exit 3, E-09) end ssh-pass with their status (FR-195, FR-205). Without `-v`, pass-through writes nothing to stdout or stderr (FR-192). With `-v` it writes the debug lines `rule: none (pass-through)`, `entry: none` and `exec:` (BR-35 a). `explain` and `--dry-run` report pass-through and exit 0 (BR-36).
+- A-51 (decided, Q36 answer (a) and Q38 default): A `match` value whose host part contains `/` is a CIDR rule. A CIDR rule that is not a valid range, or whose address has a bit set after the prefix length (`10.0.5.7/24`), fails the config check with exit 10 (BR-39 a, b; E-57).
+- A-52 (decided, Q37, default): Numeric addresses (BR-39 c): IPv4 as four decimal numbers from 0 to 255 without leading zeros; IPv6 in a text form of RFC 4291 section 2.2, without a zone index and without brackets. An address `::ffff:a.b.c.d` is IPv6 only. A hostname with a zone index matches no CIDR rule. Every other hostname is a name and matches no CIDR rule.
+- A-53 (decided, owner 2026-12-12): CIDR rules follow the rule semantics of v0.2: first match (BR-29), binding (BR-31), generic mode, host check (BR-32). The user part matches per BR-30 (glob, case-sensitive). The host part is compared as a number, so the letter case of IPv6 digits does not matter. `/0` is allowed. A CIDR rule gets no wildcard warning (FR-171).
+- A-54 (decided, owner 2026-12-12; format version changed after the 2.1 audit, finding L4): The binding data (BR-34, DN-12) keeps its record layout, and a CIDR rule travels as its unchanged `match` value; askpass mode applies BR-39 to it. Binding data that holds at least one CIDR rule carries format version `2`; binding data without a CIDR rule keeps version `1`. Reason: an askpass of 2.0 (for example after the ssh-pass executable was replaced while a command runs) reads version `1` only. Given a CIDR rule in version `1` it would read `10.0.5.0/24` as a glob that matches no address, so a later rule such as `*` could bind an address that first match assigns to another entry. With version `2` it rejects the value as invalid binding data and delegates the prompt (E-61). An askpass of 2.1 rejects version `1` data that contains a rule whose host part contains `/` (a 2.0 glob), also by delegating (E-61).
+- A-55 (decided, owner 2026-12-12): The rule-writing guidance for devices with changing addresses is README content of BR-41, checked by inspection, not exact text. The exact README text of BR-37 gains the pass-through, `--ssh` and address-range statements and the note on the address forms that `ssh -G` prints (C-17, C-21).
 
 #### Terms
 | Term | Meaning |
@@ -104,10 +132,16 @@ Source: the OpenSSH 10.6p1 and 8.4p1 portable sources, read on 2026-12-11: C-07,
 | Secret | The password value of an entry. |
 | Backend | The OS secret store: macOS Keychain or Linux Secret Service; in tests, the fake backend. |
 | Wrapper mode | Every invocation that ends in replacing ssh-pass with a target program (BR-26). Plain wrapper mode: target is `ssh`, either with an explicit entry (`--pass <entry>`, no `--` after it) or in mapping mode. Generic mode: `--pass <entry> -- <command>`, target is the command after `--`. With `--dry-run` the pre-flight runs without the replacement (FR-155). |
-| Mapping mode | Plain wrapper mode without `--pass`: the entry is selected by the config file for the destination (BR-29). |
-| Entry of the invocation | The `--pass` entry, or in mapping mode the entry selected by BR-29. FR-08, FR-13 and BR-11 refer to it. |
+| Mapping mode | Plain wrapper mode without `--pass`: the entry is selected by the config file for the destination (BR-29); when none is selected, pass-through applies (BR-40). It has a bare form (BR-26 e) and a proxy form (BR-26 f). |
+| Proxy form | Mapping mode invoked as `ssh-pass [-v] [--dry-run] --ssh [<ssh arguments>...]` (BR-26 f): ssh-pass interprets no argument after `--ssh`. |
+| Pass-through | The mapping-mode outcome of BR-40: ssh-pass replaces itself with `ssh`, passing the ssh arguments and its environment unchanged, without an entry and without backend access. |
+| Entry of the invocation | The `--pass` entry, or in mapping mode the entry selected by BR-29. In pass-through there is none. FR-08, FR-13 and BR-11 refer to it. |
 | ssh-pass option | `-v` or `--dry-run` in the leading position defined by BR-26. |
-| ssh arguments | The arguments passed to `ssh` and to `ssh -G`: in mapping mode every argument from the first one after the ssh-pass options; in plain wrapper mode with `--pass`, every argument after the entry name; for `explain`, every argument after `explain`. |
+| ssh arguments | The arguments passed to `ssh` and to `ssh -G`: in the bare mapping form every argument from the first one after the ssh-pass options; in the proxy form every argument after `--ssh`, possibly none; in plain wrapper mode with `--pass`, every argument after the entry name; for `explain`, every argument after `explain`. |
+| Host part | The part of a `match` value after its last `@`, or the whole value when it contains no `@` (BR-30 b, c). |
+| Glob rule | A rule whose host part contains no `/`; its host part is a host pattern (BR-30). |
+| CIDR rule | A rule whose host part contains `/`; its host part is an address range (BR-39). |
+| Numeric address | A hostname that has the IPv4 or the IPv6 form of BR-39 c. Every other hostname is a name. |
 | Destination | The pair (user, hostname) that `ssh -G` prints for a list of ssh arguments (BR-27), written `<user>@<hostname>`. Port, alias and `HostKeyAlias` are not part of it. |
 | Config file | The file of BR-25, checked per BR-28. |
 | Rule | One `[[host]]` table of the config file: a pattern (`match`) and an entry name (`entry`). |
@@ -172,6 +206,12 @@ Primary flow (informative, generic mode with host binding, v0.2):
 3. `scp` starts an `ssh` process for `admin@10.0.0.1`, which asks `admin@10.0.0.1's password: ` through askpass.
 4. ssh-pass classifies a password prompt, confirms BR-04 a to f, reads the arguments of that ssh process, runs `ssh -G` with them, obtains `admin@10.0.0.1`, finds that the first matching rule names `router`, and releases the secret as in step 5 of the v0.1 flow.
 
+Primary flow (informative, pass-through through the proxy form, revision 2.1):
+1. The operator's shell function `ssh` (`function ssh; ssh-pass --ssh $argv; end`) runs `ssh-pass --ssh -p 2222 dev@build.example uptime`; the config file holds only the rule `match = "root@10.0.5.0/24"`, `entry = "devices"`, and no `default`.
+2. ssh-pass validates the arguments, runs `ssh -V`, reads and checks the config file, runs `ssh -G -p 2222 dev@build.example uptime` and obtains the destination `dev@build.example`.
+3. No rule matches (the CIDR rule matches no name) and there is no default entry: ssh-pass replaces itself with `ssh -p 2222 dev@build.example uptime`, with its environment unchanged, and does not access the backend.
+4. `ssh` authenticates with the operator's keys or agent, or asks for a password itself, exactly as without ssh-pass.
+
 Mode selection
 - FR-01 [Must]: When ssh-pass starts with `SSH_PASS_ENTRY` set to a non-empty value and exactly one argument that is not a reserved word (BR-12), ssh-pass shall run in askpass mode with that argument as the prompt text.
 - FR-02 [Must]: When FR-01 does not apply and the first argument after the ssh-pass options (FR-120) is `--pass` followed by an entry name, or `--pass=<entry>`, ssh-pass shall run in wrapper mode with that entry.
@@ -179,7 +219,9 @@ Mode selection
 - FR-04 [Should]: When the only argument is `--help` or `-h`, ssh-pass shall write usage text to stdout.
 - FR-05 [Should]: When the only argument is `--version` or `-V`, ssh-pass shall write `ssh-pass <major>.<minor>.<patch>` and LF to stdout.
 - FR-120 [Must]: When FR-01 does not apply, ssh-pass shall treat the leading arguments `-v` and `--dry-run` as ssh-pass options (BR-26).
-- FR-121 [Must]: When FR-01 does not apply and the first argument after the ssh-pass options is none of `--pass`, `--pass=<entry>`, `--`, `add`, `set`, `rm`, `ls`, `explain`, `-h`, `--help`, `-V` and `--version`, ssh-pass shall run in mapping mode with that argument and every following argument as the ssh arguments.
+- FR-121 [Must]: When FR-01 does not apply and the first argument after the ssh-pass options is none of `--pass`, `--pass=<entry>`, `--ssh`, `--`, `add`, `set`, `rm`, `ls`, `explain`, `-h`, `--help`, `-V` and `--version`, ssh-pass shall run in mapping mode with that argument and every following argument as the ssh arguments.
+- FR-186 [Must] (A-48): When FR-01 does not apply and the first argument after the ssh-pass options is `--ssh`, ssh-pass shall run in mapping mode with every following argument, possibly none, as the ssh arguments (proxy form, BR-26 f).
+- FR-187 [Must] (A-48): In the proxy form, ssh-pass shall treat every argument after `--ssh` as an ssh argument, including arguments that equal an ssh-pass option, a command word, `--pass`, `--`, or a help or version flag.
 - FR-122 [Must]: When FR-01 does not apply and the first argument after the ssh-pass options is `explain`, ssh-pass shall run the explain command with every following argument as the ssh arguments.
 - FR-123 [Must]: If the arguments match none of the forms of BR-26, then ssh-pass shall exit 2 (E-50, E-51).
 - FR-124 [Must]: If the first argument after the ssh-pass options is `--`, then ssh-pass shall write the usage message of BR-38 with the reason `generic mode needs --pass <entry>` (E-51).
@@ -188,33 +230,46 @@ Mode selection
 Wrapper mode
 - FR-06 [Must]: In wrapper mode and in `add`, `set` and `rm`, ssh-pass shall check the entry name given on the command line against BR-02 before starting any program or accessing the backend. Entry names from the config file are checked by BR-28 f.
 - FR-07 [Must]: In wrapper mode, ssh-pass shall determine the OpenSSH version (BR-08) by running `ssh -V`, with `ssh` resolved through `PATH`, before starting the target program.
-- FR-08 [Must]: In wrapper mode, ssh-pass shall confirm that the entry exists in the backend before starting the target program.
+- FR-08 [Must]: In wrapper mode, ssh-pass shall confirm that the entry exists in the backend before starting the target program. Exception: pass-through (FR-190).
 - FR-103 [Must] (split from FR-08 in 2.0): In wrapper mode, ssh-pass shall not read the secret of any entry.
 - FR-09 [Must]: In plain wrapper mode, ssh-pass shall replace its own process image with the `ssh` executable whose version passed FR-07. Exception: `--dry-run` (FR-155).
-- FR-56 [Must]: In plain wrapper mode, ssh-pass shall pass `-o` and `NumberOfPasswordPrompts=1` to `ssh` as its first two arguments.
+- FR-56 [Must]: In plain wrapper mode, ssh-pass shall pass `-o` and `NumberOfPasswordPrompts=1` to `ssh` as its first two arguments. Exception: pass-through (FR-189).
 - FR-104 [Must] (split from FR-56 in 2.0): In plain wrapper mode with `--pass`, ssh-pass shall pass to `ssh`, after the two arguments of FR-56, every argument after the entry name, unchanged and in the original order.
 - FR-10 [Must]: In generic mode, ssh-pass shall replace its own process image with the program named by the first argument after `--`, resolved through `PATH`. Exception: `--dry-run` (FR-155).
 - FR-57 [Must]: In generic mode, ssh-pass shall pass to the program every argument after the program name, unchanged and in the original order, with no argument added.
-- FR-11 [Must]: The wrapper shall set `SSH_ASKPASS` in the target environment to the absolute path of the running ssh-pass executable with all symbolic links resolved.
-- FR-12 [Must]: The wrapper shall set `SSH_ASKPASS_REQUIRE=force` in the target environment.
-- FR-13 [Must]: The wrapper shall set `SSH_PASS_ENTRY` in the target environment to the name of the entry of the invocation (in mapping mode the entry selected by BR-29).
-- FR-14 [Must]: The wrapper shall set `SSH_PASS_WRAPPER_PID` in the target environment to the decimal PID of the wrapper process.
-- FR-67 [Must]: The wrapper shall set `SSH_PASS_WRAPPER_START` in the target environment to the start time (BR-15) of the wrapper process.
-- FR-15 [Must]: When the inherited `SSH_ASKPASS` is non-empty and does not resolve to the ssh-pass executable (BR-17), the wrapper shall set `SSH_PASS_ORIG_ASKPASS` in the target environment to the inherited `SSH_ASKPASS` value.
-- FR-16 [Must]: When the inherited `SSH_ASKPASS` is unset or empty, the wrapper shall remove `SSH_PASS_ORIG_ASKPASS` from the target environment.
-- FR-17 [Must]: When the inherited `SSH_ASKPASS` resolves to the ssh-pass executable (BR-17; ssh-pass started under another ssh-pass), the wrapper shall pass the inherited `SSH_PASS_ORIG_ASKPASS` value to the target unchanged.
+- FR-11 [Must]: The wrapper shall set `SSH_ASKPASS` in the target environment to the absolute path of the running ssh-pass executable with all symbolic links resolved. Exception: pass-through (BR-40 c), here and in FR-12 to FR-17 and FR-67.
+- FR-12 [Must]: The wrapper shall set `SSH_ASKPASS_REQUIRE=force` in the target environment. Exception: pass-through (BR-40 c).
+- FR-13 [Must]: The wrapper shall set `SSH_PASS_ENTRY` in the target environment to the name of the entry of the invocation (in mapping mode the entry selected by BR-29). Exception: pass-through (BR-40 c).
+- FR-14 [Must]: The wrapper shall set `SSH_PASS_WRAPPER_PID` in the target environment to the decimal PID of the wrapper process. Exception: pass-through (BR-40 c).
+- FR-67 [Must]: The wrapper shall set `SSH_PASS_WRAPPER_START` in the target environment to the start time (BR-15) of the wrapper process. Exception: pass-through (BR-40 c).
+- FR-15 [Must]: When the inherited `SSH_ASKPASS` is non-empty and does not resolve to the ssh-pass executable (BR-17), the wrapper shall set `SSH_PASS_ORIG_ASKPASS` in the target environment to the inherited `SSH_ASKPASS` value. Exception: pass-through (BR-40 c).
+- FR-16 [Must]: When the inherited `SSH_ASKPASS` is unset or empty, the wrapper shall remove `SSH_PASS_ORIG_ASKPASS` from the target environment. Exception: pass-through (BR-40 c).
+- FR-17 [Must]: When the inherited `SSH_ASKPASS` resolves to the ssh-pass executable (BR-17; ssh-pass started under another ssh-pass), the wrapper shall pass the inherited `SSH_PASS_ORIG_ASKPASS` value to the target unchanged. In pass-through it is unchanged as well (BR-40 c).
 - FR-18 [Must]: The wrapper shall pass every environment variable not named in FR-11 to FR-17, FR-67, FR-142, FR-143, FR-159, FR-160 or FR-168 to the target program unchanged.
 
 Mapping mode and destination (v0.2)
-- FR-125 [Must]: In mapping mode, ssh-pass shall determine the destination by running `ssh -G` per BR-27, in step 4 of the pre-flight (BR-14).
+- FR-125 [Must]: In mapping mode, ssh-pass shall determine the destination by running `ssh -G` per BR-27, in step 4 of the pre-flight (BR-14). Exceptions: FR-193, FR-194.
 - FR-126 [Must]: In mapping mode, ssh-pass shall use the entry that BR-29 selects for the destination as the entry of the invocation.
-- FR-127 [Must]: If, in mapping mode, BR-29 selects no entry, then ssh-pass shall exit 9 (E-52).
-- FR-128 [Must]: If `ssh -G` fails (BR-27 d) in the wrapper pre-flight, in the explain command or with `--dry-run`, then ssh-pass shall exit 11 (E-53, E-54).
-- FR-129 [Must]: In mapping mode, ssh-pass shall pass to `ssh`, after the two arguments of FR-56, every ssh argument, unchanged and in the original order.
+- FR-128 [Must]: If `ssh -G` fails (BR-27 d) in the wrapper pre-flight, in the explain command or with `--dry-run`, then ssh-pass shall exit 11 (E-53, E-54). The no-destination outcome of BR-27 e is not a failure there (FR-188), and in the cases of FR-193 and FR-194 no `ssh -G` runs (BR-40 a).
+- FR-129 [Must]: In mapping mode, ssh-pass shall pass to `ssh`, after the two arguments of FR-56, every ssh argument, unchanged and in the original order. Exception: pass-through (FR-189).
 - FR-130 [Must]: ssh-pass shall start every `ssh -G` child (BR-27) with its stdin connected to `/dev/null`.
 - FR-131 [Must]: ssh-pass shall not copy the output of an `ssh -G` child to its own stdout.
 - FR-132 [Must]: In plain wrapper mode with `--pass`, also with `--dry-run`, ssh-pass shall not read the config file.
 - FR-133 [Must]: In plain wrapper mode with `--pass`, also with `--dry-run`, ssh-pass shall not run `ssh -G`.
+
+Pass-through (v0.2, revision 2.1)
+- FR-188 [Must] (A-44, replaces FR-127): When pass-through applies (BR-40 a), ssh-pass shall replace its own process image with `ssh` per FR-09 instead of exiting. Exception: `--dry-run` (FR-155).
+- FR-189 [Must]: In pass-through, ssh-pass shall pass every ssh argument to `ssh` unchanged and in the original order, with no argument added.
+- FR-190 [Must]: In pass-through, ssh-pass shall not perform the existence check of FR-08.
+- FR-202 [Must] (split from FR-190): In pass-through, ssh-pass shall not request unlocking of the backend (FR-41, FR-65). FR-103 already forbids reading a secret in wrapper mode.
+- FR-191 [Must] (A-45): In pass-through, ssh-pass shall add no variable to the environment that `ssh` receives (BR-40 c).
+- FR-203 [Must] (A-45, split from FR-191): In pass-through, ssh-pass shall change the value of no variable in the environment that `ssh` receives, including `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE` and every `SSH_PASS_*` variable (BR-40 c).
+- FR-204 [Must] (A-45, split from FR-191): In pass-through, ssh-pass shall remove no variable from the environment that `ssh` receives, including every inherited `SSH_PASS_*` variable (BR-40 c).
+- FR-192 [Must] (A-50): In pass-through without `-v`, ssh-pass shall write nothing to stdout or stderr.
+- FR-193 [Must] (A-46): When, in mapping mode, the ssh argument list is empty, ssh-pass shall skip step 4 of BR-14 (no `ssh -G`) and pass through.
+- FR-194 [Must] (A-49): When, in mapping mode, also with `--dry-run`, the config file yields no rules and no default entry, ssh-pass shall skip step 4 of BR-14 (no `ssh -G`) and pass through. The explain command still runs `ssh -G` (FR-150).
+- FR-195 [Must] (A-50): If one of the steps 1 to 4 of the mapping-mode pre-flight fails (BR-14), then ssh-pass shall exit with that step's status (2, 6, 10 or 11) instead of passing through.
+- FR-205 [Must] (A-50, split from FR-195): If, in mapping mode, the entry that a rule or the default selected does not exist (BR-14 step 5, E-09), then ssh-pass shall exit 3 instead of passing through.
 
 Config file (v0.2)
 - FR-134 [Must]: ssh-pass shall read the config file (BR-25) only in mapping mode, in generic mode and in the explain command, each also with `--dry-run`.
@@ -222,6 +277,15 @@ Config file (v0.2)
 - FR-136 [Must]: If the config file does not exist (BR-28 a), then ssh-pass shall continue with no rules and no default entry.
 - FR-137 [Must]: If the config file fails a check of BR-28 b to f, then ssh-pass shall exit 10 (E-55 to E-57).
 - FR-138 [Must]: If FR-137 applies, then ssh-pass shall write the stderr line of BR-28 g, which contains no value from the config file.
+
+CIDR rules (v0.2, revision 2.1)
+- FR-196 [Must] (A-51): ssh-pass shall treat a rule whose host part contains `/` as a CIDR rule (BR-39), and every other rule as a glob rule (BR-30).
+- FR-197 [Must] (A-51): If the host part of a CIDR rule is not an address followed by `/` and a valid prefix length (BR-39 a), then ssh-pass shall fail check f of BR-28 (exit 10, E-57).
+- FR-198 [Must] (A-51): If the address of a CIDR rule has a bit set after its prefix length (BR-39 b), then ssh-pass shall fail check f of BR-28 (exit 10, E-57).
+- FR-199 [Must] (A-52, A-53): ssh-pass shall count the host part of a CIDR rule as matching a hostname that is a numeric address (BR-39 c) of the rule's address family inside the rule's range (BR-39 d).
+- FR-206 [Must] (A-53, split from FR-199): ssh-pass shall count the host part of a CIDR rule as not matching a numeric address of the rule's address family outside the rule's range (BR-39 d).
+- FR-207 [Must] (A-52, split from FR-199): ssh-pass shall count the host part of a CIDR rule as not matching a numeric address of the other address family; `::ffff:a.b.c.d` is an IPv6 address (BR-39 c, d).
+- FR-200 [Must] (A-52): ssh-pass shall count the host part of a CIDR rule as not matching a hostname that is a name (BR-39 c).
 
 Default entry and one entry per connection (v0.2)
 - FR-139 [Must]: Where the config file defines `default`, ssh-pass shall select that entry in mapping mode for a destination that no rule matches (BR-29).
@@ -234,23 +298,23 @@ Binding data, wrapper side (v0.2)
 - FR-143 [Must]: In plain wrapper mode with `--pass`, and in mapping mode when the default entry was selected, the wrapper shall remove `SSH_PASS_BINDING` from the target environment.
 
 Explain command (v0.2)
-- FR-150 [Must]: When the explain command runs, ssh-pass shall perform steps 1 to 5 of the explain column of BR-14.
-- FR-151 [Must]: When the explain command has determined the destination, ssh-pass shall write the report of BR-36 to stdout.
-- FR-152 [Must]: The explain command shall exit with the status of its pre-flight (BR-14), which is 0 when every step passes.
+- FR-150 [Must]: When the explain command runs, ssh-pass shall perform steps 1 to 5 of the explain column of BR-14; step 5 is not performed when pass-through applies (BR-40 a).
+- FR-151 [Must]: When the explain command has determined the destination, or `ssh -G` has reported no destination (BR-27 e), ssh-pass shall write the report of BR-36 to stdout.
+- FR-152 [Must]: The explain command shall exit with the status of its pre-flight (BR-14), which is 0 when every step passes, including when pass-through applies (BR-40 a).
 - FR-153 [Must]: When the explain command runs, ssh-pass shall not read the secret of any entry.
 
 Dry run (v0.2)
-- FR-154 [Must]: When `--dry-run` is given, ssh-pass shall perform the pre-flight steps 1 to 5 of its wrapper mode (BR-14).
+- FR-154 [Must]: When `--dry-run` is given, ssh-pass shall perform the pre-flight steps 1 to 5 of its wrapper mode (BR-14), without the steps that BR-40 a skips when pass-through applies.
 - FR-155 [Must]: When `--dry-run` is given, ssh-pass shall not start the target program.
-- FR-156 [Must]: When `--dry-run` is given and the entry of the invocation is known, ssh-pass shall write the report of BR-36 to stdout.
-- FR-157 [Must]: When `--dry-run` is given, ssh-pass shall exit with the status of its pre-flight (BR-14) including, in generic mode, the command lookup of FR-170; the status is 0 when every step passes.
+- FR-156 [Must]: When `--dry-run` is given and the entry of the invocation is known or pass-through applies (BR-40 a), ssh-pass shall write the report of BR-36 to stdout.
+- FR-157 [Must]: When `--dry-run` is given, ssh-pass shall exit with the status of its pre-flight (BR-14) including, in generic mode, the command lookup of FR-170; the status is 0 when every step passes, including when pass-through applies (BR-40 a).
 - FR-170 [Must]: When `--dry-run` is given in generic mode, ssh-pass shall look up the command through `PATH` as FR-10 would, without executing it (outcomes E-12, E-13).
-- FR-171 [Must] (A-38 h): When `explain` or `--dry-run` reports a rule whose host pattern contains at least one character other than `*` and has a `*` that is not directly followed by `.` (a `*` at the end of the host pattern counts), ssh-pass shall write the `warning:` line of BR-36 directly after that rule's `rule:` or `binding:` line.
+- FR-171 [Must] (A-38 h): When `explain` or `--dry-run` reports a rule whose host pattern (the host part of a glob rule) contains at least one character other than `*` and has a `*` that is not directly followed by `.` (a `*` at the end of the host pattern counts), ssh-pass shall write the `warning:` line of BR-36 directly after that rule's `rule:` or `binding:` line.
 
 Debug log (v0.2)
 - FR-158 [Must]: When `-v` is given, ssh-pass shall write the debug lines of BR-35 a for the steps of the wrapper pre-flight, the explain command and `--dry-run`.
-- FR-159 [Must]: When `-v` is given in wrapper mode, the wrapper shall set `SSH_PASS_VERBOSE=1` in the target environment.
-- FR-160 [Must]: When `-v` is not given in wrapper mode, the wrapper shall remove `SSH_PASS_VERBOSE` from the target environment.
+- FR-159 [Must]: When `-v` is given in wrapper mode, the wrapper shall set `SSH_PASS_VERBOSE=1` in the target environment. Exception: pass-through (BR-40 c).
+- FR-160 [Must]: When `-v` is not given in wrapper mode, the wrapper shall remove `SSH_PASS_VERBOSE` from the target environment. Exception: pass-through (BR-40 c).
 - FR-161 [Must]: In askpass mode, when `SSH_PASS_VERBOSE` equals `1`, ssh-pass shall write the debug lines of BR-35 b for its decisions.
 - FR-162 [Must]: ssh-pass shall write debug lines only to stderr.
 - FR-163 [Must]: ssh-pass shall write no secret in a debug line.
@@ -258,11 +322,12 @@ Debug log (v0.2)
 - FR-175 [Must] (split from FR-163 in 2.0): ssh-pass shall write no terminal answer (FR-27) in a debug line.
 - FR-176 [Must] (split from FR-163 in 2.0): ssh-pass shall write no output of the original askpass program in a debug line.
 - FR-164 [Must]: If writing a debug line fails, then ssh-pass shall continue as if the write had succeeded, without a change of exit status (E-63).
-- FR-172 [Must] (A-38 h): When `-v` is given and the wrapper pre-flight, `explain` or `--dry-run` reports a rule for which BR-36 requires a `warning:` line, ssh-pass shall write that line as a debug line (BR-35 a) directly after the rule's `rule:` or `binding:` debug line.
+- FR-172 [Must] (A-38 h): When `-v` is given and the wrapper pre-flight, `explain` or `--dry-run` reports a glob rule whose host pattern (the host part of a glob rule) requires a `warning:` line of BR-36, ssh-pass shall write that line as a debug line (BR-35 a) directly after the rule's `rule:` or `binding:` debug line.
 - FR-173 [Must]: ssh-pass shall write the `warning:` line of BR-36 only in the report (FR-171) and as the debug line of FR-172.
 
 Documentation (v0.2)
-- FR-165 [Must]: The README shall contain the section of BR-37 in place of the section "Generic mode (`--`): trusted commands only".
+- FR-165 [Must]: The README shall contain the sections of BR-37 in place of the section "Generic mode (`--`): trusted commands only".
+- FR-201 [Should] (A-55): The README shall contain a section for devices with changing addresses that states points a. to d. of BR-41.
 
 Askpass mode
 - FR-19 [Must]: In askpass mode, ssh-pass shall classify the prompt as password prompt or other prompt according to BR-03.
@@ -400,6 +465,14 @@ Rationale (informative; moved out of the requirements in 1.7)
 - FR-168: the rules up to the matched rule let the host check apply first-match semantics at the prompt, so a destination that an earlier rule assigns to another entry is not answered with this entry (A-42).
 - FR-184: with the lookup failed, the record cannot be trusted to be created either; handling step 4 as failed gives the abort of E-19 instead of a release without a record.
 - FR-163: a secret's length narrows a guess; a terminal answer can be a passphrase; the original askpass output can be a password.
+- FR-187: the shell function `ssh` passes every argument the operator types; any argument that ssh-pass read as its own (`-v`, `ls`, `rm x`) would change what `ssh` does, and `rm x` would delete an entry (A-48).
+- FR-190, FR-202: an unmapped host must not trigger a Keychain or Secret Service unlock dialog, and pass-through reads no secret (A-38 j).
+- FR-191, FR-203, FR-204: plain `ssh` started from the same shell would receive exactly this environment; removing only the `SSH_PASS_*` variables under another wrapper would break that wrapper's askpass calls (A-45).
+- FR-192: plain `ssh` writes no ssh-pass line; the operator asked for transparent behaviour.
+- FR-193, FR-194: no destination can select an entry, so `ssh -G` is not needed; without a config file, `ssh` reports its own errors (A-46, A-49).
+- FR-195, FR-205: with a broken config file, an `ssh -G` failure or a missing selected entry, ssh-pass cannot tell whether the destination is mapped; a silent fallback would make a mapped host lose its password without a message, so ssh-pass reports the error instead (A-50).
+- FR-198 (informative): a value such as `10.0.5.7/24` names one host and a range at once; refusing it makes the operator write `10.0.5.7/32` or `10.0.5.0/24`, so a whole range is not bound by mistake (A-51).
+- FR-200: a name can resolve to any address and can be registered by anyone who controls its DNS zone; only a printed numeric address is known to lie in the range (A-38 k).
 
 Retired IDs (kept for traceability; numbers are not reused)
 - FR-49, FR-50, FR-52, FR-54, FR-55, FR-59, FR-60, FR-61, FR-62: retired in 1.3, see BR-19 (success exits 0).
@@ -408,6 +481,7 @@ Retired IDs (kept for traceability; numbers are not reused)
 - SC-77: retired in 1.3, see SC-72 (identity check outcome) and DN-05 (design-level test).
 - A-13: retired in 1.2, see BR-10 and DN-04.
 - Revision 2.0 retires no ID. It narrows E-01 (contract change 1) and replaces the SC-04 rows `foo` and `get router` (now SC-113, SC-114).
+- FR-127 ("If, in mapping mode, BR-29 selects no entry, then ssh-pass shall exit 9 (E-52)"): retired in 2.1, replaced by FR-188 and BR-40 (contract change 11). Revision 2.1 changes E-52, SC-114, SC-115, SC-116 (row "an empty file"), SC-120 (last row) and SC-125 (row 2) in place.
 - A-18 (b): closed in 1.5, moved here in 1.7. In `add`/`set` the secret stays in the signal-registered input buffer until the backend write returns, including any unlock wait of FR-41/FR-65 inside the write; the only other copy is the backend's own (memory inside OS libraries, FR-47, Out of Scope).
 
 ### Business Rules
@@ -435,7 +509,7 @@ Retired IDs (kept for traceability; numbers are not reused)
 
   | Code | Meaning | Emitted by |
   |---|---|---|
-  | 0 | Success (BR-19) | management commands, `--help`, `--version`, askpass release and terminal delegation, `explain`, `--dry-run` |
+  | 0 | Success (BR-19) | management commands, `--help`, `--version`, askpass release and terminal delegation, `explain`, `--dry-run` (also when pass-through applies) |
   | 1 | Askpass failure or abort, including SIGINT during terminal delegation (FR-90); any failure not covered by another row | askpass mode; any mode |
   | 2 | Usage error (including the argument forms of BR-26), invalid entry name, surplus arguments | all modes |
   | 3 | Entry not found | wrapper pre-flight (also `--dry-run`), `explain`, `rm` |
@@ -444,7 +518,7 @@ Retired IDs (kept for traceability; numbers are not reused)
   | 6 | `ssh` not found, version unrecognised, version below 8.4, or `ssh -V` timed out | wrapper pre-flight, `explain` |
   | 7 | Entry already exists | `add` |
   | 8 | Invalid secret input (BR-07, confirmation mismatch, end of input before a secret) | `add`, `set` |
-  | 9 | No entry for the destination (E-52), or no rule names the generic-mode entry (E-58) | wrapper pre-flight, `explain` |
+  | 9 | No rule names the generic-mode entry (E-58). Before 2.1 also no entry for a mapping-mode destination; that case passes through now (E-52) | generic-mode pre-flight (also `--dry-run`) |
   | 10 | Config file error (BR-28, E-55 to E-57) | wrapper pre-flight, `explain` |
   | 11 | `ssh -G` failed or timed out (BR-27 d, E-53, E-54) | wrapper pre-flight, `explain` |
   | 126 | Target program found but not executable | wrapper |
@@ -454,7 +528,7 @@ Retired IDs (kept for traceability; numbers are not reused)
   | 131 | SIGQUIT in a signal-protected state (FR-72, FR-119) | askpass mode, `add`, `set` |
   | 143 | SIGTERM in a signal-protected state (FR-72, FR-119) | askpass mode, `add`, `set` |
   | relayed | Exit status of the original askpass program (FR-51) | askpass delegation |
-  | other | After exec: the target program's own exit status (OpenSSH: 255 on connection or authentication error; 143 or 137 seen by the shell after an abort) | target program |
+  | other | After exec: the target program's own exit status (OpenSSH: 255 on connection or authentication error; 143 or 137 seen by the shell after an abort), also after pass-through | target program |
 
   Every exit status from 1 to 11, 126, 127, 129, 130, 131 or 143 that ssh-pass determines itself comes with at least one stderr line starting with `ssh-pass: `. When ssh-pass relays the original askpass program's exit status (FR-51), it writes nothing to stderr except debug lines (BR-35) when `SSH_PASS_VERBOSE` is `1` and, when BR-32 a applies (generic mode, mapping mode with a matched rule), the host-check line of FR-145 or FR-146. "Wrapper pre-flight" includes `--dry-run`.
 - BR-10: Release-record storage:
@@ -462,8 +536,8 @@ Retired IDs (kept for traceability; numbers are not reused)
   b. ssh-pass creates the record directory with mode 0700 if it does not exist. Record creation fails if the record directory itself (its final path component, examined without following a symbolic link) is a symbolic link, is not owned by the operator, or grants any group or other permission. Symbolic links in parent components, such as `/var` -> `/private/var` on macOS, are permitted.
   c. A record holds the identity of BR-05 and the entry name, never a secret. It is at most 256 bytes, and only the operator can read or write it.
   d. During every askpass invocation, ssh-pass deletes a record only when its process is affirmatively gone, that is, if and only if one of the following holds: (1) the operating system reports that no process with the record's PID exists; (2) the process with that PID has a start time (BR-15) different from the record's; (3) the record's boot ID differs from the current boot ID (BR-18), both being readable and non-empty. If the process lookup is inconclusive (any other failure, such as permission denied, resource exhaustion or unparsable data) and (3) does not hold, the record is kept (fail closed: deleting the record of a live process would allow a second release, BR-05). A record whose file name does not parse is kept. If the record directory fails the checks of b., no record is deleted. "No such process" is defined per platform in DN-04.
-- BR-11: One wrapper invocation uses exactly one entry (the `--pass` value, or in mapping mode the entry selected by BR-29). In askpass mode ssh-pass reads only the entry named by `SSH_PASS_ENTRY`.
-- BR-12: Reserved words that never select askpass mode: `ls`, `-h`, `--help`, `-V`, `--version`. These are the single-argument invocations that are valid outside askpass mode and cannot be a mapping-mode destination. Every other single argument, including `add`, `set`, `rm`, `--pass`, `--pass=<entry>`, `explain`, `-v`, `--dry-run` and a destination such as `myhost`, selects askpass mode when `SSH_PASS_ENTRY` is non-empty (FR-01); it is then classified as a prompt (BR-03), for these examples as an other prompt, and delegated (FR-25, FR-27, FR-29). A single-argument mapping-mode invocation in an environment where `SSH_PASS_ENTRY` is set therefore does not connect (A-22).
+- BR-11: One wrapper invocation uses exactly one entry (the `--pass` value, or in mapping mode the entry selected by BR-29), except pass-through, which uses none (BR-40). In askpass mode ssh-pass reads only the entry named by `SSH_PASS_ENTRY`.
+- BR-12: Reserved words that never select askpass mode: `ls`, `-h`, `--help`, `-V`, `--version`, `--ssh`. These are the single-argument invocations that are valid outside askpass mode and cannot be a mapping-mode destination (`--ssh` alone is the proxy form without ssh arguments, FR-186). Every other single argument, including `add`, `set`, `rm`, `--pass`, `--pass=<entry>`, `explain`, `-v`, `--dry-run` and a destination such as `myhost`, selects askpass mode when `SSH_PASS_ENTRY` is non-empty (FR-01); it is then classified as a prompt (BR-03), for these examples as an other prompt, and delegated (FR-25, FR-27, FR-29). A single-argument mapping-mode invocation in the bare form in an environment where `SSH_PASS_ENTRY` is set therefore does not connect (A-22). An invocation in the proxy form has either at least two arguments or only the reserved word `--ssh`, so it never selects askpass mode (A-48).
 - BR-13: The abort action, performed in this order, with SIGINT, SIGTERM, SIGHUP and SIGQUIT blocked from before a. until the exit of g. (FR-93):
   a. Write one stderr line `ssh-pass: <reason> (entry '<entry>'); aborting connection`, where `<entry>` is the value of `SSH_PASS_ENTRY` in display form (BR-21, including g).
   b. Close stdout without writing to it.
@@ -481,12 +555,12 @@ Retired IDs (kept for traceability; numbers are not reused)
   | 1 | Argument and entry-name validation (BR-26, FR-06) | Argument validation (BR-26) | Argument and entry-name validation | Argument validation |
   | 2 | OpenSSH version check (FR-07) | same | same | same |
   | 3 | - | Config file (FR-134, BR-28) | Config file | Config file |
-  | 4 | - | `ssh -G` and entry selection (FR-125, BR-27, BR-29) | A rule names the entry (FR-141) | `ssh -G` and entry selection |
-  | 5 | Existence check including unlock request (FR-08) | same | same | same |
-  | 6 | exec | exec | exec | Report (FR-151) |
+  | 4 | - | `ssh -G` and entry selection (FR-125, BR-27, BR-29); skipped per FR-193 and FR-194 | A rule names the entry (FR-141) | `ssh -G` and entry selection |
+  | 5 | Existence check including unlock request (FR-08) | same; skipped in pass-through (FR-190, FR-202) | same | same; skipped when pass-through applies |
+  | 6 | exec | exec (pass-through: FR-188, FR-189, FR-191, FR-203, FR-204) | exec | Report (FR-151) |
   | 6 with `--dry-run` | Report (FR-156) | Report | Command lookup (FR-170, E-12, E-13), then report | not allowed (E-50) |
 
-  With `--dry-run`, step 6 is the row "6 with `--dry-run`". In mapping mode the exec carries the binding data of the matched rule (FR-168); in mapping mode with a matched rule and in generic mode, each release additionally needs the host check at the prompt (BR-32), so steps 1 to 5 predict the release but do not decide it.
+  With `--dry-run`, step 6 is the row "6 with `--dry-run`". In mapping mode the exec carries the binding data of the matched rule (FR-168); in mapping mode with a matched rule and in generic mode, each release additionally needs the host check at the prompt (BR-32), so steps 1 to 5 predict the release but do not decide it. In mapping mode, pass-through applies (BR-40 a) when step 4 is skipped (FR-193, FR-194), when `ssh -G` reports no destination (BR-27 e) or when BR-29 selects no entry; step 5 is then not performed, and step 6 is the pass-through exec or, with `--dry-run`, the report. A failure at steps 1 to 4 ends the run with its status before pass-through is decided (FR-195); a selected entry that does not exist ends it at step 5 with exit 3 (FR-205).
 - BR-15: Start time of a process: the creation time of the process as reported by the operating system, at the operating system's native resolution, in a textual form fixed per platform (DN-01). A process keeps its start time across exec, so the wrapper's start time equals the target program's. Two start times are equal if and only if their textual forms are byte-identical. Both are always produced the same way on the same platform, so no unit conversion occurs.
 - BR-16: Process information:
   - The executable path of a process is the path of its executable file as reported by the operating system (sources: DN-02). If the operating system marks the file as deleted, the marker is removed. The executable file name is the last path component of that path.
@@ -494,7 +568,7 @@ Retired IDs (kept for traceability; numbers are not reused)
   - Process information is unreadable when the operating-system query fails (process gone, permission denied, including Linux processes marked non-dumpable) or returns a value that cannot be parsed.
 - BR-17: A path value resolves to the ssh-pass executable if and only if its canonical path equals the canonical path of the running ssh-pass executable. The canonical path is taken after `PATH` lookup when the value contains no `/`, with all symbolic links resolved. A value that cannot be resolved does not resolve to the ssh-pass executable.
 - BR-18: Boot ID: a value that identifies the current boot of the machine, differs between boots, and stays the same for the whole boot, also when the wall clock is changed (sources: DN-03).
-- BR-19: Success exit: when ssh-pass completes any of the following without error, it exits 0: usage text (FR-04), version (FR-05), `explain` when every pre-flight step passes (FR-152), `--dry-run` when steps 1 to 5 and, in generic mode, the command lookup pass (FR-157), release (FR-21), terminal delegation (FR-27), notification (FR-29), `add` (FR-31), `set` (FR-32, FR-110), `rm` (FR-33), `ls` (FR-34).
+- BR-19: Success exit: when ssh-pass completes any of the following without error, it exits 0: usage text (FR-04), version (FR-05), `explain` when every pre-flight step passes, also when pass-through applies (FR-152), `--dry-run` when steps 1 to 5 and, in generic mode, the command lookup pass, also when pass-through applies (FR-157), release (FR-21), terminal delegation (FR-27), notification (FR-29), `add` (FR-31), `set` (FR-32, FR-110), `rm` (FR-33), `ls` (FR-34).
 - BR-20: Signals in a signal-protected state (BR-22; FR-70 to FR-72, FR-80, FR-81, FR-90, FR-91, FR-119):
   a. SIGINT, SIGTERM, SIGHUP and SIGQUIT are handled signals, except a signal whose disposition was "ignore" (SIG_IGN) when ssh-pass started. Such a signal stays ignored for the whole run: it does not end ssh-pass and does not trigger FR-70 to FR-72, FR-80, FR-81, FR-90, FR-91 or FR-119.
   b. When a signal-protected state (BR-22) ends, ssh-pass restores the disposition each handled signal had before that state began.
@@ -528,20 +602,22 @@ Retired IDs (kept for traceability; numbers are not reused)
   b. Plain wrapper mode with `--pass`: A is `--pass` followed by an entry name, or `--pass=<entry>`, followed by at least one argument, the first of which is not `--` (FR-02).
   c. Generic mode: as b., but the argument after the entry is `--`, followed by at least one argument (FR-02, FR-10).
   d. `explain`: the ssh-pass options are none or `-v`, A is `explain`, and at least one argument follows (FR-122).
-  e. Mapping mode: A is none of the words listed in FR-121 (FR-121).
+  e. Mapping mode, bare form: A is none of the words listed in FR-121 (FR-121).
+  f. Mapping mode, proxy form (A-48): the ssh-pass options are none, `-v`, `--dry-run` or both; A is `--ssh`, followed by zero or more arguments, every one of which is an ssh argument (FR-186, FR-187). ssh-pass interprets no argument after `--ssh`, so none of them is a usage error; `--ssh` alone is valid (E-68).
   Every other argument list is a usage error (FR-123): no argument, or only ssh-pass options (E-50); an ssh-pass option given twice (E-50); ssh-pass options before a form of a. (E-50); `--dry-run` with `explain` (E-50); `explain` without a following argument (E-50); A is `--` (E-51); `--pass` without a value (E-01); `-h`, `--help`, `-V` or `--version` followed by another argument (E-01); the v0.1 errors of b. and c. (E-02 to E-04).
 - BR-27: Destination through `ssh -G`:
   a. Command: in the wrapper pre-flight, `explain` and `--dry-run`, the `ssh` executable that passed the version check (FR-07) with the arguments `-G` followed by the ssh arguments. In the host check (BR-32), R's executable path (BR-16) with the arguments `-G` followed by R's arguments without argv[0] (BR-33).
   b. Environment and working directory are those of the ssh-pass process (in askpass mode those of R, C-19); stdin is `/dev/null` (FR-130); stdout and stderr are read by ssh-pass (FR-131).
   c. Success: the child exits 0 within 5 s; its stdout is at most 1 MiB and contains exactly one line that starts with `user ` and exactly one line that starts with `hostname `; the text after `user ` and after `hostname `, up to the LF, is the user and the hostname; neither is empty and neither contains a control character (U+0000 to U+001F, U+007F). The destination is the pair (user, hostname) (C-17).
-  d. Failure: the child cannot be started; it has not exited after 5 s (ssh-pass then sends SIGKILL and reaps it); it exits non-zero or by a signal; its stdout exceeds 1 MiB; it prints more than one `user` or `hostname` line, or a value with a control character; or a user or hostname is missing or empty. The cause, used in E-53 and FR-146, is the first applicable of: `timed out`; `output too large`; for a non-zero exit or a signal, the first line of the child's stderr if it is not empty, otherwise `exit status <n>` or `killed by signal <n>`; `ambiguous output` (more than one `user` or `hostname` line, or a control character in a value); `no user or hostname`; the operating system's error description (start failure).
+  d. Failure: the child cannot be started; it has not exited after 5 s (ssh-pass then sends SIGKILL and reaps it); it exits non-zero or by a signal; its stdout exceeds 1 MiB; it prints more than one `user` or `hostname` line, or a value with a control character; or a user or hostname is missing or empty, except the outcome of e. The cause, used in E-53 and FR-146, is the first applicable of: `timed out`; `output too large`; for a non-zero exit or a signal, the first line of the child's stderr if it is not empty, otherwise `exit status <n>` or `killed by signal <n>`; `ambiguous output` (more than one `user` or `hostname` line, or a control character in a value); `no user or hostname`; the operating system's error description (start failure).
+  e. No destination (wrapper pre-flight, `explain` and `--dry-run` only; A-46, C-21): the child exits 0 within 5 s, its stdout is at most 1 MiB, and its stdout contains no line that starts with `user ` and no line that starts with `hostname `. The ssh arguments then name no destination, and pass-through applies (BR-40 a). In the host check (BR-32) this outcome is the failure `no user or hostname` of d.
 - BR-28: Config file checks, in this order; the first failing check decides:
   a. If no location exists (BR-25), or opening the path for reading (following symbolic links) fails because the path does not exist (also for a symbolic link whose target does not exist), there is no config file: no rules and no default entry (FR-136).
   b. The path is opened for reading, following symbolic links and without waiting on a FIFO (DN-15); any other open failure fails this check. The file status of the opened file, not of a second lookup of the path, shows a regular file, owned by the operator (the real user ID of ssh-pass) or by root, and not writable by group or others (mode bits 0o020 and 0o002 clear). This is OpenSSH's rule for `~/.ssh/config`. Read permission for group and others is allowed; the file holds no secrets.
   c. The opened file can be read and is at most 65536 bytes long.
   d. The content is valid UTF-8.
   e. The content is a valid TOML 1.0 document.
-  f. Schema: the top level holds at most the key `default` (a string) and the key `host` (an array of tables); each `host` table holds exactly the keys `match` and `entry`, both strings; `match` is 1 to 255 bytes long and contains no control character (U+0000 to U+001F, U+007F); `default` and every `entry` are valid entry names (BR-02); there are at most 1000 `host` tables. Any other key, table or value type fails the check. An empty file and a file without `host` tables pass.
+  f. Schema: the top level holds at most the key `default` (a string) and the key `host` (an array of tables); each `host` table holds exactly the keys `match` and `entry`, both strings; `match` is 1 to 255 bytes long and contains no control character (U+0000 to U+001F, U+007F); `default` and every `entry` are valid entry names (BR-02); there are at most 1000 `host` tables; a `match` value whose host part contains `/` satisfies BR-39 a and b. Any other key, table or value type fails the check. An empty file and a file without `host` tables pass.
   g. Diagnostic for b. to f.: one stderr line `ssh-pass: <path>:<line>: <reason>` when the reason has a line, otherwise `ssh-pass: <path>: <reason>`. `<path>` is the location of BR-25. `<reason>` is one of the texts below; it contains no value, no key name other than the four schema keys, and no other text taken from the file.
 
   | Check | `<reason>` | Line |
@@ -560,19 +636,23 @@ Retired IDs (kept for traceability; numbers are not reused)
   | f. `match` empty, longer than 255 bytes, or with a control character | `'match' is empty`, `'match' is longer than 255 bytes`, `'match' contains a control character` | line of the key |
   | f. `entry` or `default` violates BR-02 | `'<key>' is not a valid entry name` | line of the key |
   | f. more than 1000 rules | `more than 1000 [[host]] rules` | line of the 1001st `[[host]]` header |
+  | f. CIDR rule: the text before the first `/` of the host part is not an address of BR-39 a | `'match' is not a valid address range` | line of the key |
+  | f. CIDR rule: the text after the first `/` of the host part is not a valid prefix length (BR-39 a) | `'match' has an invalid prefix length` | line of the key |
+  | f. CIDR rule: a bit is set after the prefix length (BR-39 b) | `'match' has host bits set beyond the prefix length` | line of the key |
 - BR-29: Entry selection for a destination (mapping mode, `explain`):
   1. The rules are tried in file order; the first rule whose pattern matches the destination (BR-30) selects its entry (the matched rule).
   2. If no rule matches and the config file defines `default`, the default entry is selected.
-  3. Otherwise no entry is selected (FR-127).
+  3. Otherwise no entry is selected, and pass-through applies (BR-40 a, FR-188).
   Plain wrapper mode with `--pass` and generic mode do not use this selection; their entry is the `--pass` entry (FR-132, BR-31).
 - BR-30: Pattern matching:
   a. `*` matches any sequence of characters, including the empty sequence; `?` matches exactly one character; every other character matches itself. There are no escapes, character classes, negations or lists. A pattern matches only a whole string. Characters are Unicode scalar values; a user or hostname that is not valid UTF-8 matches no pattern.
   b. A pattern that contains `@` is split at its last `@` into a user pattern and a host pattern. It matches a destination if the user pattern matches the user, compared case-sensitively, and the host pattern matches the hostname, compared ASCII-case-insensitively (only `A` to `Z` and `a` to `z` are folded).
   c. A pattern without `@` is a host pattern; it matches a destination with any user when it matches the hostname as in b.
+  d. a. to c. apply to glob rules. A CIDR rule (BR-39) is split as in b. and c.; its user part, if any, matches as in b., and its host part matches only per BR-39 d, never as a glob.
   Examples: `admin@10.0.0.*` matches `admin@10.0.0.7` and also `admin@10.0.0.7.attacker.example` (A-38 h), not `root@10.0.0.7`; `*.LAN` matches `bob@sw1.lan`; `alice@corp@h` matches user `alice@corp` with hostname `h`; `*` matches every destination; `?@h` matches `a@h`, not `ab@h`; `h` matches `x@h`, not `x@hh`.
-- BR-31: Binding: entry E is bound to destination D if and only if, among the rules of the binding data (BR-34) in order, the first rule whose pattern matches D (BR-30) names E. In generic mode the binding data holds every rule of the config file, and the `default` entry is not used (A-31); if no rule names E, E is bound to no destination (FR-141). In mapping mode the binding data holds the rules from the first one up to and including the rule that selected the entry (FR-168), so an earlier rule that matches the destination at the prompt and names another entry makes it not bound. A matched rule that matches every destination (a host pattern `*` with a user pattern `*` or without `@`) binds the entry to every destination that no earlier rule matches; the host check then guards only against destinations that an earlier rule assigns to another entry (A-38 i).
+- BR-31: Binding: entry E is bound to destination D if and only if, among the rules of the binding data (BR-34) in order, the first rule whose pattern matches D (BR-30) names E. In generic mode the binding data holds every rule of the config file, and the `default` entry is not used (A-31); if no rule names E, E is bound to no destination (FR-141). In mapping mode the binding data holds the rules from the first one up to and including the rule that selected the entry (FR-168), so an earlier rule that matches the destination at the prompt and names another entry makes it not bound. A matched rule that matches every destination (a host pattern `*` with a user pattern `*` or without `@`) binds the entry to every destination that no earlier rule matches; the host check then guards only against destinations that an earlier rule assigns to another entry (A-38 i). A CIDR rule binds its entry only to destinations whose hostname is a numeric address in its range (BR-39 d), never to a name; `0.0.0.0/0` or `::/0` binds it to every address of that family that no earlier rule matches (A-38 k).
 - BR-32: Host check in askpass mode:
-  a. Applicability: the prompt is a password prompt (BR-03), BR-04 a. to f. hold for R, and a host check is due, that is `SSH_PASS_BINDING` is present in the environment (also when empty) or R differs from W (BR-04 c). This is the case in generic mode and in mapping mode with a matched rule (FR-142, FR-168). In plain wrapper mode with `--pass` and in mapping mode with the default entry, R is W (BR-04 e) and the wrapper removes `SSH_PASS_BINDING` (FR-143), so no host check runs.
+  a. Applicability: the prompt is a password prompt (BR-03), BR-04 a. to f. hold for R, and a host check is due, that is `SSH_PASS_BINDING` is present in the environment (also when empty) or R differs from W (BR-04 c). This is the case in generic mode and in mapping mode with a matched rule (FR-142, FR-168). In plain wrapper mode with `--pass` and in mapping mode with the default entry, R is W (BR-04 e) and the wrapper removes `SSH_PASS_BINDING` (FR-143), so no host check runs. In pass-through ssh-pass sets no askpass variable (BR-40 c); a prompt of that `ssh` reaches askpass mode only through the variables of another wrapper, and that wrapper's binding data decides (E-70).
   b. Procedure: look up whether a release record for R exists (g); if none exists, read R's arguments (BR-33), run `ssh -G` with R's executable and these arguments (BR-27 a), and look up the destination in the binding data (BR-31).
   c. Pass: the entry named by `SSH_PASS_ENTRY`, compared byte for byte, is bound to the destination. Not bound: the destination was determined, and no rule matches it or the first matching rule names another entry (FR-145).
   d. Undeterminable (FR-146), with cause: R's arguments are unreadable (BR-33; cause `cannot read the arguments: <OS error>` or `ssh process is gone`); `ssh -G` fails (cause of BR-27 d); `SSH_PASS_BINDING` is absent while R differs from W (cause `no binding data`) or cannot be parsed (cause `invalid binding data`).
@@ -580,17 +660,17 @@ Retired IDs (kept for traceability; numbers are not reused)
   f. The host check runs for each password prompt of R and keeps no state between prompts.
   g. Release-record lookup: before running `ssh -G`, ssh-pass checks, without creating, changing or deleting a record, whether a release record for R's identity (BR-05) exists (FR-166). The result is "none" only when the record directory or the record does not exist; then the host check runs. If a record exists, or the lookup fails for any other reason (the record directory fails BR-10 b, permission denied, I/O error), condition g of BR-04 counts as passed without the host check (FR-167 for a record, FR-185 for a failed lookup), and BR-24 aborts the prompt: an existing record at step 4 (FR-23, E-14), a failed lookup at step 4 as a failed record creation (FR-184, FR-58, E-19), unless an earlier step of BR-24 aborts it.
 - BR-33: Arguments of R: ssh-pass reads R's argument list from the operating system (mechanism DN-11; basis C-20). The list is unreadable when the query fails, returns no argument or cannot be parsed, or when, after the read, the parent PID of ssh-pass is no longer R. argv[0] is not used; the executable is R's executable path (BR-16).
-- BR-34: Binding data: in generic mode the wrapper writes to `SSH_PASS_BINDING` every rule of the config file as read at wrapper start, as (pattern, entry) pairs in file order (FR-142); in mapping mode with a matched rule it writes the rules from the first one up to and including the matched rule, in file order (FR-168). It writes nothing else (encoding DN-12). Askpass mode reads the binding data only from this variable (FR-135). A value that does not follow the encoding cannot be parsed (BR-32 d). The value never holds a secret: the config file has no other keys (BR-28 f).
+- BR-34: Binding data: in generic mode the wrapper writes to `SSH_PASS_BINDING` every rule of the config file as read at wrapper start, as (pattern, entry) pairs in file order (FR-142); in mapping mode with a matched rule it writes the rules from the first one up to and including the matched rule, in file order (FR-168). It writes nothing else (encoding DN-12). Askpass mode reads the binding data only from this variable (FR-135). A value that does not follow the encoding cannot be parsed (BR-32 d). The value never holds a secret: the config file has no other keys (BR-28 f). A CIDR rule is written with its `match` value unchanged; askpass mode applies BR-39 to it, so a CIDR rule that violates BR-39 a or b makes the value unparsable (A-54). Binding data that holds at least one CIDR rule is marked with format version `2`, so that an askpass that knows only version `1` rejects it (BR-32 d) instead of reading the CIDR rule as a glob; binding data without a CIDR rule keeps version `1` (DN-12, A-54).
 - BR-35: Debug lines. Each starts with `ssh-pass: debug: `, is one line, shows values in display form (BR-21 h), and is written in addition to, never instead of, the other stderr lines. A failed write is ignored (FR-164).
   a. Wrapper pre-flight, `explain`, `--dry-run` (FR-158): one line per step reached, in this order:
      1. `ssh: <ssh executable path>: OpenSSH <major>.<minor>`
      2. `config: <path>: <n> rules, default '<entry>'`, `config: <path>: <n> rules, no default`, `config: <path>: not found`, `config: no location`, or `config: not read (--pass)`
-     3. `destination: <user>@<hostname>` (mapping mode, `explain`)
+     3. `destination: <user>@<hostname>` (mapping mode, `explain`; not written when step 4 is skipped (FR-193, FR-194) or `ssh -G` reports no destination (BR-27 e))
      4. `rule: <value of the rule: line of BR-36>`, followed by the warning debug line of item 5 when BR-36 requires a `warning:` line for the rule; in generic mode instead one `binding: <path>:<line> <pattern>` line per rule that names the entry, each followed by its warning debug line when BR-36 requires one, or `binding: none`
      5. the `warning:` line of BR-36, unchanged after the `ssh-pass: debug: ` prefix (FR-172)
-     6. `entry: <entry>`
-     7. `host check: <value of the host check: line of BR-36>`
-     8. `exec: <words as in the command: line of BR-36>` (wrapper mode without `--dry-run`, before the exec)
+     6. `entry: <entry>`, or `entry: none` in pass-through (A-50)
+     7. `host check: <value of the host check: line of BR-36>`, written when an entry is selected
+     8. `exec: <words as in the command: line of BR-36>` (wrapper mode without `--dry-run`, before the exec, including the pass-through exec)
   b. Askpass mode (FR-161), in this order; items 2 to 5 only for a password prompt:
      1. `prompt: password prompt: <prompt>` or `prompt: other prompt: <prompt>`
      2. when a condition of BR-04 a. to f. fails: `requester <pid>: not bound: BR-04 <letter>` (the first failing condition); items 3 to 5 are then not written
@@ -599,17 +679,44 @@ Retired IDs (kept for traceability; numbers are not reused)
      5. when a. to f. hold: `requester <pid>: bound` or `requester <pid>: not bound: BR-04 g`
      6. `action: release`, `action: abort: <reason>`, `action: delegate: original askpass`, `action: delegate: terminal`, `action: notify: terminal`, or `action: exit 1: <reason>`
 - BR-36: Report of `explain` and `--dry-run` on stdout: one `<key>: <value>` line each, values in display form (BR-21 h), in this order. A line is written only when its value was determined before the run ended; nothing is written when the run ends at step 1, 2 or 3 of BR-14, or at step 4 with an `ssh -G` failure. The report is a prediction made when the command runs: in mapping mode with a matched rule and in generic mode, the release is decided again by the host check at each password prompt (BR-32), which can differ, for example after a change of the OpenSSH configuration (A-40).
-  1. `destination:` line: `destination: <user>@<hostname>` (mapping mode, `explain`).
-  2. `rule:` line: <path>:<line> <pattern>` (the matched rule; `<line>` is the line of its `[[host]]` header), `rule: default`, `rule: none`, or `rule: --pass` (plain wrapper mode with `--pass`, generic mode).
-  3. `warning:` line (FR-171): directly after the `rule:` line, or after each `binding:` line, of a rule whose host pattern (BR-30 b, c) contains at least one character other than `*` and has a `*` that is not directly followed by `.` (a `*` at the end of the host pattern counts), the line `warning: host pattern '<host pattern>' has a '*' that is not followed by '.', so it also matches hostnames in other domains; prefer an exact hostname or a suffix pattern that starts with '*.', such as '*.corp.example'`.
+  1. `destination:` line: `destination: <user>@<hostname>` (mapping mode, `explain`), written when `ssh -G` determined the destination.
+  2. `rule:` line: `rule: <path>:<line> <pattern>` (the matched rule; `<line>` is the line of its `[[host]]` header), `rule: default`, `rule: none (pass-through)` (mapping mode and `explain` when pass-through applies, BR-40 a), or `rule: --pass` (plain wrapper mode with `--pass`, generic mode).
+  3. `warning:` line (FR-171): directly after the `rule:` line, or after each `binding:` line, of a rule whose host pattern (BR-30 b, c) contains at least one character other than `*` and has a `*` that is not directly followed by `.` (a `*` at the end of the host pattern counts), the line `warning: host pattern '<host pattern>' has a '*' that is not followed by '.', so it also matches hostnames in other domains; prefer an exact hostname or a suffix pattern that starts with '*.', such as '*.corp.example'`. A CIDR rule (BR-39) has no host pattern and gets no `warning:` line (A-53).
   4. `binding:` line: `binding: <path>:<line> <pattern>`, generic mode only, one line per rule that names the entry, in file order.
-  5. `entry:` line: `entry: <entry>` or `entry: none`.
+  5. `entry:` line: `entry: <entry>`, or `entry: none` when pass-through applies.
   6. `host check:` line: `host check: each password prompt` (mapping mode with a matched rule, generic mode), `host check: none (--pass)` (plain wrapper mode with `--pass`) or `host check: none (default entry)`; written when an entry is selected.
   7. `backend:` line: `backend: macOS Keychain`, `backend: Secret Service` or `backend: test` (fake backend), written after the existence check.
   8. `entry status:` line: `entry status: exists`, `entry status: not found`, `entry status: locked` (E-10) or `entry status: unavailable` (E-11), written after the existence check.
-  9. `command:` line: `command: <word> <word> ...`, `--dry-run` only, written when steps 1 to 5 passed and, in generic mode, the command lookup of FR-170 succeeded. The words are those the wrapper would execute: in plain wrapper mode the `ssh` executable path, `-o`, `NumberOfPasswordPrompts=1` and the ssh arguments; in generic mode the command and its arguments as given. A word that is empty or contains a space, TAB, `"`, `'` or `\` is enclosed in `"`, with `"` and `\` preceded by `\`.
-- BR-37: README text for generic mode (FR-165). The README section reads exactly (line breaks as shown):
+  9. `command:` line: `command: <word> <word> ...`, `--dry-run` only, written when steps 1 to 5 passed, or pass-through applies, and, in generic mode, the command lookup of FR-170 succeeded. The words are those the wrapper would execute: in plain wrapper mode the `ssh` executable path, `-o`, `NumberOfPasswordPrompts=1` and the ssh arguments; in pass-through the `ssh` executable path and the ssh arguments (FR-189); in generic mode the command and its arguments as given. A word that is empty or contains a space, TAB, `"`, `'` or `\` is enclosed in `"`, with `"` and `\` preceded by `\`.
+- BR-37: README text for mapping mode and generic mode (FR-165; revision 2.1 adds the first section, and adds one sentence to and changes one sentence of the second, A-55). The two README sections read exactly, one directly after the other (line breaks as shown):
 ```markdown
+## Mapping mode (`ssh-pass user@host`)
+
+`ssh-pass [ssh arguments]` picks the password entry from the `[[host]]` rules in `config.toml`:
+the first rule that matches the `user@hostname` that `ssh -G` resolves from the arguments, or else
+the `default` entry. When there is neither, ssh-pass runs `ssh` with your arguments and your
+environment unchanged and reads no password: `ssh` then uses your keys, your agent or its own
+password prompt, as it does without ssh-pass. `ssh-pass explain <ssh arguments>` shows which rule
+applies. To use ssh-pass for every `ssh` command, define a shell function that passes `--ssh`,
+for example in fish:
+
+    function ssh; ssh-pass --ssh $argv; end
+
+ssh-pass reads none of the arguments after `--ssh`, so `ssh -v host`, `ssh -V` and a host named
+`ls` reach `ssh` unchanged. Without `--ssh`, a first argument such as `-v`, `-V`, `ls`, `rm` or
+`explain` is an ssh-pass option or command.
+
+Through the function, ssh-pass stops with its own exit status instead of running `ssh` in these
+cases: 6 when `ssh` is not OpenSSH 8.4 or later, 10 when `config.toml` is invalid, and 11 when
+`config.toml` has a rule or a `default` and `ssh -G` fails, for example for `ssh -h` or
+`ssh -p 22` without a host, or when `Match exec` or hostname canonicalisation takes longer than 5 s.
+
+A `match` value is a pattern such as `root@*.lab.example`, or an address range such as
+`root@10.0.5.0/24` or `2001:db8:5::/48`. An address range matches only a numeric address that
+`ssh -G` prints, never a name. `ssh -G` prints addresses in a normalised form: `10.0.5.7`, and
+IPv6 in lowercase with `::` (`2001:db8:5::7`). An IPv6 address with a zone, such as
+`fe80::1%en0`, matches no range, and `::ffff:10.0.5.7` matches IPv6 ranges only.
+
 ## Generic mode (`--`): bound to hosts
 
 `ssh-pass --pass <entry> -- <command> ...` runs any command that starts OpenSSH `ssh`, for example
@@ -629,14 +736,15 @@ that no earlier rule matches passes the check.
 
 Write exact hostnames, or suffix patterns that start with `*.`, such as `*.corp.example`. A `*`
 that is not followed by `.` also matches other domains: `10.0.0.*` matches
-`10.0.0.1.attacker.example`, and `*corp.example` matches `evilcorp.example`.
+`10.0.0.1.attacker.example`, and `*corp.example` matches `evilcorp.example`. For numeric
+addresses write an address range, such as `10.0.0.0/24`.
 
-The binding protects against commands that connect to an unintended server. It binds names, not
-addresses, and relies on OpenSSH's host-key check: keep `known_hosts` filled and do not set
-`StrictHostKeyChecking` to `no` or `accept-new`. It does not notice an OpenSSH configuration whose
-`ProxyCommand`, `ProxyJump` or `Match exec` sends a bound name to another machine. It does not
-protect against other programs that run under your user account: they can change the
-configuration or start `ssh` with ssh-pass themselves.
+The binding protects against commands that connect to an unintended server. It binds the names
+and addresses that `ssh -G` prints, not the machines behind them, and relies on OpenSSH's host-key
+check: keep `known_hosts` filled and do not set `StrictHostKeyChecking` to `no` or `accept-new`.
+It does not notice an OpenSSH configuration whose `ProxyCommand`, `ProxyJump` or `Match exec`
+sends a bound name to another machine. It does not protect against other programs that run under
+your user account: they can change the configuration or start `ssh` with ssh-pass themselves.
 ```
 - BR-38 (the texts of the v0.1 code): Usage message: one stderr line `ssh-pass: <reason>` followed by the usage text that FR-04 writes, exit 2. Reasons:
 
@@ -658,13 +766,31 @@ configuration or start `ssh` with ssh-pass themselves.
   | `ls` with an argument (E-30) | `ls takes no arguments` |
 
   `<option>`, `<first option>` and `<word>` are `-v`, `--dry-run` or the command word as given; `<entry>` and `<command>` are literal text and the given command word. No reason repeats any other argument (E-30).
+- BR-39 (A-51 to A-53): CIDR rules. A rule whose host part (Terms) contains `/` is a CIDR rule; its host part is an address range.
+  a. Syntax, checked in this order at the first `/` of the host part: the text before it is an address, either IPv4 (four decimal numbers from 0 to 255 separated by `.`, each without a leading zero unless it is `0`) or IPv6 (a text form of RFC 4291 section 2.2: groups of 1 to 4 hexadecimal digits in either case, separated by `:`; eight groups, or fewer groups with exactly one `::` that stands for one or more all-zero groups so that the total is eight; `::` occurs at most once; the last 32 bits, and only they, can be written in the IPv4 form above, counting as two groups), with no zone index (`%`) and no brackets; otherwise `'match' is not a valid address range`. The text after it is the prefix length: one or more of the digits `0` to `9` only (no sign), without a leading zero unless it is `0`, from 0 to 32 for an IPv4 address and from 0 to 128 for an IPv6 address; otherwise, also for an empty text or a second `/`, `'match' has an invalid prefix length`.
+  b. Host bits: every bit of the address after the first <prefix length> bits is 0; otherwise `'match' has host bits set beyond the prefix length` (`10.0.5.7/24`, `2001:db8::1/64`).
+  c. Numeric address: a hostname printed by `ssh -G` is a numeric IPv4 address if it has the IPv4 form of a., and a numeric IPv6 address if it has the IPv6 form of a. (so without a zone index and without brackets). `::ffff:10.0.5.7` is a numeric IPv6 address only. Every other hostname is a name, for example `10.0.5.7.attacker.example`, `fe80::1%en0`, `[::1]`, `10.0.5.7.` and `010.0.5.7`.
+  d. Match: the host part of a CIDR rule matches a hostname if and only if the hostname is a numeric address of the same family as the rule's address and its first <prefix length> bits equal those of the rule's address. Addresses are compared as numbers, so the letter case and the compression of IPv6 digits do not matter. A name never matches. The user part, if the `match` value has an `@`, matches the user as in BR-30 b (glob, case-sensitive); without `@` any user matches.
+  Examples: `root@10.0.5.0/24` matches `root@10.0.5.7`, and does not match `admin@10.0.5.7`, `root@10.0.6.1` or `root@10.0.5.7.attacker.example`; `2001:DB8::/32` matches `u@2001:db8::7`; `10.0.5.0/24` does not match `u@::ffff:10.0.5.7`; `fe80::/10` does not match `u@fe80::1%en0`; `0.0.0.0/0` matches every numeric IPv4 address and no name. Invalid: `10.0.5.0/33`, `10.0.5.0/`, `10.0.5.0/024`, `10.0.5.*/24`, `010.0.5.0/24`, `[2001:db8::]/32`, `fe80::%en0/64`, `db/1`.
+- BR-40 (A-44 to A-50): Pass-through.
+  a. Applicability: in mapping mode (bare or proxy form), also with `--dry-run`, and for the report of `explain`, after steps 1 to 3 of BR-14 have passed, pass-through applies when (1) the ssh argument list is empty (FR-193); (2) the config file yields no rules and no default entry (FR-194; not for `explain`); (3) `ssh -G` reports no destination (BR-27 e); or (4) BR-29 selects no entry.
+  b. Target: the `ssh` executable that passed the version check (FR-07, FR-09), with the ssh arguments unchanged and nothing added (FR-189).
+  c. Environment: the environment of ssh-pass, unchanged; no variable is set, changed or removed, including `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE` and every `SSH_PASS_*` variable (FR-191, FR-203, FR-204). Started under another ssh-pass wrapper, the `ssh` keeps that wrapper's variables and is subject to its binding like any other `ssh` process (BR-04, BR-32; E-70).
+  d. No backend access (FR-190, FR-202, FR-103); no `SSH_PASS_BINDING` is written; nothing is written to stdout or stderr without `-v` (FR-192).
+  e. Never a fallback: a failure at steps 1 to 4 of BR-14 ends ssh-pass with its status (2, 6, 10 or 11), and an entry that a rule or the default selected but that does not exist ends it with 3 (E-09); pass-through is not chosen after a failure (FR-195, FR-205, E-71).
+- BR-41 (A-55; content, not exact text; checked by inspection): The README guidance for devices with changing addresses (FR-201) covers these points:
+  a. Situation: devices, such as embedded Linux on DHCP, whose addresses are not known in advance, that share one user and password and cannot hold SSH keys.
+  b. Prefer names: when the devices announce a name through mDNS (`<name>.local`) or register it in DNS through DHCP, write a suffix rule with the user, such as `root@*.local` or `root@*.lab.example`. Any machine on the local network can claim an mDNS name, so the host-key check of d. is still needed.
+  c. Otherwise write an address range with the user that is not wider than the DHCP pool, such as `root@10.0.5.0/24`, not `root@10.0.5.*`.
+  d. Host keys for reused addresses: give the range an OpenSSH `Host` block (for example `Host 10.0.5.* *.local`) with `UserKnownHostsFile` set to a separate file for these devices and `CheckHostIP no`; when a device is replaced, remove its old key from that file with `ssh-keygen -R <address> -f <file>`; never set `StrictHostKeyChecking no` or `accept-new` for the range, because then any machine that obtains an address in the range receives the password (A-38 e, k).
 
 ### Inputs
 | Name | Type | Required | Constraints |
 |---|---|---|---|
 | `--pass <entry>` / `--pass=<entry>` | CLI argument, string | Yes (plain wrapper mode with `--pass`, generic mode) | First argument after the ssh-pass options (BR-26); entry name per BR-02 |
 | ssh-pass options `-v`, `--dry-run` | CLI arguments | No | Leading position only, each at most once (BR-26) |
-| ssh arguments (mapping mode, `explain`) | CLI arguments, strings | Yes, >= 1 | Passed unchanged to `ssh -G` (BR-27) and, in mapping mode, to `ssh` (FR-129) |
+| `--ssh` | CLI argument | No | First argument after the ssh-pass options; every following argument is an ssh argument (proxy form, BR-26 f, FR-186, FR-187); reserved word (BR-12) |
+| ssh arguments (mapping mode, `explain`) | CLI arguments, strings | Yes, >= 1 (bare mapping form, `explain`); >= 0 (proxy form) | Passed unchanged to `ssh -G` (BR-27) and, in mapping mode, to `ssh` (FR-129; in pass-through FR-189) |
 | ssh arguments | CLI arguments, strings | Yes, >= 1 (plain wrapper mode) | Passed to `ssh` unchanged after the injected option (FR-56, FR-104) |
 | `--` and command | CLI arguments, strings | Yes, >= 1 after `--` (generic mode) | First argument after `--` resolved through `PATH` |
 | Management command | CLI arguments | Yes (management) | `add <entry>`, `set <entry>`, `rm <entry>`, `ls`; a missing entry name -> E-49, surplus arguments -> E-30 |
@@ -678,8 +804,8 @@ configuration or start `ssh` with ssh-pass themselves.
 | `PATH` | Environment, string | Yes (wrapper mode) | Used to resolve `ssh`, the generic-mode command and BR-17 |
 | `XDG_RUNTIME_DIR`, `TMPDIR` | Environment, path strings | No | Select the record directory (BR-10 a) |
 | `XDG_CONFIG_HOME`, `HOME` | Environment, path strings | No | Select the config file location (BR-25); a value not starting with `/` is ignored |
-| Config file | File, UTF-8 TOML | No | Location BR-25; checks and schema BR-28; holds no secret |
-| `ssh -G` output | stdout + stderr of child, text | Yes (mapping mode, `explain`, host check) | BR-27 c; child must exit within 5 s; stdout at most 1 MiB |
+| Config file | File, UTF-8 TOML | No | Location BR-25; checks and schema BR-28; each `match` is a glob rule (BR-30) or a CIDR rule (BR-39); holds no secret |
+| `ssh -G` output | stdout + stderr of child, text | Yes (mapping mode unless FR-193 or FR-194 applies, `explain`, host check) | BR-27 c; no-destination outcome BR-27 e (not in the host check); child must exit within 5 s; stdout at most 1 MiB |
 | `SSH_PASS_BINDING` | Environment, string | No (askpass mode: generic mode, mapping mode with a matched rule) | BR-34, encoding DN-12; removed in plain wrapper mode with `--pass` and for the default entry (FR-143) |
 | `SSH_PASS_VERBOSE` | Environment, string | No | `1` enables askpass debug lines (FR-161); any other value or unset: none |
 | Secret input | Terminal or stdin, bytes | Yes (`add`, `set`) | Valid per BR-07 |
@@ -693,8 +819,8 @@ configuration or start `ssh` with ssh-pass themselves.
 ### Outputs
 | Name | Type | Constraints |
 |---|---|---|
-| Target program start | exec of `ssh` or the generic-mode command | Same PID and start time as the wrapper; arguments per FR-56, FR-104 (plain) or FR-57 (generic) |
-| Target environment | Environment variables | FR-11 to FR-18, FR-67, FR-142, FR-143, FR-159, FR-160, FR-168; never contains a secret |
+| Target program start | exec of `ssh` or the generic-mode command | Same PID and start time as the wrapper; arguments per FR-56, FR-104 (plain), FR-129 (mapping), FR-189 (pass-through) or FR-57 (generic) |
+| Target environment | Environment variables | FR-11 to FR-18, FR-67, FR-142, FR-143, FR-159, FR-160, FR-168; in pass-through the environment of ssh-pass unchanged (BR-40 c); never contains a secret set by ssh-pass |
 | Released secret | stdout bytes in askpass mode | Secret + one LF, delivered completely, then exit 0 (FR-21, FR-66, FR-106) |
 | Delegated answer | stdout bytes in askpass mode | Original askpass stdout unchanged (FR-26) or terminal line of at most 1023 bytes + LF (FR-27, FR-183, FR-73) |
 | Terminal prompt text | `/dev/tty` | FR-29, FR-35, FR-53, FR-111; delegated prompts (FR-29, FR-53) in display form (BR-21) |
@@ -762,12 +888,12 @@ configuration or start `ssh` with ssh-pass themselves.
 | E-49 | The only argument is `add`, `set` or `rm` (no entry name) and FR-01 does not apply (`SSH_PASS_ENTRY` unset or empty) | Usage message of BR-38 with the reason `<command> takes exactly one entry name`, exit 2; no backend access, no prompt written, no input read (FR-113 to FR-115). With `SSH_PASS_ENTRY` non-empty the argument is a prompt instead (BR-12, SC-103) |
 | E-50 | Arguments violate BR-26: no argument or only ssh-pass options, an ssh-pass option given twice, ssh-pass options before `-h`, `--help`, `-V`, `--version`, `add`, `set`, `rm` or `ls`, `--dry-run` with `explain`, or `explain` without a following argument | Usage message of BR-38, exit 2; no program started, config file not read, no backend access (FR-123) |
 | E-51 | `--` as the first argument after the ssh-pass options (generic mode without `--pass`, A-36) | Usage message of BR-38 with the reason `generic mode needs --pass <entry>`, exit 2; no program started (FR-123, FR-124) |
-| E-52 | Mapping mode, `explain` or `--dry-run` in mapping mode: no rule matches the destination and there is no default entry, including a missing config file | Exit 9; stderr line `ssh-pass: no entry for <user>@<hostname> in <path>`, followed by ` (file not found)` when the file is missing; with no location (BR-25) the line is `ssh-pass: no entry for <user>@<hostname>: no config file location`. No backend access, target not started; `explain` and `--dry-run` report `rule: none` and `entry: none` (FR-127) |
-| E-53 | `ssh -G` fails (BR-27 d): cannot be started, exits non-zero or by a signal, writes more than 1 MiB to stdout, or prints no `user` or `hostname` line or an empty value | Exit 11; stderr line `ssh-pass: cannot resolve the destination with ssh -G: <cause>` (cause per BR-27 d); no backend access, target not started (FR-128) |
+| E-52 | Mapping mode (bare or proxy form), `explain` or `--dry-run` in mapping mode: no rule matches the destination and there is no default entry, including a missing config file and no location (BR-25). Changed in 2.1 (contract change 11) | Pass-through (BR-40, FR-188 to FR-192): `ssh` started with the ssh arguments and the environment unchanged; no backend access; nothing written to stdout or stderr without `-v`. `explain` and `--dry-run` report `rule: none (pass-through)` and `entry: none` and exit 0 (FR-152, FR-157). Before 2.1: exit 9 with a `no entry for` line |
+| E-53 | `ssh -G` fails (BR-27 d): cannot be started, exits non-zero or by a signal, writes more than 1 MiB to stdout, or prints no `user` or `hostname` line or an empty value | Exit 11; stderr line `ssh-pass: cannot resolve the destination with ssh -G: <cause>` (cause per BR-27 d); no backend access, target not started (FR-128). Not for an `ssh -G` that exits 0 without `user` and `hostname` lines in the pre-flight: that passes through (BR-27 e, E-69) |
 | E-54 | `ssh -G` has not exited after 5 s | Child killed with SIGKILL and reaped; exit 11 with cause `timed out` (FR-128) |
 | E-55 | Config file cannot be opened (permission denied, I/O error), or the opened file is not a regular file, is owned by a user other than the operator and root, or is writable by group or others (BR-28 b) | Exit 10, BR-28 g line; file not used (FR-137, FR-138) |
 | E-56 | The opened config file cannot be read (I/O error) or is longer than 65536 bytes (BR-28 c) | Exit 10, BR-28 g line (FR-137, FR-138) |
-| E-57 | Config file content is not UTF-8, not TOML, or violates the schema: unknown key or table, wrong value type, `match` empty, longer than 255 bytes or containing a control character, `entry` or `default` violating BR-02, more than 1000 rules (BR-28 d to f) | Exit 10, BR-28 g line with the line number where known and without any value from the file (FR-137, FR-138) |
+| E-57 | Config file content is not UTF-8, not TOML, or violates the schema: unknown key or table, wrong value type, `match` empty, longer than 255 bytes or containing a control character, `entry` or `default` violating BR-02, more than 1000 rules, a CIDR rule that is not a valid address range, has an invalid prefix length or has host bits set beyond the prefix length (BR-28 d to f, BR-39 a, b; FR-197, FR-198) | Exit 10, BR-28 g line with the line number where known and without any value from the file (FR-137, FR-138) |
 | E-58 | Generic mode, also with `--dry-run`: no rule names the `--pass` entry, including a missing config file | Exit 9; stderr line `ssh-pass: entry '<entry>' is bound to no host in <path>`, or `ssh-pass: entry '<entry>' is bound to no host: no config file location` when BR-25 yields no location; no backend access, target not started (FR-141) |
 | E-59 | Askpass, generic mode or mapping mode with a matched rule: the destination of R was determined and the entry is not bound to it (BR-32 c), including an invalid `SSH_PASS_ENTRY` and, in mapping mode, a destination that differs from the wrapper's (A-40); not when a release record for R exists (BR-32 g) | Stderr line of FR-145; prompt delegated (FR-25, FR-27); backend not read, no release record (FR-147, FR-30); exit status of the delegation. If FR-87 applies, exit 1 without the line (E-44) |
 | E-60 | Askpass, generic mode or mapping mode with a matched rule: R's arguments cannot be read, or R is no longer the parent process after the read (BR-33) | Stderr line of FR-146 with the cause of BR-32 d; prompt delegated; backend not read (FR-146, FR-147) |
@@ -778,6 +904,10 @@ configuration or start `ssh` with ssh-pass themselves.
 | E-65 | Exec of the target fails for a reason other than "not found" and "permission denied", for example an argument list or environment that is too large (E2BIG) or missing memory (ENOMEM) | Exit 1, stderr line `ssh-pass: <program>: <OS error description>` (BR-09 row 1) |
 | E-66 | ssh-pass starts with file descriptor 0, 1 or 2 closed | Each closed descriptor is connected to `/dev/null` before any file is opened (FR-169); diagnostics and debug lines then go to `/dev/null` and never into the config file, a release record or a child's pipe |
 | E-67 | Askpass, host check due (BR-32 a): the release-record lookup fails for a reason other than the absence of the record (record directory fails BR-10 b, permission denied, I/O error) | No `ssh -G`; abort (BR-13) with reason `cannot record attempt`, no release record created, backend not read (FR-185, FR-184, FR-58). The abort applies also when the destination would not be bound (fail closed): no `ssh -G` runs, so the destination is never determined |
+| E-68 | Mapping mode with an empty ssh argument list (proxy form `ssh-pass --ssh`, also with `-v` or `--dry-run`) | Config file checked (a failure exits 10, E-71); no `ssh -G`; pass-through to `ssh` without arguments (FR-193); with `--dry-run` the report `rule: none (pass-through)`, `entry: none`, `command: <ssh path>`, exit 0 |
+| E-69 | Mapping mode, `explain` or `--dry-run`: `ssh -G` exits 0 within 5 s with neither a `user` nor a `hostname` line, for example for `-V` or `-Q cipher` (BR-27 e, C-21) | Pass-through (FR-188); `explain` and `--dry-run` report no `destination:` line, `rule: none (pass-through)`, `entry: none`, exit 0. In the host check the same output is undeterminable (E-61) |
+| E-70 | Pass-through started with an inherited `SSH_ASKPASS` that resolves to ssh-pass (under another ssh-pass wrapper, for example a generic-mode command that runs the `ssh` shell function) | Environment unchanged (BR-40 c); the prompts of that `ssh` reach ssh-pass in askpass mode with the outer wrapper's variables and are decided by BR-04 and BR-32 of that wrapper: released when bound, otherwise delegated (A-45) |
+| E-71 | A pre-flight step fails in a mapping-mode invocation that would otherwise pass through: usage error (E-50), version check (E-05 to E-08), config file (E-55 to E-57), `ssh -G` failure (E-53, E-54) | Exit with that step's status (2, 6, 10 or 11) and its stderr line; `ssh` not started; no pass-through (FR-195, A-47, A-50) |
 
 ### Acceptance Criteria
 
@@ -787,15 +917,16 @@ Test fixtures used below:
 - Release records: tests set `XDG_RUNTIME_DIR` (Linux) or `TMPDIR` (macOS) to a fresh temporary directory and locate records through DN-04.
 - fake-ssh: a compiled test executable (not a script, because BR-04 reads the executable path, which for a script is the interpreter) whose file name is `ssh`, first in `PATH`.
   - With `-V` it writes a configurable version string (default `OpenSSH_10.6p1, OpenSSL 4.1.0 23 Oct 2026`) to stderr and exits 0.
-  - Otherwise it records its PID, start time, executable path, argv and environment.
-  - It runs `$SSH_ASKPASS` once per configured prompt (with configurable `SSH_ASKPASS_PROMPT`), reading the output exactly as C-07 describes: at most 1023 bytes until end of file, close the pipe, wait for exit, cut at the first CR or LF, and record an empty answer on non-zero exit or signal. It records the answer and the exit status.
+  - With `-Q` it writes the line `aes128-ctr` to stdout and exits 0. With `-G`, `-V` and `-Q` take precedence, so `-G -V` and `-G -Q cipher` print no `user` or `hostname` line (C-21). It records the PID, argv and environment of every `-V` and `-Q` invocation.
+  - Otherwise it records its PID, start time, executable path, argv and environment, and writes nothing to its stdout and stderr.
+  - When `SSH_ASKPASS` is unset or empty, it records the answer `no askpass` for each configured prompt instead of running a program. Otherwise it runs `$SSH_ASKPASS` once per configured prompt (with configurable `SSH_ASKPASS_PROMPT`), reading the output exactly as C-07 describes: at most 1023 bytes until end of file, close the pipe, wait for exit, cut at the first CR or LF, and record an empty answer on non-zero exit or signal. It records the answer and the exit status.
   - Options: ignore SIGTERM, or catch it and record its arrival time (otherwise the default disposition applies, and the harness observes the terminating signal); start a child fake-ssh directly or through `/bin/sh -c "<child>; true"`; exit right after starting askpass without waiting ("orphan"); on Linux mark itself non-dumpable or delete its own executable file before running askpass; "self-bind", which sets `SSH_PASS_WRAPPER_PID`/`SSH_PASS_WRAPPER_START` to its own values.
   - Copies of the same binary named `ssh2` or `notssh` (optionally started with argv[0] = `ssh`) are used for BR-04 a.
 - chain: a compiled helper; `chain N <program> [args]` starts itself N times nested, and the innermost level replaces itself with `<program>`. In generic mode W execs `chain` and is its outermost level, so `<program>` reaches W in N parent steps, with N-1 chain processes in between. Used for BR-04 c.
 - fake-scp / fake-git: compiled test executables named `scp` / `git` that record argv and environment and start fake-ssh (or, for fake-git, run `$SSH_ASKPASS` directly).
 - orig-askpass: test executable that records argv[1] and `SSH_ASKPASS_PROMPT`, writes `orig-answer` + LF and exits with a configurable status (default 0).
 - pty harness: runs a process under a pseudo-terminal, types input, sends signals and records terminal output and the ECHO flag (test-only).
-- fake-ssh with `-G`: with `-G` (and without `-V`) fake-ssh records the invocation (argv, executable path, working directory, and whether its stdin is the null device), writes the lines `host <destination argument>`, `user <user>`, `hostname <hostname>` and `port 22` to stdout and exits 0. Default resolution: the destination argument is the first argument that does not start with `-` and is not the value of an option that takes a value (`-B -b -c -D -E -e -F -I -i -J -L -l -m -O -o -P -p -Q -R -S -W -w`); the user is the `-l` value if given, otherwise the part before the last `@` of the destination argument, otherwise `$USER`; the hostname is the part after the last `@`, ASCII-lowercased. Options: a table that maps a destination argument to a fixed user and hostname; exit status and stderr text; a sleep before the output; leaving out the `user` or `hostname` line or printing it with an empty value; writing 2 MiB to stdout; ending itself with SIGKILL; writing an extra line `MARKER-G`; printing a second `user` line, or a hostname value that contains a CR; using a second table, or failing with exit 255, from its second -G invocation on.
+- fake-ssh with `-G`: with `-G` (and without `-V`) fake-ssh records the invocation (argv, executable path, working directory, and whether its stdin is the null device), writes the lines `host <destination argument>`, `user <user>`, `hostname <hostname>` and `port 22` to stdout and exits 0. Default resolution: the destination argument is the first argument that does not start with `-` and is not the value of an option that takes a value (`-B -b -c -D -E -e -F -I -i -J -L -l -m -O -o -P -p -Q -R -S -W -w`); the user is the `-l` value if given, otherwise the part before the last `@` of the destination argument, otherwise `$USER`; the hostname is the part after the last `@`, ASCII-lowercased. Options: a table that maps a destination argument to a fixed user and hostname; exit status and stderr text; a sleep before the output; leaving out the `user` line, the `hostname` line or both, or printing one of them with an empty value; writing 2 MiB to stdout; ending itself with SIGKILL; writing an extra line `MARKER-G`; printing a second `user` line, or a hostname value that contains a CR; using a second table, or failing with exit 255, from its second -G invocation on.
 - ssh-runner: a compiled helper for generic mode. `ssh-runner [--wait <file>] [--chdir <dir>] [--unset <VAR>] [--set <VAR>=<value>] [--exe <path>] <args> [--next <args>]...` starts `ssh` through `PATH` (or the executable given by `--exe`) once per argument group, one after another, and waits for each to exit. `--wait` waits until `<file>` exists before the first start; `--chdir`, `--unset` and `--set` change the working directory and the environment of the started processes.
 - Config file: tests set `XDG_CONFIG_HOME` to a fresh temporary directory; config files that scenarios write have mode 0600 unless stated otherwise. Unless a scenario gives its own config file, every scenario that runs generic mode (including the v0.1 scenarios SC-11, SC-24, SC-25, SC-34, SC-46, SC-48, SC-66, SC-74 and SC-81) has a config file with the single rule `match = "*"`, `entry = "<the --pass entry of its generic-mode wrapper>"`, and fake-ssh resolves destinations by the default resolution. `<P>` stands for the config file's path.
 - Label `[unit (design)]`: the scenario runs as a unit test through an internal seam. Its Given and When name design elements (types, routing decisions, replaced operating-system calls); its Then states the outcome that the seam reports.
@@ -1597,26 +1728,27 @@ Scenario Outline SC-113: The first matching rule, then the default, selects the 
     | "nobody"     | "x.example" | "fallback" | no rule matches: default                 |
     | "admin"      | "10.0.0.7.attacker.example" | "router" | counter-example: "*" also matches dots (A-38 h) |
 
-Scenario Outline SC-114: No rule and no default (FR-121, FR-127, BR-14, E-52)
-  Given the config file holds only the rule match = "admin@other", entry = "router", and <U> is the value of $USER
+Scenario Outline SC-114: No rule and no default: pass-through (FR-121, FR-188, FR-189, FR-190, BR-14, BR-29, BR-40, E-52; changed in 2.1)
+  Given the config file holds only the rule match = "admin@other", entry = "router", fake-ssh is configured with no prompts, and SSH_ASKPASS is unset in the operator environment
   When the operator runs "ssh-pass <args>"
-  Then exit status = 9 and stderr contains "ssh-pass: no entry for <destination> in "
-  And the fake backend operation count = 0 and no connecting fake-ssh was started
+  Then fake-ssh records one -G invocation with argv[1..] = ["-G"] followed by <ssh args>
+  And the connecting fake-ssh records argv[1..] = <ssh args>, no SSH_ASKPASS, no SSH_ASKPASS_REQUIRE and no SSH_PASS_ENTRY
+  And the observed exit status = 0 (fake-ssh's), and the fake backend operation count = 0
   Examples:
-    | <args>        | <destination> |
-    | "admin@h"     | "admin@h"     |
-    | "foo"         | "<U>@foo"     |
-    | "get router"  | "<U>@get"     |
-  (The last two rows were usage errors in v0.1, contract change 1.)
+    | <args>        | <ssh args>          |
+    | "admin@h"     | ["admin@h"]         |
+    | "foo"         | ["foo"]             |
+    | "get router"  | ["get", "router"]   |
+  (The last two rows were usage errors in v0.1, contract change 1; all rows exited 9 in 2.0, contract change 11.)
 
-Scenario Outline SC-115: Missing config file (FR-136, BR-28 a, E-52)
-  Given the config file path <state>
+Scenario Outline SC-115: Missing config file (FR-136, FR-194, BR-28 a, BR-40, E-52; changed in 2.1)
+  Given the config file path <state>, and fake-ssh is configured with no prompts
   When the operator runs "ssh-pass admin@h", and then "ssh-pass --pass router admin@h"
-  Then the first run exits 9 and its stderr contains "(file not found)"
+  Then the first run starts a connecting fake-ssh with argv[1..] = ["admin@h"] and no SSH_PASS_ENTRY, fake-ssh records no -G invocation, and the first run writes nothing to stderr
   And the second run starts fake-ssh with SSH_PASS_ENTRY = "router"
   Examples: <state> = does not exist | is a symbolic link to a file that does not exist
 
-Scenario Outline SC-116: Config file checks (FR-134, FR-137, FR-138, BR-28 b to g, E-55, E-56, E-57)
+Scenario Outline SC-116: Config file checks (FR-134, FR-137, FR-138, FR-194, BR-28 b to g, E-55, E-56, E-57)
   Given the config file is <file>
   When the operator runs "ssh-pass admin@h"
   Then the outcome is <outcome>
@@ -1640,7 +1772,7 @@ Scenario Outline SC-116: Config file checks (FR-134, FR-137, FR-138, BR-28 b to 
     | 1001 rules match = "x<N>", entry = "router" (shorter than 64 KiB)              | exit 10                                |
     | the rule admin@h -> router, mode 0400                                          | connecting fake-ssh started            |
     | a symbolic link to a mode-0600 file with the rule admin@h -> router            | connecting fake-ssh started            |
-    | an empty file                                                                  | exit 9 (E-52)                          |
+    | an empty file                                                                  | pass-through: connecting fake-ssh started without SSH_PASS_ENTRY, no -G invocation (FR-194; exit 9 before 2.1) |
 
 Scenario Outline SC-117 [unit (design)]: Ownership and permission rule of the config file (BR-28 b)
   Given a unit test with the file status of the config file replaced by a regular file with owner <owner> and mode <mode>, and the operator's real user ID 501
@@ -1664,7 +1796,7 @@ Scenario SC-119: An explicit entry wins over a matching rule and the default (FR
   When the operator runs "ssh-pass --pass router admin@h"
   Then fake-ssh records SSH_PASS_ENTRY = "router" and the fake backend exists count for "lan" and for "fallback" = 0
 
-Scenario Outline SC-120: Config file location (BR-25)
+Scenario Outline SC-120: Config file location (BR-25, FR-194)
   Given XDG_CONFIG_HOME = <xdg>, HOME = <home>, and a config file with the rule match = "admin@h", entry = "router" only at <location> (T is the test's temporary directory)
   When the operator runs "ssh-pass admin@h"
   Then <outcome>
@@ -1673,7 +1805,7 @@ Scenario Outline SC-120: Config file location (BR-25)
     | "T/xdg"        | "T/h"    | T/xdg/ssh-pass/config.toml         | fake-ssh records SSH_PASS_ENTRY = "router"                  |
     | unset          | "T/h"    | T/h/.config/ssh-pass/config.toml   | fake-ssh records SSH_PASS_ENTRY = "router"                  |
     | "relative/xdg" | "T/h"    | T/h/.config/ssh-pass/config.toml   | fake-ssh records SSH_PASS_ENTRY = "router"                  |
-    | unset          | unset    | none                               | exit 9, stderr contains "no config file location"           |
+    | unset          | unset    | none                               | pass-through: fake-ssh records no SSH_PASS_ENTRY and no -G invocation, and stderr is empty (FR-194; exit 9 before 2.1) |
 
 Scenario Outline SC-121: ssh -G failure (FR-128, BR-27 d, E-53, E-54)
   Given the config file holds the rule match = "admin@h", entry = "router", and fake-ssh with -G is configured to <behaviour>
@@ -1721,14 +1853,14 @@ Scenario SC-124: explain reports the selected entry without reading it (FR-122, 
   And the fake backend exists count = 1 and read count = 0
   And fake-ssh records one -V and one -G invocation (argv[1..] = ["-G", "-p", "2222", "admin@h"]) and no other invocation
 
-Scenario Outline SC-125: explain outcomes (FR-152, BR-14, BR-36, E-09, E-10, E-11, E-52, E-53, E-57)
+Scenario Outline SC-125: explain outcomes (FR-152, BR-14, BR-36, BR-40, E-09, E-10, E-11, E-52, E-53, E-57)
   Given <setup>
   When the operator runs "ssh-pass explain admin@h"
   Then exit status = <code> and stdout = <stdout>
   Examples:
     | <setup>                                                                          | <code> | <stdout>                                                                                           |
     | config: default = "fallback" only; the fake backend also holds "fallback"        | 0      | "destination: admin@h\nrule: default\nentry: fallback\nhost check: none (default entry)\nbackend: test\nentry status: exists\n"       |
-    | config: one rule match = "admin@x", entry = "router"; no default                 | 9      | "destination: admin@h\nrule: none\nentry: none\n"                                                  |
+    | config: one rule match = "admin@x", entry = "router"; no default                 | 0      | "destination: admin@h\nrule: none (pass-through)\nentry: none\n" (exit 9 and "rule: none" before 2.1) |
     | config: one rule (line 1) match = "admin@h", entry = "nosuch"                    | 3      | "destination: admin@h\nrule: <P>:1 admin@h\nentry: nosuch\nhost check: each password prompt\nbackend: test\nentry status: not found\n" |
     | config: one rule (line 1) admin@h -> router; fake backend locked, unlock cancelled | 4      | "destination: admin@h\nrule: <P>:1 admin@h\nentry: router\nhost check: each password prompt\nbackend: test\nentry status: locked\n"  |
     | config: one rule (line 1) admin@h -> router; fake backend unavailable             | 5      | "destination: admin@h\nrule: <P>:1 admin@h\nentry: router\nhost check: each password prompt\nbackend: test\nentry status: unavailable\n" |
@@ -1826,7 +1958,7 @@ Scenario SC-135: Generic mode releases only to bound destinations, as the README
   And the fake-ssh for admin@evil.example records the answer "orig-answer", and nothing recorded for it contains "canary-7f3a9c"
   And the askpass stderr contains "ssh-pass: entry 'router' is not bound to admin@evil.example; prompt delegated", and the fake backend read count = 1
 
-Scenario Outline SC-136: Undeterminable destination (FR-146, FR-147, BR-32 d, BR-34, E-61)
+Scenario Outline SC-136: Undeterminable destination (FR-146, FR-147, BR-27 e, BR-32 d, BR-34, E-61, E-69)
   Given SSH_PASS_ORIG_ASKPASS points to orig-askpass, the config file holds the rule match = "*", entry = "router", and <condition>
   When the operator runs "ssh-pass --pass router -- ssh-runner <runner options> admin@h" and fake-ssh asks "admin@h's password: "
   Then fake-ssh records the answer "orig-answer", the askpass stderr contains "ssh-pass: cannot determine the destination of ssh process " and <cause>, and the fake backend read count = 0
@@ -1836,6 +1968,7 @@ Scenario Outline SC-136: Undeterminable destination (FR-146, FR-147, BR-32 d, BR
     | fake-ssh with -G sleeps 30 s                          | (none)                              | "timed out"; the askpass run ends within 7 s    |
     | (none)                                                | --unset SSH_PASS_BINDING            | "no binding data"                               |
     | (none)                                                | --set SSH_PASS_BINDING=garbage      | "invalid binding data"                          |
+    | fake-ssh with -G exits 0 and leaves out both the user and the hostname line | (none)        | "no user or hostname" (BR-27 e is a failure in the host check) |
   (Unreadable arguments of R, E-60: SC-140.)
 
 Scenario SC-137: The host check resolves R's own arguments with R's executable (FR-130, BR-27 a, BR-27 b, BR-33, C-19)
@@ -1993,11 +2126,250 @@ Scenario SC-157: A terminal answer never appears in a debug line (FR-175, FR-161
   Then askpass stdout = "pp-5d2e\n"
   And the stderr file contains "ssh-pass: debug: action: delegate: terminal" and does not contain "pp-5d2e"
 
-Scenario SC-153: The README states the generic-mode binding (FR-165, BR-37)
+Scenario SC-153: The README states mapping mode and the generic-mode binding (FR-165, BR-37; text changed in 2.1)
   Given README.md of the repository
   When its text is compared with BR-37 (line endings normalised to LF)
   Then README.md contains the text of BR-37 exactly
+  And that text names the exit statuses 6, 10 and 11 with which the `--ssh` function stops before `ssh` runs (A-46, A-47, A-50)
   And README.md contains no heading "Generic mode (`--`): trusted commands only"
+```
+
+Pass-through and the proxy form (v0.2, revision 2.1)
+```
+Scenario Outline SC-158: Pass-through starts ssh as plain ssh would be started (FR-188, FR-189, FR-191, FR-192, FR-203, FR-204, BR-40 b, c, d, A-45)
+  Given the config file holds only the rule match = "admin@other", entry = "router", the operator environment holds SSH_ASKPASS = the path of orig-askpass, SSH_ASKPASS_REQUIRE = "prefer", SSH_PASS_VERBOSE = "1" and SSH_PASS_BINDING = "stale", and fake-ssh asks "admin@h's password: " once
+  When the operator runs "ssh-pass <args>"
+  Then the connecting fake-ssh records argv[1..] = <ssh args>, an environment equal to the environment that ssh-pass was started with, the executable path that answered "ssh -V", and the PID of the started ssh-pass process
+  And fake-ssh records the answer "orig-answer", and the fake backend operation count = 0
+  And the run's stdout and stderr are empty: ssh-pass writes nothing before the exec (FR-192), and fake-ssh writes nothing to them
+  Examples:
+    | <args>                                         | <ssh args>                                       |
+    | "admin@h"                                      | ["admin@h"]                                      |
+    | "-p 2222 admin@h uptime"                       | ["-p", "2222", "admin@h", "uptime"]              |
+    | "--ssh -o NumberOfPasswordPrompts=3 admin@h"   | ["-o", "NumberOfPasswordPrompts=3", "admin@h"]   |
+
+Scenario SC-159: Pass-through does not touch a locked backend (FR-190, FR-202, BR-40 d)
+  Given the fake backend is configured to report locked with the unlock cancelled, the config file holds only the rule match = "admin@other", entry = "router", and fake-ssh is configured with no prompts
+  When the operator runs "ssh-pass admin@h"
+  Then a connecting fake-ssh is started with argv[1..] = ["admin@h"]
+  And the fake backend operation count = 0, unlock included
+
+Scenario Outline SC-160: The proxy form passes every argument to ssh (FR-186, FR-187, BR-26 f, A-48)
+  Given the config file holds only the rule match = "admin@other", entry = "router", the fake backend holds "router", fake-ssh is configured with no prompts, and SSH_PASS_ENTRY is unset
+  When the operator runs "ssh-pass --ssh <ssh args>"
+  Then fake-ssh records a -G invocation with argv[1..] = ["-G"] followed by the words of <ssh args>
+  And the connecting fake-ssh records argv[1..] = <argv> and SSH_PASS_ENTRY <entry>
+  And the fake backend delete and write counts = 0, the fake backend still holds "router", and the wrapper's stderr contains no line starting with "ssh-pass: "
+  Examples:
+    | <ssh args>         | <argv>                                                  | <entry>         |
+    | "-v admin@h"       | ["-v", "admin@h"]                                       | unset           |
+    | "-v -v admin@h"    | ["-v", "-v", "admin@h"]                                 | unset           |
+    | "--dry-run admin@h"| ["--dry-run", "admin@h"]                                | unset           |
+    | "ls"               | ["ls"]                                                  | unset           |
+    | "rm router"        | ["rm", "router"]                                        | unset           |
+    | "explain admin@h"  | ["explain", "admin@h"]                                  | unset           |
+    | "-v admin@other"   | ["-o", "NumberOfPasswordPrompts=1", "-v", "admin@other"] | = "router"     |
+  (Without --ssh, the first six rows are ssh-pass options or commands, A-48.)
+
+Scenario Outline SC-161: The proxy form never selects askpass mode (FR-01, FR-186, BR-12, A-48)
+  Given SSH_PASS_ENTRY = "router", SSH_PASS_ORIG_ASKPASS points to orig-askpass, the config file holds only the rule match = "admin@other", entry = "router", and fake-ssh is configured with no prompts
+  When the operator runs "ssh-pass <args>"
+  Then orig-askpass is not started, the connecting fake-ssh records argv[1..] = <ssh args>, and fake-ssh records <g> -G invocations
+  Examples:
+    | <args>          | <ssh args>   | <g> |
+    | "--ssh"         | []           | 0   |
+    | "--ssh myhost"  | ["myhost"]   | 1   |
+  (Compare SC-112: "ssh-pass myhost" under SSH_PASS_ENTRY runs askpass mode.)
+
+Scenario Outline SC-162: Invocations without a destination pass through (FR-188, FR-193, BR-27 e, BR-40 a, E-68, E-69, C-21)
+  Given the config file holds the rule match = "*", entry = "router", and fake-ssh is configured with no prompts
+  When the operator runs "ssh-pass --ssh <ssh args>"
+  Then the fake-ssh that replaced ssh-pass (same PID) records argv[1..] = <argv> and no SSH_PASS_ENTRY
+  And fake-ssh records <g> -G invocations, and the fake backend operation count = 0
+  Examples:
+    | <ssh args>   | <argv>               | <g> | (reason)                                          |
+    | (none)       | []                   | 0   | no ssh arguments (FR-193)                         |
+    | "-V"         | ["-V"]               | 1   | -G -V exits 0 without user and hostname lines     |
+    | "-Q cipher"  | ["-Q", "cipher"]     | 1   | -G -Q exits 0 without user and hostname lines     |
+
+Scenario Outline SC-163: Pre-flight failures never pass through (FR-195, FR-205, BR-40 e, E-09, E-71)
+  Given <setup>
+  When the operator runs "ssh-pass <options> --ssh <ssh args>"
+  Then exit status = <code>, stderr contains <text>, no connecting fake-ssh was started, and stdout has no line starting with "command:"
+  Examples:
+    | <options>   | <setup>                                                                                       | <ssh args> | <code> | <text>                                                      |
+    | (none)      | the config file holds a TOML syntax error                                                     | (none)     | 10     | "ssh-pass: <P>"                                             |
+    | (none)      | the config file holds a TOML syntax error                                                     | "admin@h"  | 10     | "ssh-pass: <P>"                                             |
+    | --dry-run   | the config file holds a TOML syntax error                                                     | "admin@h"  | 10     | "ssh-pass: <P>"                                             |
+    | (none)      | the rule match = "*", entry = "router"; fake-ssh with -G exits 255 with stderr "usage: ssh"   | "-G"       | 11     | "cannot resolve the destination with ssh -G: usage: ssh"    |
+    | --dry-run   | the rule match = "*", entry = "router"; fake-ssh with -G exits 255 with stderr "usage: ssh"   | "-G"       | 11     | "cannot resolve the destination with ssh -G: usage: ssh"    |
+    | (none)      | the rule match = "*", entry = "router"; fake-ssh with -G sleeps 30 s                          | "admin@h"  | 11     | "timed out"                                                 |
+    | (none)      | no config file; fake-ssh -V reports "OpenSSH_8.3p1"                                           | "admin@h"  | 6      | "8.4"                                                       |
+    | (none)      | no config file; no "ssh" on PATH                                                              | "admin@h"  | 6      | "ssh"                                                       |
+    | (none)      | the rule match = "admin@h", entry = "nosuch"                                                  | "admin@h"  | 3      | "nosuch"                                                    |
+    | --dry-run   | the rule match = "admin@h", entry = "nosuch"                                                  | "admin@h"  | 3      | "nosuch"                                                    |
+    | (none)      | the config file holds only default = "nosuch" (no rule)                                       | "admin@h"  | 3      | "nosuch"                                                    |
+    | --dry-run   | the config file holds only default = "nosuch" (no rule)                                       | "admin@h"  | 3      | "nosuch"                                                    |
+
+Scenario Outline SC-164: -v in pass-through (FR-158, FR-191, FR-192, BR-35 a, A-50)
+  Given <config>, fake-ssh is configured with no prompts, SSH_PASS_VERBOSE is unset in the operator environment, and <S> is the path of the fake-ssh executable on PATH
+  When the operator runs "ssh-pass -v admin@h"
+  Then the lines of the wrapper's stderr that start with "ssh-pass: debug: " start, in this order and with no other such line, with <lines>
+  And the connecting fake-ssh's environment has no SSH_PASS_VERBOSE and no SSH_ASKPASS
+  Examples:
+    | <config>                                                                    | <lines>                                                                                                                                                                                                 |
+    | the config file holds only the rule match = "admin@other", entry = "router" | "ssh-pass: debug: ssh: ", "ssh-pass: debug: config: <P>: 1 rules, no default", "ssh-pass: debug: destination: admin@h", "ssh-pass: debug: rule: none (pass-through)", "ssh-pass: debug: entry: none", "ssh-pass: debug: exec: <S> admin@h" |
+    | there is no config file                                                     | "ssh-pass: debug: ssh: ", "ssh-pass: debug: config: <P>: not found", "ssh-pass: debug: rule: none (pass-through)", "ssh-pass: debug: entry: none", "ssh-pass: debug: exec: <S> admin@h" |
+
+Scenario Outline SC-165: explain and --dry-run report pass-through (FR-151, FR-152, FR-156, FR-157, BR-36, BR-40, E-52, E-68, E-69)
+  Given the config file <P> holds at line 1 the rule match = "admin@x", entry = "router", and no default, and <S> is the path of the fake-ssh executable on PATH
+  When the operator runs "ssh-pass <args>"
+  Then exit status = 0 and stdout = <report>
+  And no connecting fake-ssh was started, and the fake backend operation count = 0
+  Examples:
+    | <args>                              | <report>                                                                                        |
+    | "explain admin@h"                   | "destination: admin@h\nrule: none (pass-through)\nentry: none\n"                                |
+    | "--dry-run admin@h"                 | "destination: admin@h\nrule: none (pass-through)\nentry: none\ncommand: <S> admin@h\n"          |
+    | "--dry-run --ssh -p 2222 admin@h"   | "destination: admin@h\nrule: none (pass-through)\nentry: none\ncommand: <S> -p 2222 admin@h\n"  |
+    | "--dry-run --ssh"                   | "rule: none (pass-through)\nentry: none\ncommand: <S>\n"                                         |
+    | "explain -V"                        | "rule: none (pass-through)\nentry: none\n"                                                      |
+
+Scenario SC-166: Without rules and default, mapping mode skips ssh -G and explain does not (FR-194, FR-150, BR-14, BR-40 a)
+  Given the config file holds only the line "# no rules", and fake-ssh is configured with no prompts
+  When the operator runs "ssh-pass admin@h", and then "ssh-pass explain admin@h"
+  Then the first run starts a connecting fake-ssh with argv[1..] = ["admin@h"], and fake-ssh records no -G invocation during the first run
+  And the second run exits 0 with stdout = "destination: admin@h\nrule: none (pass-through)\nentry: none\n", and fake-ssh records exactly one -G invocation during the second run
+
+Scenario Outline SC-167: Pass-through under a generic-mode wrapper is decided by that wrapper's binding (FR-191, FR-203, FR-204, BR-40 c, A-45, E-70)
+  Given SSH_PASS_ORIG_ASKPASS points to orig-askpass, the config file holds only the rule match = "admin@good", entry = "router", T/empty is an empty directory, and <X> is the path of the ssh-pass executable under test
+  When the operator runs "ssh-pass --pass router -- ssh-runner --exe <X> --set XDG_CONFIG_HOME=T/empty --ssh <dest>" (ssh-runner starts <X> with the arguments "--ssh <dest>"), and the fake-ssh that the inner ssh-pass replaced itself with asks "admin@good's password: "
+  Then that fake-ssh records SSH_PASS_ENTRY = "router" and SSH_ASKPASS_REQUIRE = "force" (the outer wrapper's values, unchanged) and the answer <answer>
+  And the askpass stderr <stderr>, and fake-ssh records exactly one -G invocation (the host check; the inner ssh-pass finds no config file and runs none)
+  Examples:
+    | <dest>      | <answer>        | <stderr>                                                                           |
+    | admin@good  | "canary-7f3a9c" | is empty                                                                           |
+    | admin@evil  | "orig-answer"   | contains "ssh-pass: entry 'router' is not bound to admin@evil; prompt delegated"   |
+```
+
+CIDR rules (v0.2, revision 2.1)
+```
+Scenario Outline SC-168 [unit]: CIDR matching (FR-199, FR-200, FR-206, FR-207, BR-30 d, BR-39 c, d)
+  When the CIDR rule <pattern> is matched against user <user> and hostname <hostname>
+  Then the result is <result>
+  Examples:
+    | <pattern>             | <user>  | <hostname>                   | <result> |
+    | "root@10.0.5.0/24"    | "root"  | "10.0.5.7"                   | match    |
+    | "root@10.0.5.0/24"    | "admin" | "10.0.5.7"                   | no match |
+    | "root@10.0.5.0/24"    | "Root"  | "10.0.5.7"                   | no match |
+    | "root@10.0.5.0/24"    | "root"  | "10.0.6.1"                   | no match |
+    | "root@10.0.5.0/24"    | "root"  | "10.0.5.7.attacker.example"  | no match |
+    | "*@10.0.5.0/24"       | "x"     | "10.0.5.255"                 | match    |
+    | "10.0.5.0/24"         | "x"     | "10.0.5.0"                   | match    |
+    | "10.0.5.7/32"         | "x"     | "10.0.5.7"                   | match    |
+    | "10.0.5.7/32"         | "x"     | "10.0.5.8"                   | no match |
+    | "0.0.0.0/0"           | "x"     | "192.0.2.1"                  | match    |
+    | "0.0.0.0/0"           | "x"     | "db.example"                 | no match |
+    | "2001:DB8::/32"       | "x"     | "2001:db8::7"                | match    |
+    | "2001:db8::/32"       | "x"     | "2001:DB8:0:0:0:0:0:7"       | match    |
+    | "10.0.5.0/24"         | "x"     | "::ffff:10.0.5.7"            | no match |
+    | "::ffff:10.0.5.0/120" | "x"     | "::ffff:10.0.5.7"            | match    |
+    | "::/0"                | "x"     | "2001:db8::1"                | match    |
+    | "::/0"                | "x"     | "10.0.5.7"                   | no match |
+    | "2001:db8::/33"       | "x"     | "2001:db8:7fff::1"           | match    |
+    | "2001:db8::/33"       | "x"     | "2001:db8:8000::1"           | no match |
+    | "fe80::/10"           | "x"     | "fe80::1"                    | match    |
+    | "fe80::/10"           | "x"     | "fe80::1%en0"                | no match |
+    | "10.0.5.0/24"         | "x"     | "010.0.5.7"                  | no match |
+    | "10.0.5.0/24"         | "x"     | "[10.0.5.7]"                 | no match |
+
+Scenario Outline SC-169: Invalid CIDR rules are config errors (FR-197, FR-198, FR-137, FR-138, BR-28 f, g, BR-39 a, b, E-57)
+  Given the config file holds "[[host]]" at line 1, match = <value> at line 2 and entry = "router" at line 3
+  When the operator runs "ssh-pass admin@h"
+  Then exit status = 10, stderr contains the line "ssh-pass: <P>:2: <reason>", and stderr does not contain <value>
+  And fake-ssh records no -G invocation, no connecting fake-ssh was started, and the fake backend operation count = 0
+  Examples:
+    | <value>              | <reason>                                             |
+    | "10.0.5.7/24"        | 'match' has host bits set beyond the prefix length   |
+    | "2001:db8::1/64"     | 'match' has host bits set beyond the prefix length   |
+    | "root@10.0.5.0/33"   | 'match' has an invalid prefix length                 |
+    | "10.0.5.0/"          | 'match' has an invalid prefix length                 |
+    | "10.0.5.0/024"       | 'match' has an invalid prefix length                 |
+    | "10.0.5.0/24/8"      | 'match' has an invalid prefix length                 |
+    | "2001:db8::/129"     | 'match' has an invalid prefix length                 |
+    | "10.0.5.*/24"        | 'match' is not a valid address range                 |
+    | "010.0.5.0/24"       | 'match' is not a valid address range                 |
+    | "[2001:db8::]/32"    | 'match' is not a valid address range                 |
+    | "fe80::%en0/64"      | 'match' is not a valid address range                 |
+    | "db/1"               | 'match' is not a valid address range                 |
+    | "12345::/16"         | 'match' is not a valid address range                 |
+    | "::1::/64"           | 'match' is not a valid address range                 |
+    | "1:2:3:4:5:6:7:8:9/64" | 'match' is not a valid address range               |
+    | "10.0.5.0/+24"       | 'match' has an invalid prefix length                 |
+    | "10.0.5.0/-1"        | 'match' has an invalid prefix length                 |
+
+Scenario Outline SC-170: A CIDR rule selects its entry for numeric addresses only (FR-196, FR-199, FR-200, FR-206, FR-207, BR-29, BR-39, A-53)
+  Given the fake backend holds "router" and "lan", fake-ssh is configured with no prompts, and the config file is
+    [[host]]
+    match = "root@10.0.5.0/24"
+    entry = "router"
+    [[host]]
+    match = "2001:db8:5::/48"
+    entry = "lan"
+  And fake-ssh's -G table maps the destination argument "t" to user <user> and hostname <hostname>
+  When the operator runs "ssh-pass t"
+  Then the connecting fake-ssh records <outcome>
+  Examples:
+    | <user> | <hostname>                   | <outcome>                                   | (reason)                           |
+    | "root" | "10.0.5.7"                   | SSH_PASS_ENTRY = "router"                   |                                    |
+    | "root" | "10.0.5.255"                 | SSH_PASS_ENTRY = "router"                   | last address of the range          |
+    | "Root" | "10.0.5.7"                   | no SSH_PASS_ENTRY (pass-through)            | user compared case-sensitively     |
+    | "root" | "10.0.6.1"                   | no SSH_PASS_ENTRY (pass-through)            | outside the range                  |
+    | "root" | "10.0.5.7.attacker.example"  | no SSH_PASS_ENTRY (pass-through)            | a name never matches               |
+    | "root" | "::ffff:10.0.5.7"            | no SSH_PASS_ENTRY (pass-through)            | IPv6, not IPv4                     |
+    | "bob"  | "2001:db8:5::7"              | SSH_PASS_ENTRY = "lan"                      | any user                           |
+    | "bob"  | "2001:db8:6::7"              | no SSH_PASS_ENTRY (pass-through)            | outside the range                  |
+    | "bob"  | "fe80::1%en0"                | no SSH_PASS_ENTRY (pass-through)            | zone index                         |
+
+Scenario Outline SC-171: The host check applies the same CIDR rule at the prompt (FR-168, FR-199, FR-200, BR-31, BR-32, BR-34, BR-39, A-54, E-59)
+  Given SSH_PASS_ORIG_ASKPASS points to orig-askpass, the config file holds only the rule match = "root@10.0.5.0/24", entry = "router", and fake-ssh's -G resolves "t" to user "root" and hostname "10.0.5.7" on its first invocation and to <second> from its second invocation on
+  When the operator runs "ssh-pass t" and fake-ssh asks "root@10.0.5.7's password: "
+  Then fake-ssh records SSH_PASS_BINDING = "2\nrouter\troot@10.0.5.0/24" (format version 2, DN-12), 2 -G invocations, the answer <answer>, and an askpass stderr that <stderr>
+  Examples:
+    | <second>                             | <answer>        | <stderr>                                                                                         |
+    | "root", "10.0.5.9"                   | "canary-7f3a9c" | is empty                                                                                         |
+    | "root", "10.0.6.1"                   | "orig-answer"   | contains "ssh-pass: entry 'router' is not bound to root@10.0.6.1; prompt delegated"              |
+    | "root", "10.0.5.9.attacker.example"  | "orig-answer"   | contains "ssh-pass: entry 'router' is not bound to root@10.0.5.9.attacker.example; prompt delegated" |
+
+Scenario SC-172: Generic mode binds through a CIDR rule (FR-142, FR-199, BR-31, BR-39, E-59)
+  Given SSH_PASS_ORIG_ASKPASS points to orig-askpass, and the config file holds only the rule match = "admin@10.0.5.0/24", entry = "router"
+  When the operator runs "ssh-pass --pass router -- ssh-runner admin@10.0.5.7 --next admin@10.0.6.1", and each fake-ssh asks "admin@10.0.5.7's password: "
+  Then the fake-ssh for admin@10.0.5.7 records the answer "canary-7f3a9c"
+  And the fake-ssh for admin@10.0.6.1 records the answer "orig-answer", the askpass stderr contains "ssh-pass: entry 'router' is not bound to admin@10.0.6.1; prompt delegated", and the fake backend read count = 1
+
+Scenario Outline SC-173: A CIDR rule gets no wildcard warning (FR-171, FR-172, BR-36, A-53)
+  Given the config file <P> holds at line 1 the rule match = "*@10.0.5.0/24", entry = "router", and fake-ssh's -G table maps "t" to user "admin" and hostname "10.0.5.7"
+  When the operator runs "<command>"
+  Then <stream> has the line <line> and no line containing "warning"
+  Examples:
+    | <command>                                             | <stream> | <line>                                                    |
+    | "ssh-pass explain t"                                  | stdout   | "rule: <P>:1 *@10.0.5.0/24"                               |
+    | "ssh-pass --dry-run --pass router -- scp f t:/tmp/"   | stdout   | "binding: <P>:1 *@10.0.5.0/24"                            |
+    | "ssh-pass -v t" (no prompt)                           | stderr   | "ssh-pass: debug: rule: <P>:1 *@10.0.5.0/24"              |
+
+Scenario Outline SC-174 [unit]: Binding data carries a CIDR rule unchanged, marked as format version 2 (BR-34, BR-39, DN-12, A-54)
+  When <action>
+  Then the result is <result>
+  Examples:
+    | <action>                                                                                                   | <result>                                   |
+    | the wrapper encodes the rule (match "root@10.0.5.0/24", entry "router")                                    | "2\nrouter\troot@10.0.5.0/24"              |
+    | the wrapper encodes the rules ("root@10.0.5.0/24", "router") and ("*", "other")                            | "2\nrouter\troot@10.0.5.0/24\nother\t*"    |
+    | the wrapper encodes the rule (match "root@*.lab", entry "router")                                          | "1\nrouter\troot@*.lab"                    |
+    | askpass mode parses "2\nrouter\troot@10.0.5.0/24" and looks up root@10.0.5.7                               | rule 1 names "router"                      |
+    | askpass mode parses "2\nrouter\troot@10.0.5.0/24" and looks up root@10.0.5.7.attacker.example              | no rule matches                            |
+    | askpass mode parses "2\nrouter\troot@10.0.5.7/24" and looks up root@10.0.5.7                               | invalid binding data                       |
+    | askpass mode parses "2\nrouter\t10.0.5.0/33" and looks up root@10.0.5.7                                    | invalid binding data                       |
+    | askpass mode parses "1\nrouter\troot@10.0.5.0/24" and looks up root@10.0.5.7                               | invalid binding data (CIDR rule in version 1) |
+    | askpass mode parses "3\nrouter\troot@10.0.5.0/24" and looks up root@10.0.5.7                               | invalid binding data                       |
 ```
 
 End-to-end with real OpenSSH (v0.2; NFR-11, NFR-14)
@@ -2027,6 +2399,31 @@ Scenario SC-155: Mapping mode with real OpenSSH checks the host at the prompt (F
   Given the client config file of the E2E environment (rule "*" for "router")
   When the operator runs "ssh-pass -p 2201 admin@localhost echo ok"
   Then stdout = "ok\n", exit status = 0, the sshd-pw log has exactly one "Accepted password for admin", and the fake backend read count = 1
+
+Scenario Outline SC-175: Address ranges and the no-destination outcome with the real ssh -G (C-17, C-21, BR-27 e, BR-39, A-52)
+  Given the E2E client with an ssh-pass config file <P> that holds the rules match = "admin@127.0.0.0/8" (line 1), match = "admin@::1/128" (line 4), match = "admin@10.0.0.0/8" (line 7) and match = "admin@fe80::/10" (line 10), each with entry = "router", and <lo> is the name of the client's loopback interface (`lo` on Linux, `lo0` on macOS)
+  When the operator runs "ssh-pass explain <args>"
+  Then exit status = 0 and stdout starts with <start>
+  Examples:
+    | <args>                    | <start> (printed hostname per C-21)                                       | (note)                                     |
+    | "admin@127.0.0.1"         | "destination: admin@127.0.0.1\nrule: <P>:1 admin@127.0.0.0/8\n"           |                                            |
+    | "admin@0:0:0:0:0:0:0:1"   | "destination: admin@::1\nrule: <P>:4 admin@::1/128\n"                     | normalised IPv6                            |
+    | "admin@localhost"         | "destination: admin@localhost\nrule: none (pass-through)\n"               | a name never matches                       |
+    | "admin@10.5"              | "destination: admin@10.0.0.5\nrule: <P>:7 admin@10.0.0.0/8\n"             | normalised IPv4                            |
+    | "admin@0x0a.0.5.7"        | "destination: admin@10.0.5.7\nrule: <P>:7 admin@10.0.0.0/8\n"             | hexadecimal part                           |
+    | "admin@010.0.5.7"         | macOS: "destination: admin@10.0.5.7\nrule: <P>:7 admin@10.0.0.0/8\n"; Linux: "destination: admin@8.0.5.7\nrule: none (pass-through)\n" | glibc reads a leading 0 as octal (expected, C-21) |
+    | "admin@fe80::1%<lo>"      | "destination: admin@fe80::1%<lo>\nrule: none (pass-through)\n"            | zone index: a name (BR-39 c)               |
+    | "admin@::ffff:10.0.5.7"   | "destination: admin@::ffff:10.0.5.7\nrule: none (pass-through)\n"         | IPv6 only, no IPv6 rule covers it          |
+    | "admin@10.0.5.7."         | "destination: admin@10.0.5.7.\nrule: none (pass-through)\n"               | trailing dot: a name                       |
+    | "admin@[::1]"             | "destination: admin@[::1]\nrule: none (pass-through)\n"                   | brackets: a name                           |
+    | "-V"                      | "rule: none (pass-through)\n"                                             | no destination (BR-27 e)                   |
+    | "-Q cipher"               | "rule: none (pass-through)\n"                                             | no destination (BR-27 e)                   |
+  (The matched rule decides on the hostname that ssh -G prints, which is the address ssh connects to; a platform difference changes C-21 and this table, not BR-39.)
+
+Scenario SC-176: Pass-through with real OpenSSH (FR-188, FR-189, FR-191, FR-192, BR-40)
+  Given the client config file holds only the rule match = "admin@localhost", entry = "router", and the operator environment sets SSH_ASKPASS to an askpass that prints "jump-pw-1" and SSH_ASKPASS_REQUIRE = "force"
+  When the operator runs "ssh-pass --ssh -p 2203 jumpuser@localhost true"
+  Then exit status = 0, stderr contains no line starting with "ssh-pass: ", the sshd-jump log has exactly one "Accepted password for jumpuser", and the fake backend operation count = 0
 ```
 
 ### Non-Functional Requirements
@@ -2040,20 +2437,21 @@ Scenario SC-155: Mapping mode with real OpenSSH checks the host at the prompt (F
 - NFR-08 [Must]: Target platforms: macOS 14 or later on arm64 and x86_64; Linux on x86_64 and aarch64 with glibc 2.31 or later and a Secret Service provider.
 - NFR-09 [Must]: The crate builds with stable Rust, edition 2024, minimum supported Rust version 1.85, and produces one executable named `ssh-pass`.
 - NFR-10 [Must]: ssh-pass opens no IP network sockets (D-Bus Unix-domain sockets on Linux are permitted; other bus transports are refused by FR-74 and FR-116).
-- NFR-11 [Must]: On every pull request, Linux CI runs SC-78 to SC-83, SC-142, SC-143, SC-154 and SC-155 in the E2E environment with the distribution's OpenSSH client.
-- NFR-12 [Should]: Before each release, the E2E scenarios SC-78 to SC-83, SC-142, SC-143, SC-154 and SC-155 run on the macOS development machine, with the local OpenSSH 10.6p1 client against the E2E server container.
+- NFR-11 [Must]: On every pull request, Linux CI runs SC-78 to SC-83, SC-142, SC-143, SC-154, SC-155, SC-175 and SC-176 in the E2E environment with the distribution's OpenSSH client.
+- NFR-12 [Should]: Before each release, the E2E scenarios SC-78 to SC-83, SC-142, SC-143, SC-154, SC-155, SC-175 and SC-176 run on the macOS development machine, with the local OpenSSH 10.6p1 client against the E2E server container.
 - NFR-13 [Must]: Native-backend tests run in CI on every pull request: SC-64 and SC-86 on a macOS runner with a temporary default keychain; SC-65, SC-87 and SC-99 on a Linux runner under `dbus-run-session` with `gnome-keyring-daemon --unlock --components=secrets`.
-- NFR-14 [Must]: Nightly and before each release, Linux CI builds OpenSSH 8.4p1 from source and runs SC-78 to SC-85, SC-142, SC-143, SC-154 and SC-155 with it, and runs SC-85 with the distribution's client.
+- NFR-14 [Must]: Nightly and before each release, Linux CI builds OpenSSH 8.4p1 from source and runs SC-78 to SC-85, SC-142, SC-143, SC-154, SC-155, SC-175 and SC-176 with it, and runs SC-85 with the distribution's client.
 - NFR-15 [Must]: On every pull request, Linux CI on x86_64 and aarch64 runs the NFR-04 suite together with every Linux-only test (including SC-68, SC-75, SC-91, SC-92, SC-97, SC-98, SC-101 and the Linux row of SC-46), as a non-root user with network access disabled.
 - NFR-16 [Should] (the host check at the prompt is measured by NFR-17): Mapping-mode pre-exec overhead (process start to exec of `ssh`, including `ssh -V`, the config file and `ssh -G`; backend unlocked, no operator prompt) p95 <= 200 ms over 50 consecutive runs on the macOS development machine with the native Keychain backend, a config file of 100 rules of which only the last matches, and an OpenSSH client configuration without `Match exec` and without hostname canonicalisation.
 - NFR-17 [Should]: Askpass release latency with the host check (generic mode, and mapping mode with a matched rule; process start to exit 0 after the release, including the release-record lookup, the argument read and `ssh -G`) p95 <= 200 ms over 50 consecutive runs under the conditions of NFR-16.
 - NFR-18 [Should] (including the warning check of FR-171): `explain` run time (process start to exit 0) p95 <= 200 ms over 50 consecutive runs under the conditions of NFR-16, with no unlock dialog.
+- NFR-19 [Should] (A-44; budget of NFR-16): Pass-through pre-exec overhead (process start to exec of `ssh`, including `ssh -V`, the config file and `ssh -G`; no backend access) p95 <= 200 ms over 50 consecutive runs on the macOS development machine, with a config file of 100 rules of which none matches the destination and no `default`, and an OpenSSH client configuration without `Match exec` and without hostname canonicalisation.
 
 ### Verification
 | Requirement | Method |
 |---|---|
-| FR-01 to FR-05, BR-12 | test (fake): SC-01 to SC-06, SC-103, SC-112 |
-| FR-06 to FR-18, FR-56, FR-57, FR-67, FR-103, FR-104, BR-11 | test (fake): SC-07 to SC-26, SC-88 |
+| FR-01 to FR-05, BR-12 | test (fake): SC-01 to SC-06, SC-103, SC-112, SC-161 (`--ssh` reserved) |
+| FR-06 to FR-18, FR-56, FR-57, FR-67, FR-103, FR-104, BR-11 | test (fake): SC-07 to SC-26, SC-88; pass-through exceptions of FR-08, FR-11 to FR-17, FR-56, FR-67 and BR-11: SC-114, SC-158, SC-159 |
 | FR-19 | test (unit, table-driven): SC-27 with NFR-07 fixtures |
 | FR-20 | test (fake): SC-46 to SC-48, SC-74, SC-75; test (E2E): SC-82 |
 | FR-21 to FR-24, FR-30, FR-58, FR-66, FR-105 to FR-107 | test (fake): SC-28 to SC-36, SC-49, SC-69, SC-72 (FR-105), SC-76, SC-90; test (E2E): SC-78 to SC-81, SC-83 |
@@ -2098,26 +2496,30 @@ Scenario SC-155: Mapping mode with real OpenSSH checks the host at the prompt (F
 | NFR-08, NFR-09 | demonstration (CI build matrix) |
 | NFR-10 | inspection (dependency tree, no IP socket use); test (unit, Linux): SC-92 |
 | NFR-11, NFR-13, NFR-14, NFR-15 | demonstration (CI job results) |
-| FR-120 to FR-124, BR-26, BR-38 | test (fake): SC-04, SC-109, SC-110, SC-111, SC-112, SC-114; test (unit): table of the argument forms of BR-26 |
-| FR-125 to FR-129, BR-14 (mapping, generic and explain columns), BR-27, BR-29 | test (fake): SC-110, SC-113, SC-114, SC-116 (config before `ssh -G`), SC-121, SC-125; test (E2E): SC-143 |
+| FR-120 to FR-124, FR-186, FR-187, BR-26, BR-38 | test (fake): SC-04, SC-109, SC-110, SC-111, SC-112, SC-114, SC-160 to SC-162; test (unit): table of the argument forms of BR-26, including the proxy form f |
+| FR-125, FR-126, FR-128, FR-129, BR-14 (mapping, generic and explain columns), BR-27, BR-29 | test (fake): SC-110, SC-113, SC-114, SC-116 (config before `ssh -G`), SC-121, SC-125, SC-162 (BR-27 e), SC-163 (FR-128), SC-166 (step 4 skipped); test (E2E): SC-143, SC-175 (BR-27 e) |
 | FR-130, FR-131 | test (fake): SC-122, SC-137 |
 | FR-132, FR-133 | test (fake): SC-118, SC-119, SC-139 |
-| FR-134 to FR-138, BR-25, BR-28 | test (fake): SC-114 to SC-116, SC-118, SC-120, SC-138; test (unit (design)): SC-117 |
+| FR-134 to FR-138, BR-25, BR-28 | test (fake): SC-114 to SC-116, SC-118, SC-120, SC-138, SC-169 (CIDR rows of BR-28 g); test (unit (design)): SC-117 |
 | FR-139, FR-140 | test (fake): SC-113, SC-123 |
-| FR-141 to FR-143, FR-168, BR-31, BR-34 | test (fake): SC-110, SC-123, SC-132, SC-133, SC-135, SC-138, SC-139, SC-144, SC-152; test (E2E): SC-155; test (unit): encoding round trip and rejection of malformed binding data (DN-12) |
+| FR-141 to FR-143, FR-168, BR-31, BR-34 | test (fake): SC-110, SC-123, SC-132, SC-133, SC-135, SC-138, SC-139, SC-144, SC-152, SC-171 (CIDR rule in the binding data), SC-172; test (E2E): SC-155; test (unit): encoding round trip and rejection of malformed binding data (DN-12), SC-174 (CIDR rules) |
 | FR-144 to FR-149, FR-166, FR-167, FR-184, FR-185, E-67, BR-04 g, BR-32, BR-33 | test (fake): SC-134 to SC-139, SC-144 to SC-147; test (unit (design)): SC-140, SC-156 (E-60: the arguments of a live ssh process of the same user are always readable, C-20 and DN-11, so E-60 has no deterministic integration test); test (E2E): SC-142, SC-154, SC-155; inspection: the host check completes before the release-record creation and the backend read (FR-148) |
-| BR-30 | test (unit): SC-141 |
-| FR-150 to FR-153, BR-36 | test (fake): SC-124, SC-125, SC-122 |
-| FR-154 to FR-157 | test (fake): SC-126, SC-127, SC-118, SC-149 (FR-157 with the command lookup) |
-| FR-158 to FR-164, FR-174 to FR-176, BR-35 | test (fake): SC-110 (last row), SC-128 to SC-131, SC-157 (FR-175), SC-66 (runs with `-v`); test (unit): the debug lines of a release of the 13-byte canary contain neither the canary (FR-163) nor its length (FR-174); inspection: every debug call site writes names and decisions only |
-| FR-165, BR-37 | test (documentation check): SC-153; test (fake): SC-135, SC-152 (the behaviour the text states); inspection: the `known_hosts` advice of BR-37 (A-38 e) |
+| BR-30 | test (unit): SC-141, SC-168 (d) |
+| FR-188 to FR-195, FR-202 to FR-205, BR-40, E-52, E-68 to E-71 (pass-through, revision 2.1) | test (fake): SC-114, SC-115, SC-116 (row "an empty file"), SC-120 (last row), SC-158 (FR-188, FR-189, FR-191, FR-192, FR-203, FR-204), SC-159 (FR-190, FR-202), SC-161, SC-162 (FR-193, E-68, E-69), SC-163 (FR-195, FR-205, E-71), SC-136 (E-69 in the host check), SC-164, SC-165, SC-166 (FR-194), SC-167 (E-70); test (E2E): SC-176 |
+| FR-196 to FR-200, FR-206, FR-207, BR-39 (CIDR rules, revision 2.1) | test (unit): SC-168 (FR-199, FR-200, FR-206, FR-207); test (fake): SC-169 (FR-197, FR-198), SC-170 (FR-196, FR-199, FR-200, FR-206, FR-207), SC-171 (host check), SC-172 (generic mode); test (E2E): SC-175 |
+| FR-150 to FR-153, BR-36 | test (fake): SC-124, SC-125, SC-122, SC-165, SC-166 (pass-through report) |
+| FR-154 to FR-157 | test (fake): SC-126, SC-127, SC-118, SC-149 (FR-157 with the command lookup), SC-165 (pass-through report) |
+| FR-158 to FR-164, FR-174 to FR-176, BR-35 | test (fake): SC-110 (last row), SC-128 to SC-131, SC-157 (FR-175), SC-164 (pass-through lines; FR-159, FR-160 exception), SC-66 (runs with `-v`); test (unit): the debug lines of a release of the 13-byte canary contain neither the canary (FR-163) nor its length (FR-174); inspection: every debug call site writes names and decisions only |
+| FR-165, BR-37 | test (documentation check): SC-153; test (fake): SC-135, SC-152, SC-158, SC-160, SC-170 (the behaviour the text states); inspection: the `known_hosts` advice of BR-37 (A-38 e) |
+| FR-201, BR-41 | inspection: the README covers points a. to d. of BR-41 |
 | E-62 (A-41) | inspection: no signal handler is installed before the release state; accepted residual risk (Q29) |
 | FR-169 (E-66) | test (fake): SC-131, SC-150 |
 | FR-170 | test (fake): SC-149 |
-| FR-171 to FR-173 | test (fake): SC-148 |
+| FR-171 to FR-173 | test (fake): SC-148, SC-173 (no warning for a CIDR rule) |
 | E-65 (exec failure) | test (unit (design)): SC-151 |
 | C-17 to C-20 | inspection (source reading for revision 2.0); test (E2E): SC-142, SC-143, SC-154, SC-155 (run-time re-check with both client versions, NFR-11, NFR-14) |
-| NFR-16 to NFR-18 | analysis (benchmark script, 50 runs, p95 reported) |
+| C-21 | inspection (observation with the macOS 10.6p1 client, 2026-12-12); test (E2E): SC-175 with the distribution client (NFR-11), OpenSSH 8.4p1 (NFR-14) and the macOS 10.6p1 client (NFR-12) |
+| NFR-16 to NFR-19 | analysis (benchmark script, 50 runs, p95 reported) |
 | DN-05, DN-06 (design checks, not requirements) | test (design-level, Linux, run manually with `--ignored`; needs strace and ptrace permission; not run in CI): the strace checks described in DN-05 and DN-06 |
 | NFR-12 | demonstration (release checklist run) |
 
@@ -2135,10 +2537,11 @@ These notes record mechanisms chosen while specifying the behaviour above. They 
 - DN-10 (BR-20): handlers are installed with `sigaction` and each previous action is saved; if the previous action was `SIG_IGN`, it is put back before the setup returns, and no handler stays installed for that signal. The handler blocks all signals while it runs; in BR-22 a it first sends SIGTERM to R, through the pidfd of DN-05 where one exists and otherwise with `kill`, and only while `getppid()` equals R (FR-94). It then zeroes the registered buffers, restores the ECHO flag, writes the BR-20 c line with one `write` and ends the process with `_exit` (SIGINT: 130 in BR-22 a and b, FR-72; 1 in BR-22 c, FR-90). Leaving the protected state reinstalls the saved actions. The abort blocks the four signals with `pthread_sigmask` before BR-13 a; its final `exit` discards any held signal (FR-93).
 
 - DN-11 (BR-33; verified 2026-12-11): Linux: read `/proc/<pid>/cmdline` until end of file and split it at NUL bytes; the last argument ends with a NUL. The file has mode 0444 and no ptrace-access check (`fs/proc/base.c` `get_mm_cmdline`), so the arguments of a non-dumpable process of the same user are readable; the content is empty for a process without memory (zombie). The `hidepid` mount option hides only processes of other users. macOS: `sysctl` `{CTL_KERN, KERN_PROCARGS2, pid}` with a buffer of `KERN_ARGMAX` bytes. Layout: an `int` argc; the executable path with its NUL; NUL padding; argc NUL-terminated argument strings; then environment strings (xnu `bsd/kern/kern_sysctl.c` `sysctl_procargsx`; observed on the development machine: an empty argument is a single NUL, and a process of another user or a missing PID gives `EINVAL`). The parser skips the executable path and the padding up to the first non-NUL byte, which is argv[0] (the argv[0] of ssh is never empty), then takes argc strings; fewer strings than argc is unreadable. On both platforms `getppid()` is compared with R after the read.
-- DN-12 (BR-34): encoding of `SSH_PASS_BINDING`: the character `1` (format version), then one record per rule (in mapping mode the rules up to and including the matched rule): LF, the entry name, TAB, the pattern. Entry names contain no TAB or LF (BR-02) and patterns no control character (BR-28 f), so the encoding is unambiguous. A value that does not start with `1`, a record without TAB, an entry name that violates BR-02 or a pattern that violates BR-28 f cannot be parsed. Every pattern and entry name also occurs in the config file, which is at most 65536 bytes (TOML escapes never decode to more bytes than their source), so the value is at most 65536 + 2 x 1000 + 1 bytes, below the Linux limit of 131072 bytes for one environment string.
+- DN-12 (BR-34; format version `2` added in 2.1, A-54): encoding of `SSH_PASS_BINDING`: the format version, `2` when at least one rule of the binding data is a CIDR rule (BR-39) and `1` otherwise, then one record per rule (in mapping mode the rules up to and including the matched rule): LF, the entry name, TAB, the pattern. Entry names contain no TAB or LF (BR-02) and patterns no control character (BR-28 f), so the encoding is unambiguous. A value that does not start with `1` or `2`, a version `1` value with a pattern whose host part contains `/`, a record without TAB, an entry name that violates BR-02 or a pattern that violates BR-28 f cannot be parsed. Every pattern and entry name also occurs in the config file, which is at most 65536 bytes (TOML escapes never decode to more bytes than their source), so the value is at most 65536 + 2 x 1000 + 1 bytes, below the Linux limit of 131072 bytes for one environment string. A CIDR rule is written as its unchanged `match` value; the parser applies BR-39 a and b to it, as BR-28 f does. A version `2` value without a CIDR rule is accepted (the wrapper never writes one).
 - DN-13 (BR-27): start the child with stdin opened on `/dev/null` and stdout and stderr on pipes that are read concurrently (poll) until end of file or the 5 s deadline, so that a full pipe cannot block the child; at the deadline send SIGKILL and reap the child. Keep at most 1 MiB + 1 byte of stdout and the first 4 KiB of stderr. In askpass mode the child is started after the classification and BR-04 a to f, before the release state (BR-22 a), while no secret is in memory (FR-148).
 - DN-14 (FR-169, FR-164): the Rust standard library runtime connects closed descriptors 0 to 2 to `/dev/null` before `main` on Linux and macOS and ignores SIGPIPE in ssh-pass, so a debug line written to a closed pipe returns EPIPE instead of ending the process; `std::process::Command` restores the default SIGPIPE disposition in the exec'd target. Both are behaviours of the standard library that SC-150 checks at run time; if a toolchain changes them, ssh-pass does both itself.
 - DN-15 (BR-28 a to c): open the config path with `O_RDONLY | O_NONBLOCK | O_CLOEXEC` (no `O_NOFOLLOW`, symbolic links are followed), take `fstat` of the returned descriptor for the checks of BR-28 b, and read at most 65537 bytes from the same descriptor. `ENOENT` from the open is BR-28 a. The non-blocking open keeps a FIFO at the path from blocking ssh-pass; `fstat` then reports it as not a regular file.
+- DN-16 (BR-39): parse the address before `/` with `std::net::Ipv4Addr` or `std::net::Ipv6Addr` (`FromStr`), which accept neither a zone index nor brackets, and the prefix length only after checking that it consists of 1 to 3 digits without a leading zero (Rust's integer parser alone also accepts a leading `+`); then compare as `u32` or `u128` with the mask of the prefix length. The same parser classifies the `ssh -G` hostname (BR-39 c) and, in askpass mode, decides whether a rule of the binding data is a CIDR rule, which sets the format version of DN-12 on the wrapper side and is rejected in version `1` data on the askpass side. SC-168 and SC-169 pin the leading-zero, zone, bracket and `::ffff:` rows, so a parser that differs from BR-39 fails these tests.
 
 ### Out of Scope
 - [Won't, v0.2] An option or environment variable that changes the config file location - the fixed location of BR-25 suffices (A-37).
@@ -2151,6 +2554,11 @@ These notes record mechanisms chosen while specifying the behaviour above. They 
 - [Won't, v0.2] Generic mode without `--pass` (entry selection per ssh process) - A-36.
 - [Won't, v0.2] A `--host` option for ad-hoc binding - config rules only (A-30).
 - [Won't, v0.2] More than one debug level (`-vv`) - A-25.
+- [Won't, v0.2] An option, variable or config key that turns pass-through off (exit 9 for an unmapped destination as in 2.0) - pass-through is the default without opt-in, and `explain` shows `rule: none (pass-through)` (A-44).
+- [Won't, v0.2] Interpreting OpenSSH's option grammar to find a missing destination without `ssh -G` - `ssh -G` decides (A-46).
+- [Won't, v0.2] Dispatch on argv[0] (ssh-pass installed or linked under the name `ssh`) - the shell function with `--ssh` covers this use (A-48).
+- [Won't, v0.2] Matching a CIDR rule against the addresses a name resolves to - a CIDR rule matches only the numeric address that `ssh -G` prints (A-52); ssh-pass performs no name lookups (NFR-10).
+- [Won't, v0.2] IPv6 zone indexes in CIDR rules, and IPv4-mapped IPv6 addresses matching IPv4 ranges - A-52.
 - [Won't, v0.2] Exec-adapter backends `pass`/gopass, Bitwarden (`rbw`), 1Password (`op read`), KeePassXC (`keepassxc-cli`) selected by entry URI scheme (item 13) - deferred to v0.3. BR-02 rejects `:` in names to keep this syntax free.
 - [Won't, v0.2] Answering OTP prompts (`Verification code:`) from `op` or `pass otp` (item 14) - deferred to v0.3; v0.1 delegates them to the operator.
 - [Won't, v0.2] Unlock gating with Touch ID / user presence (item 15) - nice-to-have, unscheduled.
@@ -2177,4 +2585,4 @@ These notes record mechanisms chosen while specifying the behaviour above. They 
 ### Open Questions
 None.
 
-History: Q1-Q9 (v0.1) were answered on 2026-12-11 (all defaults accepted) and are recorded as decisions A-02 to A-10. Q10-Q25 (v0.2) were answered on 2026-12-11 (all proposed defaults accepted) and are recorded as decisions A-22 to A-37. After the audit of revision 2.0 the owner accepted A-38 to A-41 as Q26 to Q29, decided F-04 as Q30 (host check in mapping mode, A-42) and decided F-01 (wildcard caveat: warn and document, A-38 h). C-07 and C-08 were checked against the OpenSSH 10.6p1 and 8.4p1 sources, and C-17 to C-20 for revision 2.0; the E2E suites (NFR-11, NFR-14) re-check them at run time. The gnome-keyring behaviour without a prompter (SC-87) is accepted with its fallback (A-17). Revision 2.0 passed the requirements audit and was approved by the owner at Gate A on 2026-12-11.
+History: Q1-Q9 (v0.1) were answered on 2026-12-11 (all defaults accepted) and are recorded as decisions A-02 to A-10. Q10-Q25 (v0.2) were answered on 2026-12-11 (all proposed defaults accepted) and are recorded as decisions A-22 to A-37. Q31-Q38 (revision 2.1: no-destination invocations, pass-through environment, version check, proxy form, skipping `ssh -G` without rules, host bits, numeric address forms, `/` in `match`) were answered by the owner on 2026-12-12 and are recorded, with the owner's feature decisions of the same day, as A-44 to A-55; C-21 was observed with the 10.6p1 client the same day. Revision 2.1 stays `draft` until Gate A. After the audit of revision 2.0 the owner accepted A-38 to A-41 as Q26 to Q29, decided F-04 as Q30 (host check in mapping mode, A-42) and decided F-01 (wildcard caveat: warn and document, A-38 h). C-07 and C-08 were checked against the OpenSSH 10.6p1 and 8.4p1 sources, and C-17 to C-20 for revision 2.0; the E2E suites (NFR-11, NFR-14) re-check them at run time. The gnome-keyring behaviour without a prompter (SC-87) is accepted with its fallback (A-17). Revision 2.0 passed the requirements audit and was approved by the owner at Gate A on 2026-12-11.
