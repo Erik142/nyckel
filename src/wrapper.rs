@@ -129,11 +129,11 @@ fn prepare_mapping(
     let ssh = preflight::check_ssh(path_var.as_deref())?;
     let config = config::load(config::location_from_env().as_deref())?;
     let destination = destination::resolve(&ssh, ssh_args)?;
-    let rule = config
+    let selection = config
         .select(&destination)
         .ok_or_else(|| config.no_entry(&destination))?;
-    preflight::check_entry_exists(&rule.entry, backend)?;
-    Ok((ssh, AskpassEnv::of_this_process(&rule.entry)?))
+    preflight::check_entry_exists(selection.entry(), backend)?;
+    Ok((ssh, AskpassEnv::of_this_process(selection.entry())?))
 }
 
 /// Replaces this process with `target`. Returns only when that fails.

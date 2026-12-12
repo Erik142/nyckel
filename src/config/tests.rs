@@ -1,5 +1,5 @@
-//! Unit tests of the thin config code. They double as the proof of spike S1: the TOML crate
-//! gives a line for every error of BR-28 g.
+//! Unit tests of the config file: location, schema diagnostics with lines (the proof of spike
+//! S1: the TOML crate gives a line for every error of BR-28 g) and entry selection.
 
 use super::*;
 
@@ -70,8 +70,8 @@ fn rules_keep_file_order_and_the_first_exact_match_wins() {
     let admin = config.select(&destination("admin", "h")).unwrap();
     let root = config.select(&destination("root", "h")).unwrap();
 
-    assert_eq!(admin.entry.as_str(), "first");
-    assert_eq!(root.entry.as_str(), "third");
+    assert_eq!(admin.entry().as_str(), "first");
+    assert_eq!(root.entry().as_str(), "third");
     assert_eq!(config.select(&destination("bob", "h")), None);
 }
 
@@ -100,18 +100,35 @@ fn a_file_is_read_from_disk() {
 }
 
 #[test]
-fn a_path_that_cannot_be_read_is_a_config_error_without_a_line() {
+fn a_path_that_cannot_be_opened_is_a_config_error_without_a_line() {
     let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("plain");
+    std::fs::write(&file, "").unwrap();
+    // A file in the middle of the path: ENOTDIR, not "does not exist".
+    let path = file.join("config.toml");
 
-    let failure = load(Some(dir.path())).unwrap_err();
+    let failure = load(Some(&path)).unwrap_err();
 
     assert_eq!(failure.code, code::CONFIG_ERROR);
     assert!(
         failure
             .message
-            .starts_with(&format!("{}: cannot read: ", dir.path().display())),
+            .starts_with(&format!("{}: cannot read: ", path.display())),
         "{}",
         failure.message
+    );
+}
+
+#[test]
+fn a_directory_is_not_a_regular_file() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let failure = load(Some(dir.path())).unwrap_err();
+
+    assert_eq!(failure.code, code::CONFIG_ERROR);
+    assert_eq!(
+        failure.message,
+        format!("{}: not a regular file", dir.path().display())
     );
 }
 
@@ -264,4 +281,70 @@ fn no_entry_messages_follow_e52() {
         assert_eq!(failure.code, code::NO_ENTRY_FOR_DESTINATION);
         assert_eq!(failure.message, expected);
     }
+}
+
+fn rule_entries(rules: &[Rule]) -> Vec<(&str, &str)> {
+    rules
+        .iter()
+        .map(|r| (r.pattern(), r.entry.as_str()))
+        .collect()
+}
+
+const TWO_RULES_AND_DEFAULT: &str = "default = \"fallback\"\n\
+    [[host]]\nmatch = \"admin@evil\"\nentry = \"other\"\n\
+    [[host]]\nmatch = \"*.lan\"\nentry = \"lan\"\n";
+
+#[test]
+fn selection_prefers_the_first_matching_rule_over_the_default() {
+    let config = parse_text(TWO_RULES_AND_DEFAULT).unwrap();
+
+    let selection = config.select(&destination("bob", "sw1.LAN")).unwrap();
+
+    assert!(matches!(selection, Selection::Rule { index: 1, .. }));
+    assert_eq!(selection.entry().as_str(), "lan");
+}
+
+#[test]
+fn selection_falls_back_to_the_default_entry() {
+    let config = parse_text(TWO_RULES_AND_DEFAULT).unwrap();
+
+    let selection = config.select(&destination("bob", "elsewhere")).unwrap();
+
+    assert!(matches!(selection, Selection::Default(_)));
+    assert_eq!(selection.entry().as_str(), "fallback");
+}
+
+#[test]
+fn selection_is_none_without_a_match_and_without_a_default() {
+    let config = parse_text("[[host]]\nmatch = \"h\"\nentry = \"r\"\n").unwrap();
+
+    assert_eq!(config.select(&destination("u", "other")), None);
+}
+
+#[test]
+fn binding_rules_run_from_the_first_rule_through_the_matched_one() {
+    let config = parse_text(TWO_RULES_AND_DEFAULT).unwrap();
+    let matched = config.select(&destination("bob", "sw1.lan")).unwrap();
+    let first = config.select(&destination("admin", "evil")).unwrap();
+    let default = config.select(&destination("bob", "elsewhere")).unwrap();
+
+    assert_eq!(
+        rule_entries(config.rules_through(&matched)),
+        [("admin@evil", "other"), ("*.lan", "lan")]
+    );
+    assert_eq!(
+        rule_entries(config.rules_through(&first)),
+        [("admin@evil", "other")]
+    );
+    assert_eq!(config.rules_through(&default), []);
+    assert_eq!(config.rules().len(), 2);
+}
+
+#[test]
+fn a_file_without_hosts_and_with_a_default_selects_the_default() {
+    let config = parse_text("default = \"router\"\n").unwrap();
+
+    let selection = config.select(&destination("u", "h")).unwrap();
+
+    assert_eq!(selection.entry().as_str(), "router");
 }
