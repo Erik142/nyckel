@@ -36,6 +36,12 @@
 //! - `FAKE_OP_READ_HOLD=1`: after the output, starts a `sleep` that inherits stdout (and nothing
 //!   else), records its PID in `holder_pid`, and exits 0: stdout never reaches end of file.
 //!
+//! Knobs for the signal tests (SC-185; one self-contained block, `hold_midway`):
+//! - `FAKE_OP_READ_PARTIAL_WAIT`: path of a file; after the value has been written to stdout
+//!   and flushed (no end of file) and the reader has taken it all out of the pipe, records
+//!   `read_partial` and waits until the file exists. When the reader has not drained the pipe
+//!   within 5 s the process fails with "the reader did not drain the pipe".
+//!
 //! After the output the record `read_end` holds `done`; it is missing when the process was
 //! killed or its write failed.
 //!
@@ -225,9 +231,58 @@ fn start_holder(dir: &Path) -> Result<(), String> {
         .map_err(failed("record the holder"))
 }
 
+/// Signal-test block: gives a reader that is killed midway a secret in its buffer. Does nothing without `FAKE_OP_READ_PARTIAL_WAIT`.
+/// Bytes written to stdout that its reader has not taken yet.
+fn unread_on_stdout() -> usize {
+    #[cfg(target_os = "linux")]
+    {
+        let mut count: libc::c_int = 0;
+        // SAFETY: FIONREAD stores one int through the pointer.
+        unsafe { libc::ioctl(1, libc::FIONREAD, &mut count) };
+        usize::try_from(count).unwrap_or(0)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // SAFETY: an all-zero `stat` is valid; `fstat` fills it in.
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `stat` is a valid out-pointer.
+        unsafe { libc::fstat(1, &mut stat) };
+        usize::try_from(stat.st_size).unwrap_or(0)
+    }
+}
+
+fn wait_until_drained() -> Result<(), String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while unread_on_stdout() > 0 {
+        if std::time::Instant::now() >= deadline {
+            return Err("the reader did not drain the pipe".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(POLL_MS));
+    }
+    Ok(())
+}
+
+fn hold_midway(dir: &Path, value: &[u8]) -> Result<(), String> {
+    let Some(go) = env::var_os("FAKE_OP_READ_PARTIAL_WAIT") else {
+        return Ok(());
+    };
+    let mut stdout = std::io::stdout();
+    stdout
+        .write_all(value)
+        .and_then(|()| stdout.flush())
+        .map_err(failed("write the value"))?;
+    wait_until_drained()?;
+    support::write_record(dir, "read_partial", "1").map_err(failed("record the hold"))?;
+    while !Path::new(&go).exists() {
+        std::thread::sleep(std::time::Duration::from_millis(POLL_MS));
+    }
+    Ok(())
+}
+
 fn read(dir: &Path, reference: &OsString) -> Result<(), String> {
     read_prelude()?;
     let value = read_output(reference)?;
+    hold_midway(dir, &value)?;
     let mut stdout = std::io::stdout();
     // The write error of a reader that has gone is kept for later: with LINGER the process
     // goes on regardless (Rust ignores SIGPIPE), so only a SIGKILL can end it.

@@ -12,6 +12,9 @@ use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, 
 
 use zeroize::Zeroize;
 
+mod op_child;
+pub use op_child::spawn_watched;
+
 /// Longest answer ssh accepts from askpass (C-07) plus the LF that ends it.
 pub const LINE_CAPACITY: usize = 1024;
 /// Registered buffers that can be live at once. Production needs two (the answers of
@@ -310,6 +313,8 @@ fn replace_handler(signal: libc::c_int) -> io::Result<Option<libc::sigaction>> {
 }
 
 extern "C" fn on_signal(signal: libc::c_int) {
+    // An `op read` child ends first, so none outlives us (FR-234, DN-17).
+    op_child::kill_and_wait();
     terminate_requester();
     zero_registered_regions();
     restore_echo();

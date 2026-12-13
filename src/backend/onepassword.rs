@@ -16,6 +16,7 @@ use std::time::Duration;
 use zeroize::Zeroize;
 
 use crate::display::display_one_line;
+use crate::process_guard::spawn_watched;
 use child::{OnFull, Outcome, Target, drive, kill_and_reap};
 
 mod child;
@@ -188,8 +189,7 @@ fn run_read(
     reference: &str,
     timeout: Duration,
 ) -> Result<usize, ReadError> {
-    let mut child = command(op, &["read", "--no-newline", reference])
-        .spawn()
+    let (mut child, _watch) = spawn_watched(&mut command(op, &["read", "--no-newline", reference]))
         .map_err(ReadError::Start)?;
     let driven = drive(&mut child, buffer, OnFull::Stop, timeout)
         .inspect_err(|_| kill_and_reap(&mut child, Target::Process))

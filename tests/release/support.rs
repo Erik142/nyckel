@@ -64,6 +64,22 @@ pub fn self_bound(sandbox: &Sandbox, program: &str, prompts: &str) -> Command {
     cmd
 }
 
+/// Gives the process started from `cmd` (and so every process below it) the default action for
+/// the four handled signals, whatever the test runner inherited. A runner started in the
+/// background has SIGINT and SIGQUIT ignored, and ssh-pass leaves an ignored signal alone.
+pub fn default_dispositions(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: the closure calls `signal`, which is async-signal-safe, and nothing else.
+    unsafe {
+        cmd.pre_exec(|| {
+            for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM, libc::SIGQUIT] {
+                libc::signal(signal, libc::SIG_DFL);
+            }
+            Ok(())
+        });
+    }
+}
+
 /// Names of the release records.
 pub fn record_names(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir)
