@@ -100,3 +100,40 @@ fn sc189_references_differing_in_case_are_different_entries() {
     assert_eq!(sandbox.op_invocations(), Vec::<String>::new());
     assert_eq!(sandbox.fake_store().total_operations(), 0);
 }
+
+// SC-147 with a reference, E-59 beats E-18: an invalid reference in SSH_PASS_ENTRY fails the host
+// check, so the prompt is delegated and neither `op` nor the backend is asked for a secret
+#[test]
+fn an_invalid_reference_as_ssh_pass_entry_is_delegated_not_aborted() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(&format!(
+        "[[host]]\nmatch = \"*\"\nentry = \"{REFERENCE}\"\n"
+    ));
+    let orig = install_orig_askpass(&sandbox);
+    let invalid = "op://Infra/router";
+    let entry = format!("SSH_PASS_ENTRY={invalid}");
+    let mut cmd = sandbox.ssh_pass(&[
+        "--pass",
+        REFERENCE,
+        "--",
+        "ssh-runner",
+        "--set",
+        &entry,
+        "admin@h",
+    ]);
+    cmd.env("SSH_ASKPASS", orig)
+        .env("FAKE_SSH_PROMPT", "admin@h's password: ");
+
+    let output = sandbox.run(&mut cmd);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    let stderr = stderr_of(&output);
+    assert!(
+        stderr.contains(&not_bound_line(invalid, "admin@h")),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("aborting connection"), "{stderr}");
+    assert_eq!(sandbox.record("askpass_stdout"), ORIG_ANSWER);
+    assert_eq!(sandbox.op_invocations(), ["version"]);
+    assert_eq!(sandbox.fake_store().total_operations(), 0);
+}

@@ -14,7 +14,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::op_guard::{check_other_ssh_pass, check_path, check_test_backend_build, path_values};
+use common::op_guard::{
+    check_other_ssh_pass, check_path, check_test_backend_build, clear_env, path_values,
+};
 use common::{FAKE_OP_EXE, SSH_RUNNER_EXE, Sandbox, run};
 use tempfile::TempDir;
 
@@ -218,14 +220,13 @@ fn a_command_without_a_path_is_checked_with_the_inherited_one() {
     let inherited = OsString::from("/opt/homebrew/bin:/usr/bin");
     let inheriting = Command::new("/usr/bin/true");
     let mut cleared = Command::new("/usr/bin/true");
-    cleared.env_clear();
+    clear_env(&mut cleared);
     let mut removed = Command::new("/usr/bin/true");
     removed.env_remove("PATH");
     let mut cleared_with_path = Command::new("/usr/bin/true");
-    cleared_with_path.env_clear().env("PATH", "/usr/bin");
+    clear_env(&mut cleared_with_path).env("PATH", "/usr/bin");
     let mut later_path = Command::new("/usr/bin/true");
-    later_path
-        .env_clear()
+    clear_env(&mut later_path)
         .env("PATH", "/usr/bin")
         .env("PATH", "/bin");
 
@@ -286,7 +287,7 @@ fn another_ssh_pass_executable_must_start_with_a_cleared_environment() {
     let mut inheriting = Command::new("/some/release/ssh-pass");
     inheriting.arg("x");
     let mut cleared = Command::new("/some/release/ssh-pass");
-    cleared.env_clear();
+    clear_env(&mut cleared);
 
     assert!(
         check_other_ssh_pass(&inheriting)
@@ -297,11 +298,34 @@ fn another_ssh_pass_executable_must_start_with_a_cleared_environment() {
     assert_eq!(check_other_ssh_pass(&Command::new("/usr/bin/true")), Ok(()));
 }
 
+// F6a: "cleared" is recorded by `clear_env`, not read from the Debug text; a bare `env_clear`
+// is not trusted, and the record never reaches the child.
+#[test]
+fn only_the_guarded_clear_counts_as_a_cleared_environment() {
+    let mut bare = Command::new("/some/release/ssh-pass");
+    bare.env_clear();
+    let mut recorded = Command::new("/some/release/ssh-pass");
+    clear_env(&mut recorded);
+
+    assert!(check_other_ssh_pass(&bare).is_err());
+    assert_eq!(check_other_ssh_pass(&recorded), Ok(()));
+}
+
+#[test]
+fn the_clear_record_is_not_passed_to_the_child() {
+    let mut cmd = Command::new("/usr/bin/env");
+    clear_env(&mut cmd);
+
+    let output = run(&mut cmd);
+
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+}
+
 // B2: structural check. A raw start must go through `common::guarded` (or `run`/`Pty`), except
 // in the files below, which start system tools only (`pgrep`, `ps`, `cargo`) or have their own
 // harness. Entries are paths relative to `tests/`, matched exactly; an entry ending in `/` covers
 // that directory.
-const RAW_START_ALLOWED: [&str; 16] = [
+const RAW_START_ALLOWED: [&str; 14] = [
     "op_guard_selftest.rs",
     "common/pty.rs",            // `Pty::spawn` calls the guard itself
     "common/runner.rs",         // the guarded runner's own spawn
@@ -309,8 +333,6 @@ const RAW_START_ALLOWED: [&str; 16] = [
     "common/secret_service_session.rs",
     "native_keychain.rs",
     "native_secret_service.rs",
-    "e2e.rs",               // E2E harness, V3-T8
-    "e2e_common/",          // E2E harness, V3-T8
     "destination.rs",       // pgrep
     "hostcheck_generic.rs", // pgrep
     "wrapper_preflight.rs", // ps

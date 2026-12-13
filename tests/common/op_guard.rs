@@ -65,9 +65,22 @@ pub fn check_path(path: &OsStr, roots: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `env_clear` was called on `cmd`; std offers no getter, but `Debug` shows `env -i`.
+/// Variable that `clear_env` sets and `assert_startable` removes again before the start. std has
+/// no getter for `env_clear`, so the harness records "cleared" in the command's own explicit
+/// environment, which `Command::get_envs` does expose; the child never sees it.
+pub const CLEARED_MARKER: &str = "SSH_PASS_HARNESS_ENV_CLEARED";
+
+/// `env_clear` that the guard can see. Every harness builder that clears the environment calls
+/// this; a bare `env_clear` is not recognised, so the guard stays on the safe side. The record is
+/// consumed by the first guarded start (removing a variable from a cleared environment drops its
+/// entry), so a `Command` started a second time must be cleared again with `clear_env`.
+pub fn clear_env(cmd: &mut Command) -> &mut Command {
+    cmd.env_clear().env(CLEARED_MARKER, "1")
+}
+
+/// Whether `clear_env` was called on `cmd` and no guarded start has consumed the record yet.
 fn is_cleared(cmd: &Command) -> bool {
-    format!("{cmd:?}").contains("env -i ")
+    cmd.get_envs().any(|(name, _)| name == CLEARED_MARKER)
 }
 
 /// Every `PATH` value the started process would see or be given (NFR-21): its own explicit
@@ -131,7 +144,15 @@ pub fn assert_path(path: &OsStr) {
 
 /// Fails the test, before anything is started, when `cmd` could reach a real `op` or the
 /// operator's keychain. Call it at the moment of the start, so a later `.env("PATH", ..)` counts.
-pub fn assert_startable(cmd: &Command) {
+pub fn assert_startable(cmd: &mut Command) {
+    check_startable(cmd);
+    // On a cleared environment this removal leaves nothing behind for the child.
+    if is_cleared(cmd) {
+        cmd.env_remove(CLEARED_MARKER);
+    }
+}
+
+fn check_startable(cmd: &Command) {
     let inherited = std::env::var_os("PATH");
     for value in path_values(cmd, inherited.as_deref()) {
         assert_path(&value);

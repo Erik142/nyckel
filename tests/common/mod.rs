@@ -12,6 +12,7 @@
 
 pub mod canary;
 pub mod fake_store;
+pub mod op_audit;
 pub mod op_guard;
 pub mod pty;
 pub mod runner;
@@ -222,7 +223,7 @@ impl Sandbox {
         let path = format!("{}:/usr/bin:/bin", self.bin_dir().display());
         // The default PATH is checked like every other one (SC-201).
         op_guard::assert_path(OsStr::new(&path));
-        cmd.env_clear()
+        op_guard::clear_env(cmd)
             .env("PATH", path)
             .env("HOME", self.home_dir())
             .env("TMPDIR", self.path("tmp"))
@@ -314,6 +315,7 @@ impl Drop for Sandbox {
         // A test that already failed reports its own failure; do not mask it.
         op_guard::unregister_sandbox(self.root.path());
         if !std::thread::panicking() {
+            op_audit::assert_allowed(&self.op_records_dir());
             self.assert_no_canary();
         }
     }

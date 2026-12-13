@@ -149,6 +149,7 @@ fn sc17_other_variables_pass_unchanged_and_no_other_name_appears() {
         .env("DISPLAY", ":0");
     let operator_names: BTreeSet<String> = cmd
         .get_envs()
+        .filter(|(name, _)| *name != common::op_guard::CLEARED_MARKER)
         .map(|(name, _)| name.to_string_lossy().into_owned())
         .collect();
 

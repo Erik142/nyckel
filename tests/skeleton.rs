@@ -245,11 +245,12 @@ fn release_build_has_only_ssh_pass_and_ignores_the_test_backend() {
 
     let state = target.path().join("state");
     fs::write(&state, "release-probe\tstate-file-secret\n").unwrap();
-    let output = run(Command::new(release_dir.join("ssh-pass"))
-        .arg("Password:")
-        .env_clear()
+    let mut release = Command::new(release_dir.join("ssh-pass"));
+    release.arg("Password:");
+    common::op_guard::clear_env(&mut release)
         .env("SSH_PASS_ENTRY", "release-probe")
-        .env("SSH_PASS_TEST_BACKEND", &state));
+        .env("SSH_PASS_TEST_BACKEND", &state);
+    let output = run(&mut release);
     assert_eq!(output.status.code(), Some(1));
     assert!(
         output.stdout.is_empty(),

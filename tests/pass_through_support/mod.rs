@@ -36,10 +36,12 @@ pub fn g_count(sandbox: &Sandbox) -> usize {
     invocations(sandbox).iter().filter(|l| *l == "G").count()
 }
 
-/// The `K=V` lines of the variables a command was given (the sandbox clears the rest), sorted.
+/// The `K=V` lines of the variables a command was given (the sandbox clears the rest), sorted;
+/// the harness's own record of the clearing is not one of them (it is removed at the start).
 pub fn env_lines(cmd: &Command) -> Vec<String> {
     let mut lines: Vec<String> = cmd
         .get_envs()
+        .filter(|(k, _)| *k != crate::common::op_guard::CLEARED_MARKER)
         .map(|(k, v)| format!("{}={}", k.to_string_lossy(), v.unwrap().to_string_lossy()))
         .collect();
     lines.sort();
