@@ -12,7 +12,7 @@ use crate::cli::{Options, Target};
 use crate::debug::DebugLog;
 use crate::display::display_one_line;
 use crate::error::{Failure, code};
-use crate::preflight::{Choice, Plan, Purpose, Route};
+use crate::preflight::{Choice, Plan, Route};
 use crate::{procinfo, selfpath};
 
 const ORIG_ASKPASS_VAR: &str = "SSH_PASS_ORIG_ASKPASS";
@@ -177,7 +177,7 @@ fn exec_plan(plan: Plan, target: Target, options: Options, log: &DebugLog) -> Fa
 /// when that fails.
 pub fn exec(options: Options, entry: &EntryName, target: Target, backend: &dyn Backend) -> Failure {
     let log = DebugLog::new(options.verbose);
-    match Plan::for_target(&target, entry, backend, &log).0 {
+    match Plan::for_exec(&target, entry, backend, &log) {
         Ok(plan) => exec_plan(plan, target, options, &log),
         Err(failure) => failure,
     }
@@ -187,7 +187,7 @@ pub fn exec(options: Options, entry: &EntryName, target: Target, backend: &dyn B
 /// process is replaced by `ssh`. Returns only when that fails.
 pub fn exec_mapping(options: Options, ssh_args: Vec<OsString>, backend: &dyn Backend) -> Failure {
     let log = DebugLog::new(options.verbose);
-    match Plan::mapping_traced(&ssh_args, Purpose::Run, backend, &log).0 {
+    match Plan::mapping_for_exec(&ssh_args, backend, &log) {
         Ok(plan) => exec_plan(plan, Target::Ssh { args: ssh_args }, options, &log),
         Err(failure) => failure,
     }

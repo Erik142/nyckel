@@ -3,9 +3,8 @@
 //! rules up to the matched one; the secret then comes from the fake `op`. The wrapper refuses
 //! a generic-mode reference that no rule names (E-58).
 //!
-//! The wrapper's pre-flight for references is not part of this task, so the wrapper still looks
-//! the reference up in the fake store: the tests seed it there with `config.entry`, which makes
-//! the pre-flight pass without any influence on the askpass side under test.
+//! The wrapper's pre-flight runs `op --version` for a reference (BR-45), so the fake `op` logs
+//! one `version` before the `read` of the askpass side under test.
 #![cfg(feature = "test-backend")]
 
 mod common;
@@ -22,11 +21,6 @@ const GOOD_PROMPT: &str = "admin@good's password: ";
 
 /// `ssh-pass --pass <entry> -- ssh-runner <destination>` with one rule `admin@good -> rule_entry`.
 fn run_generic(sandbox: &Sandbox, entry: &str, rule_entry: &str, destination: &str) -> Output {
-    sandbox
-        .fake_store()
-        .configure()
-        .entry(entry, "unused")
-        .save();
     sandbox.write_config(&format!(
         "[[host]]\nmatch = \"admin@good\"\nentry = \"{rule_entry}\"\n"
     ));
@@ -47,12 +41,17 @@ fn not_bound_line(entry: &str, destination: &str) -> String {
 #[test]
 fn sc187_a_reference_is_released_to_its_bound_host_only() {
     let rows = [
-        ("admin@good", OP_CANARY, None, ["read"].as_slice()),
+        (
+            "admin@good",
+            OP_CANARY,
+            None,
+            ["version", "read"].as_slice(),
+        ),
         (
             "admin@evil",
             "orig-answer",
             Some("admin@evil"),
-            [].as_slice(),
+            ["version"].as_slice(),
         ),
     ];
     for (destination, answer, not_bound, op_calls) in rows {

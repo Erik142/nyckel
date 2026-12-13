@@ -2,8 +2,9 @@
 //! (SC-178), and askpass reads one field through `op read --no-newline` (SC-180, SC-198, BR-44,
 //! BR-46, BR-47). `op` is always the fake `op` of the sandbox (NFR-20).
 //!
-//! The wrapper's own pre-flight for references is not in this task, so the reads are driven the
-//! way `release_*` does: a fake ssh that binds itself and has ssh-pass as `SSH_ASKPASS`.
+//! The reads are driven the way `release_*` does: a fake ssh that binds itself and has ssh-pass
+//! as `SSH_ASKPASS`, without the wrapper pre-flight. The run through the wrapper, with its
+//! `op --version` check, is in `op_preflight.rs`.
 #![cfg(feature = "test-backend")]
 
 #[path = "abort/support.rs"]

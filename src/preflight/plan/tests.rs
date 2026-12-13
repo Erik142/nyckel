@@ -1,11 +1,12 @@
 use std::cell::{Cell, RefCell};
+use std::ffi::OsStr;
 use std::fs;
 
 use tempfile::TempDir;
 
 use super::*;
 use crate::backend::{BackendError, WriteRequest};
-use crate::preflight::Version;
+use crate::preflight::{SshCheck, Version};
 use crate::secret::Secret;
 
 mod no_destination;
@@ -117,7 +118,7 @@ fn mapping_for(
     backend: &Exists,
 ) -> (Result<Plan, Failure>, Trace) {
     let log = DebugLog::new(false);
-    let mut run = Run::new(&log, env, probe);
+    let mut run = Run::new(&log, env, probe, OpCheck::Lookup);
     let planned = Plan::mapping_in(&["admin@h".into()], purpose, backend, &mut run);
     (planned, run.trace)
 }
@@ -136,7 +137,7 @@ fn chosen(plan: Plan) -> Choice {
 
 fn generic(env: &Env, probe: &FakeProbe, backend: &Exists) -> (Result<Plan, Failure>, Trace) {
     let log = DebugLog::new(false);
-    let mut run = Run::new(&log, env, probe);
+    let mut run = Run::new(&log, env, probe, OpCheck::Lookup);
     let planned = Plan::generic_in(&router(), backend, &mut run);
     (planned, run.trace)
 }
@@ -350,7 +351,7 @@ fn the_pass_plan_reports_its_three_lines_without_reading_the_config() {
     };
     let (probe, backend) = (FakeProbe::answering(), Exists::answering(true));
     let log = DebugLog::new(false);
-    let mut run = Run::new(&log, &env, &probe);
+    let mut run = Run::new(&log, &env, &probe, OpCheck::Lookup);
 
     let planned = Plan::pass_in(&router(), &backend, &mut run);
 
