@@ -111,8 +111,13 @@ fn read_reference(entry: &EntryName) -> Result<ProtectedLine, ReleaseError> {
         .ok_or_else(|| abort(ReadError::NotFound.to_string()))?;
     let mut line =
         ProtectedLine::new().map_err(|e| ReleaseError::Failed(Failure::general(e.to_string())))?;
-    let len = onepassword::read_into(line.spare(), &op, entry.as_str(), onepassword::READ_TIMEOUT)
-        .map_err(|e| abort(e.to_string()))?;
+    let len = onepassword::read_into(
+        line.spare(),
+        &op,
+        entry.as_str(),
+        onepassword::read_timeout(),
+    )
+    .map_err(|e| abort(e.to_string()))?;
     line.advance(len);
     line.finish_with_lf();
     Ok(line)
