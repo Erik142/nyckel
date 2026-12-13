@@ -22,23 +22,30 @@ const MAX_ENTRY_LEN: usize = 128;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryName(String);
 
-/// The entry name violates BR-42: BR-02 for a value that does not start with `op://`, BR-43
-/// for one that does.
-#[derive(Debug, PartialEq, Eq)]
-pub enum InvalidEntryName {
+/// Which backend serves an entry (BR-44). The one place that decides; every site that treats
+/// the two differently matches it exhaustively, so a new backend is a compile error there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The OS secret store (BR-02).
     Native,
-    Reference,
+    /// 1Password through `op` (BR-43).
+    OnePassword,
 }
+
+/// The entry name violates BR-42: BR-02 for a value that does not start with `op://`, BR-43
+/// for one that does. Holds the grammar that was applied.
+#[derive(Debug, PartialEq, Eq)]
+pub struct InvalidEntryName(pub Source);
 
 impl fmt::Display for InvalidEntryName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Native => write!(
+        match self.0 {
+            Source::Native => write!(
                 f,
                 "invalid entry name: use 1 to {MAX_ENTRY_LEN} characters from A-Z a-z 0-9 . _ @ / + -, \
                  not starting with '-'"
             ),
-            Self::Reference => onepassword::InvalidReference.fmt(f),
+            Source::OnePassword => onepassword::InvalidReference.fmt(f),
         }
     }
 }
@@ -50,14 +57,14 @@ impl EntryName {
         if onepassword::is_reference(raw) {
             return onepassword::validate_reference(raw)
                 .map(|text| Self(text.to_owned()))
-                .map_err(|_| InvalidEntryName::Reference);
+                .map_err(|_| InvalidEntryName(Source::OnePassword));
         }
         Self::parse_native(raw)
     }
 
     /// A native entry name only (BR-02), for the commands that write the native store.
     pub fn parse_native(raw: &OsStr) -> Result<Self, InvalidEntryName> {
-        let name = raw.to_str().ok_or(InvalidEntryName::Native)?;
+        let name = raw.to_str().ok_or(InvalidEntryName(Source::Native))?;
         let allowed = |c: char| c.is_ascii_alphanumeric() || ".@_/+-".contains(c);
         let valid = (1..=MAX_ENTRY_LEN).contains(&name.len())
             && !name.starts_with('-')
@@ -65,7 +72,7 @@ impl EntryName {
         if valid {
             Ok(Self(name.to_owned()))
         } else {
-            Err(InvalidEntryName::Native)
+            Err(InvalidEntryName(Source::Native))
         }
     }
 
@@ -73,9 +80,13 @@ impl EntryName {
         &self.0
     }
 
-    /// Whether the 1Password backend serves this entry (BR-44); the name alone decides.
-    pub fn is_reference(&self) -> bool {
-        onepassword::is_reference(OsStr::new(&self.0))
+    /// The backend that serves this entry (BR-44); the name alone decides.
+    pub fn source(&self) -> Source {
+        if onepassword::is_reference(OsStr::new(&self.0)) {
+            Source::OnePassword
+        } else {
+            Source::Native
+        }
     }
 }
 
@@ -202,20 +213,23 @@ mod tests {
     fn rejects_129_bytes_mixing_every_allowed_character_class() {
         let name: String = "aZ0._@/+-".chars().cycle().take(129).collect();
 
-        assert_eq!(parse(&name), Err(InvalidEntryName::Native));
+        assert_eq!(parse(&name), Err(InvalidEntryName(Source::Native)));
     }
 
     #[test]
     fn rejects_empty_too_long_and_leading_dash() {
-        assert_eq!(parse(""), Err(InvalidEntryName::Native));
-        assert_eq!(parse(&"a".repeat(129)), Err(InvalidEntryName::Native));
-        assert_eq!(parse("-router"), Err(InvalidEntryName::Native));
+        assert_eq!(parse(""), Err(InvalidEntryName(Source::Native)));
+        assert_eq!(
+            parse(&"a".repeat(129)),
+            Err(InvalidEntryName(Source::Native))
+        );
+        assert_eq!(parse("-router"), Err(InvalidEntryName(Source::Native)));
     }
 
     #[test]
     fn rejects_colon_space_and_non_ascii() {
         for bad in ["OP://x", "op:/x", "a:b", "a b", "rötuer", "a\nb"] {
-            assert_eq!(parse(bad), Err(InvalidEntryName::Native), "{bad:?}");
+            assert_eq!(parse(bad), Err(InvalidEntryName(Source::Native)), "{bad:?}");
         }
     }
 
@@ -224,7 +238,7 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
         assert_eq!(
             EntryName::parse(OsStr::from_bytes(b"a\xff")),
-            Err(InvalidEntryName::Native)
+            Err(InvalidEntryName(Source::Native))
         );
     }
 
@@ -234,15 +248,18 @@ mod tests {
         let valid = parse("op://Infra/router/password").unwrap();
 
         assert_eq!(valid.as_str(), "op://Infra/router/password");
-        assert!(valid.is_reference());
-        assert_eq!(parse("op://Infra/router"), Err(InvalidEntryName::Reference));
-        assert_eq!(parse("op://x"), Err(InvalidEntryName::Reference));
+        assert_eq!(valid.source(), Source::OnePassword);
+        assert_eq!(
+            parse("op://Infra/router"),
+            Err(InvalidEntryName(Source::OnePassword))
+        );
+        assert_eq!(parse("op://x"), Err(InvalidEntryName(Source::OnePassword)));
     }
 
     #[test]
     fn a_native_name_is_never_a_reference() {
-        assert!(!parse("router").unwrap().is_reference());
-        assert!(!parse("op").unwrap().is_reference());
+        assert_eq!(parse("router").unwrap().source(), Source::Native);
+        assert_eq!(parse("op").unwrap().source(), Source::Native);
     }
 
     #[test]
@@ -257,9 +274,12 @@ mod tests {
     fn native_parse_refuses_a_reference_with_the_native_message() {
         let raw = OsStr::new("op://Infra/router/password");
 
-        assert_eq!(EntryName::parse_native(raw), Err(InvalidEntryName::Native));
+        assert_eq!(
+            EntryName::parse_native(raw),
+            Err(InvalidEntryName(Source::Native))
+        );
         assert!(
-            InvalidEntryName::Native
+            InvalidEntryName(Source::Native)
                 .to_string()
                 .starts_with("invalid entry name: ")
         );
@@ -267,7 +287,7 @@ mod tests {
 
     #[test]
     fn reference_error_text_is_the_usage_reason_of_e72() {
-        let text = InvalidEntryName::Reference.to_string();
+        let text = InvalidEntryName(Source::OnePassword).to_string();
 
         assert!(text.starts_with("invalid 1Password reference: use op://<vault>/<item>/<field>"));
     }

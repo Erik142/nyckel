@@ -8,7 +8,7 @@ use toml_edit::{ImDocument, Item, Table};
 
 use super::pattern::{self, PatternProblem};
 use super::{MAX_MATCH_LEN, MAX_RULES, Rule};
-use crate::backend::{EntryName, InvalidEntryName};
+use crate::backend::{EntryName, InvalidEntryName, Source};
 
 /// What a valid file holds.
 pub(super) struct Parsed {
@@ -155,10 +155,10 @@ fn entry_name(item: &Item, key: &str, line: usize) -> Result<EntryName, SchemaEr
     let value = item
         .as_str()
         .ok_or_else(|| SchemaError::wrong_type(line, key))?;
-    EntryName::parse(OsStr::new(value)).map_err(|form| {
-        let kind = match form {
-            InvalidEntryName::Native => "entry name",
-            InvalidEntryName::Reference => "1Password reference",
+    EntryName::parse(OsStr::new(value)).map_err(|InvalidEntryName(source)| {
+        let kind = match source {
+            Source::Native => "entry name",
+            Source::OnePassword => "1Password reference",
         };
         SchemaError::at(line, format!("'{key}' is not a valid {kind}"))
     })

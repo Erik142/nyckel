@@ -18,6 +18,10 @@
 #[path = "../src/secret.rs"]
 mod secret;
 
+#[allow(
+    dead_code,
+    reason = "the backend module is shared whole with the binary"
+)]
 #[path = "../src/backend/mod.rs"]
 mod backend;
 #[allow(
@@ -26,19 +30,11 @@ mod backend;
 )]
 #[path = "../src/display.rs"]
 mod display;
-/// Stand-in for the signal guard, which the 1Password code in `backend` calls when it starts
-/// `op read`; these crates never read from 1Password.
-#[allow(dead_code, reason = "the backend module is shared whole")]
-mod process_guard {
-    pub fn spawn_watched(
-        command: &mut std::process::Command,
-    ) -> std::io::Result<(std::process::Child, ())> {
-        command.spawn().map(|child| (child, ()))
-    }
-}
-
 #[path = "common/keychain_guard.rs"]
 mod keychain_guard;
+#[allow(dead_code, reason = "the backend module is shared whole")]
+#[path = "common/process_guard_standin.rs"]
+mod process_guard;
 
 #[allow(
     dead_code,

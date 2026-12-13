@@ -241,8 +241,8 @@ fn start_holder(dir: &Path) -> Result<(), String> {
         .map_err(failed("record the holder"))
 }
 
-/// Signal-test block: gives a reader that is killed midway a secret in its buffer. Does nothing without `FAKE_OP_READ_PARTIAL_WAIT`.
-/// Bytes written to stdout that its reader has not taken yet.
+/// Bytes written to stdout that its reader has not taken yet (a pipe's FIONREAD on Linux, the
+/// size of the file behind stdout elsewhere).
 fn unread_on_stdout() -> usize {
     #[cfg(target_os = "linux")]
     {
@@ -272,6 +272,8 @@ fn wait_until_drained() -> Result<(), String> {
     Ok(())
 }
 
+/// Signal-test block: gives a reader that is killed midway a secret in its buffer. Does nothing
+/// without `FAKE_OP_READ_PARTIAL_WAIT`.
 fn hold_midway(dir: &Path, value: &[u8]) -> Result<(), String> {
     let Some(go) = env::var_os("FAKE_OP_READ_PARTIAL_WAIT") else {
         return Ok(());

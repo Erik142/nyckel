@@ -12,10 +12,12 @@ use crate::backend::{Backend, EntryName};
 use crate::error::{Failure, code};
 use crate::selfpath::is_executable_file;
 
+mod checked;
 mod op;
 mod plan;
 mod probe;
 
+pub use checked::Checked;
 pub use op::OpCheck;
 use op::check_op;
 #[cfg(test)]

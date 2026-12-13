@@ -27,7 +27,7 @@ fn no_ssh_arguments_pass_through_without_ssh_g_even_with_a_catch_all_rule() {
     assert!(matches!(planned.unwrap().route, Route::PassThrough));
     assert_eq!(probe.calls(), ["check_ssh"]);
     assert_eq!(trace.lines, ["rule: none (pass-through)", "entry: none"]);
-    assert!(!trace.entry_checked);
+    assert_eq!(trace.checked, None);
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn ssh_g_without_a_destination_passes_through_in_a_run_and_in_explain() {
 
         assert!(matches!(planned.unwrap().route, Route::PassThrough));
         assert_eq!(trace.lines, ["rule: none (pass-through)", "entry: none"]);
-        assert!(!trace.entry_checked);
+        assert_eq!(trace.checked, None);
     }
     assert_eq!(
         probe.calls(),

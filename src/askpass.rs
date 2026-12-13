@@ -12,7 +12,7 @@ use std::os::fd::AsFd;
 
 use crate::abort;
 use crate::backend::onepassword::{self, ReadError, ReadSpec};
-use crate::backend::{Backend, BackendError, EntryName};
+use crate::backend::{Backend, BackendError, EntryName, Source};
 use crate::binding::{self, Requester};
 use crate::classify::{Hint, PromptClass, classify};
 use crate::debug::DebugLog;
@@ -78,14 +78,16 @@ impl Release<'_> {
     /// Step 5 of BR-24: the secret and its LF in a buffer the signal handler zeroes. The form of
     /// the entry name selects the backend, once and without fallback (BR-44).
     fn read_line(&self, entry: &EntryName) -> Result<ProtectedLine, ReleaseError> {
-        if entry.is_reference() {
-            return read_reference(entry, self.log);
+        match entry.source() {
+            Source::OnePassword => read_reference(entry, self.log),
+            Source::Native => {
+                let secret = self
+                    .backend
+                    .read(entry)
+                    .map_err(|e| abort(read_failure_reason(&e)))?;
+                stage(&secret)
+            }
         }
-        let secret = self
-            .backend
-            .read(entry)
-            .map_err(|e| abort(read_failure_reason(&e)))?;
-        stage(&secret)
     }
 
     /// Step 4 of BR-24. A failed lookup counts as a failed creation (FR-184): the record cannot

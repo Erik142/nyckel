@@ -194,7 +194,7 @@ fn mapping_without_a_matching_rule_or_default_passes_through_without_a_backend_c
             "entry: none"
         ]
     );
-    assert!(!trace.entry_checked);
+    assert_eq!(trace.checked, None);
     assert_eq!(backend.asked.get(), 0);
 }
 
@@ -271,7 +271,7 @@ fn generic_mode_for_an_entry_no_rule_names_is_e58_and_names_the_entry_in_the_rep
         )
     );
     assert_eq!(trace.lines, ["rule: --pass", "entry: router"]);
-    assert!(!trace.entry_checked);
+    assert_eq!(trace.checked, None);
     assert_eq!(backend.asked.get(), 0);
     assert_eq!(
         probe.calls(),
@@ -317,7 +317,13 @@ fn mapping_reports_destination_rule_entry_and_host_check_in_that_order() {
             "host check: each password prompt".to_owned(),
         ]
     );
-    assert!(trace.entry_checked);
+    assert_eq!(
+        trace.checked,
+        Some(Checked {
+            label: "fake",
+            status: "exists"
+        })
+    );
     assert_eq!(probe.calls(), ["check_ssh", "resolve"]);
 }
 
@@ -423,6 +429,12 @@ fn a_missing_entry_is_reported_after_the_trace_is_complete() {
 
     assert_eq!(planned.unwrap_err().code, code::ENTRY_NOT_FOUND);
     assert_eq!(trace.lines.len(), 4);
-    assert!(trace.entry_checked);
+    assert_eq!(
+        trace.checked,
+        Some(Checked {
+            label: "fake",
+            status: "not found"
+        })
+    );
     assert_eq!(backend.asked.get(), 1);
 }

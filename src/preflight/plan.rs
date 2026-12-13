@@ -3,48 +3,25 @@
 //! `explain` all read it, so they cannot disagree.
 
 use std::ffi::OsString;
-use std::fmt;
 use std::path::{Path, PathBuf};
 
+use super::checked::{Checked, entry_status, op_status};
 use super::{OpCheck, check_entry_exists, check_op};
-use crate::backend::{Backend, EntryName};
+use crate::backend::onepassword;
+use crate::backend::{Backend, EntryName, Source};
 use crate::cli::Target;
 use crate::config::{self, Config, Selection, binding_data};
 use crate::debug::DebugLog;
 use crate::destination::Destination;
 use crate::display::display_one_line;
 use crate::error::{Failure, code};
+pub use host_check::HostCheck;
 use inputs::{Env, Live, Probe};
 
-/// Whether the host check runs at each password prompt (BR-36 item 6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostCheck {
-    /// A rule matched: BR-32 decides each release.
-    EachPrompt,
-    /// The default entry was used: no binding data, no host check.
-    DefaultEntry,
-    /// Plain wrapper mode with `--pass`: the requester is the wrapper itself.
-    PassOption,
-}
-
-impl fmt::Display for HostCheck {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::EachPrompt => "each password prompt",
-            Self::DefaultEntry => "none (default entry)",
-            Self::PassOption => "none (--pass)",
-        })
-    }
-}
-
-impl From<&Selection<'_>> for HostCheck {
-    fn from(selection: &Selection<'_>) -> Self {
-        match selection {
-            Selection::Rule { .. } => Self::EachPrompt,
-            Selection::Default(_) => Self::DefaultEntry,
-        }
-    }
-}
+mod host_check;
+mod inputs;
+#[cfg(test)]
+mod tests;
 
 /// The entry, host check and binding data that BR-29 (or `--pass`) picks.
 #[derive(Debug)]
@@ -86,10 +63,9 @@ pub enum Purpose {
 #[derive(Debug, Default)]
 pub struct Trace {
     pub lines: Vec<String>,
-    /// The existence check (step 5) ran, so BR-36 items 7 and 8 are known.
-    pub entry_checked: bool,
-    /// The entry is a 1Password reference: BR-36 items 7 and 8 take their 3.0 values.
-    pub one_password: bool,
+    /// The outcome of the check of step 5 (existence, or availability of `op`), so BR-36 items
+    /// 7 and 8 are known; `None` when it did not run or its failure is not reportable.
+    pub checked: Option<Checked>,
 }
 
 /// The debug log, the inputs and the trace of one pre-flight run; a line goes to both log and
@@ -133,6 +109,34 @@ impl<'a> Run<'a> {
             ssh,
             route: Route::PassThrough,
         }
+    }
+
+    /// Step 5 of BR-14: the existence check, or the availability check for a 1Password entry
+    /// (BR-45: `op` is looked up, never asked for the item, A-59). The result is recorded in the
+    /// trace also when it fails.
+    fn check_entry(&mut self, entry: &EntryName, backend: &dyn Backend) -> Result<(), Failure> {
+        type StatusOf = fn(Option<&Failure>) -> Option<&'static str>;
+        let (label, outcome, status_of) = match entry.source() {
+            Source::OnePassword => (
+                onepassword::LABEL,
+                self.op_available(),
+                op_status as StatusOf,
+            ),
+            Source::Native => (
+                backend.label(),
+                check_entry_exists(entry, backend),
+                entry_status as StatusOf,
+            ),
+        };
+        self.trace.checked =
+            status_of(outcome.as_ref().err()).map(|status| Checked { label, status });
+        outcome
+    }
+
+    fn op_available(&self) -> Result<(), Failure> {
+        let found = check_op(self.env.path.as_deref(), self.op_check)?;
+        self.log.line(&found);
+        Ok(())
     }
 
     /// Step 2 of BR-14 with its debug line.
@@ -362,22 +366,10 @@ impl Plan {
     ) -> Result<Self, Failure> {
         run.line(format!("entry: {}", choice.entry));
         run.line(format!("host check: {}", choice.host_check));
-        run.trace.entry_checked = true;
-        if choice.entry.is_reference() {
-            // BR-45: `op` is looked up, never asked for the item (A-59).
-            run.trace.one_password = true;
-            let found = check_op(run.env.path.as_deref(), run.op_check)?;
-            run.log.line(&found);
-        } else {
-            check_entry_exists(&choice.entry, backend)?;
-        }
+        run.check_entry(&choice.entry, backend)?;
         Ok(Self {
             ssh,
             route: Route::Entry(choice),
         })
     }
 }
-
-mod inputs;
-#[cfg(test)]
-mod tests;

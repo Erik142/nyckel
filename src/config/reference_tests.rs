@@ -3,6 +3,7 @@
 //! string, never normalised.
 
 use super::*;
+use crate::backend::Source;
 use crate::config::binding_data::{decode, encode, is_bound};
 
 const PATH: &str = "/cfg/config.toml";
@@ -49,10 +50,10 @@ fn a_rule_and_the_default_select_their_reference_as_the_entry() {
 
     assert!(matches!(by_rule, Selection::Rule { index: 0, .. }));
     assert_eq!(by_rule.entry().as_str(), REFERENCE);
-    assert!(by_rule.entry().is_reference());
+    assert!(by_rule.entry().source() == Source::OnePassword);
     assert!(matches!(by_default, Selection::Default(_)));
     assert_eq!(by_default.entry().as_str(), SPACED);
-    assert!(by_default.entry().is_reference());
+    assert!(by_default.entry().source() == Source::OnePassword);
 }
 
 #[test]
@@ -65,7 +66,7 @@ fn a_native_entry_next_to_a_reference_stays_native() {
     let flags: Vec<bool> = config
         .rules()
         .iter()
-        .map(|r| r.entry.is_reference())
+        .map(|r| r.entry.source() == Source::OnePassword)
         .collect();
 
     assert_eq!(flags, [false, true]);

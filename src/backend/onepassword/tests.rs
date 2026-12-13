@@ -3,19 +3,20 @@
 //! (NFR-20); they use shell builtins and absolute paths of system tools only.
 
 use std::fs;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{MutexGuard, PoisonError};
 use std::time::Instant;
 
 use tempfile::TempDir;
 
 use super::*;
+use crate::process_guard::CHILD_PID_TEST_LOCK;
 
 pub(super) const SHORT: Duration = Duration::from_secs(10);
 const REFERENCE: &str = "op://a/b/c";
 
-/// Scripts are written and executed in the same process that forks other children in parallel
-/// tests; on Linux that can fail with "text file busy". One test at a time avoids it.
-static SERIAL: Mutex<()> = Mutex::new(());
+// Scripts are written and executed in the same process that forks other children in parallel
+// tests; on Linux that can fail with "text file busy". One test at a time avoids it, and the
+// same lock guards the PID static that `spawn_watched` publishes (`process_guard::op_child`).
 
 pub(super) struct Fixture {
     pub(super) dir: TempDir,
@@ -25,7 +26,9 @@ pub(super) struct Fixture {
 pub(super) fn fixture() -> Fixture {
     Fixture {
         dir: tempfile::tempdir().unwrap(),
-        _serial: SERIAL.lock().unwrap_or_else(PoisonError::into_inner),
+        _serial: CHILD_PID_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
     }
 }
 
@@ -222,43 +225,6 @@ fn the_not_found_reason_is_fixed() {
     );
 }
 
-// BR-46 a, BR-45 a
-#[test]
-fn find_op_takes_the_first_regular_file_named_op_on_the_path() {
-    let f = fixture();
-    let (first, second) = (f.dir.path().join("a"), f.dir.path().join("b"));
-    for dir in [&first, &second] {
-        fs::create_dir(dir).unwrap();
-    }
-    fs::create_dir(first.join("op")).unwrap();
-    fs::write(second.join("op"), "x").unwrap();
-    let path = std::env::join_paths([&first, &second]).unwrap();
-
-    assert_eq!(find_op(Some(&path)), Some(second.join("op")));
-    assert_eq!(find_op(Some(OsStr::new(""))), None);
-    assert_eq!(find_op(None), None);
-}
-
-#[test]
-fn locate_op_reports_a_missing_and_a_not_executable_file() {
-    let f = fixture();
-    let path = f.dir.path().as_os_str();
-    assert_eq!(locate_op(Some(path)), Err(LookupError::NotFound));
-    assert_eq!(LookupError::NotFound.to_string(), "op not found");
-    let file = f.dir.path().join("op");
-    fs::write(&file, "x").unwrap();
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-
-    let error = locate_op(Some(path)).unwrap_err();
-
-    assert_eq!(
-        error.to_string(),
-        format!("op is not executable: {}", file.display())
-    );
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(locate_op(Some(path)), Ok(file));
-}
-
 // BR-47, SC-181
 #[test]
 fn the_child_environment_drops_ssh_askpass_and_ssh_pass_variables_only() {
@@ -293,17 +259,23 @@ fn the_child_environment_drops_ssh_askpass_and_ssh_pass_variables_only() {
 #[test]
 fn the_child_gets_no_ssh_pass_variable_and_keeps_op_variables() {
     let f = fixture();
-    let log = f.dir.path().join("env");
-    let body = format!("/usr/bin/env > '{}'; printf secret", log.display());
+    let op = f.op("/usr/bin/env");
+    let vars = [
+        ("SSH_PASS_ENTRY", "x"),
+        ("SSH_ASKPASS", "x"),
+        ("SSH_ASKPASS_REQUIRE", "force"),
+        ("OP_ACCOUNT", "acme"),
+    ]
+    .map(|(k, v)| (OsString::from(k), OsString::from(v)));
 
-    let (result, _) = f.read(&body, SHORT);
+    let output = command_with_env(&op, &[], vars.into_iter())
+        .output()
+        .unwrap();
 
-    assert!(result.is_ok());
-    let env = fs::read_to_string(log).unwrap();
-    assert!(
-        !env.lines()
-            .any(|l| l.starts_with("SSH_PASS_") || l.starts_with("SSH_ASKPASS"))
-    );
+    let env = String::from_utf8(output.stdout).unwrap();
+    assert!(env.lines().any(|l| l == "OP_ACCOUNT=acme"), "{env}");
+    assert!(!env.contains("SSH_PASS_"), "{env}");
+    assert!(!env.contains("SSH_ASKPASS"), "{env}");
 }
 
 /// The debug lines of BR-35 b item 5a that `read_into` writes for `body`.

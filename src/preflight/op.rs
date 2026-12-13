@@ -3,7 +3,7 @@
 
 use std::ffi::OsStr;
 
-use crate::backend::onepassword::{self, LookupError};
+use crate::backend::onepassword;
 use crate::display::display_one_line;
 use crate::error::{Failure, code};
 
@@ -20,24 +20,13 @@ pub enum OpCheck {
 /// <cause>` (FR-219, FR-220), the cause in display form (BR-21 h). Success returns the debug
 /// line of BR-35 a item 7a.
 pub fn check_op(path_var: Option<&OsStr>, check: OpCheck) -> Result<String, Failure> {
-    let op = onepassword::locate_op(path_var).map_err(|e| unavailable(&lookup_cause(&e)))?;
+    let op = onepassword::locate_op(path_var).map_err(|e| unavailable(&e.to_string()))?;
     let shown = display_one_line(op.as_os_str());
     match check {
         OpCheck::Lookup => Ok(format!("op: {shown}: found, not started")),
-        OpCheck::Version => onepassword::check_version(&op)
+        OpCheck::Version => onepassword::version::check_version(&op)
             .map(|version| format!("op: {shown}: version {version}"))
             .map_err(|e| unavailable(&e.to_string())),
-    }
-}
-
-/// The cause text of BR-45 a; the path is shown in display form.
-fn lookup_cause(error: &LookupError) -> String {
-    match error {
-        LookupError::NotFound => error.to_string(),
-        LookupError::NotExecutable(path) => format!(
-            "op is not executable: {}",
-            display_one_line(path.as_os_str())
-        ),
     }
 }
 

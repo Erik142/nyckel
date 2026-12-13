@@ -3,8 +3,8 @@
 
 use std::time::Instant;
 
-use super::tests::{Fixture, SHORT, fixture};
 use super::*;
+use crate::backend::onepassword::tests::{Fixture, SHORT, fixture};
 
 // BR-45 b
 #[test]

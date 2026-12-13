@@ -65,6 +65,12 @@ pub fn check_path(path: &OsStr, roots: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
+/// The refusal names `dir` as holding an `op` outside the sandbox (NFR-21).
+pub fn assert_refused_outside(reason: &str, dir: &Path) {
+    assert!(reason.contains("not inside the test sandbox"), "{reason}");
+    assert!(reason.contains(&dir.display().to_string()), "{reason}");
+}
+
 /// Variable that `clear_env` sets and `assert_startable` removes again before the start. std has
 /// no getter for `env_clear`, so the harness records "cleared" in the command's own explicit
 /// environment, which `Command::get_envs` does expose; the child never sees it.

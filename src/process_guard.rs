@@ -13,7 +13,11 @@ use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, 
 use zeroize::Zeroize;
 
 mod op_child;
+mod reap;
+#[cfg(test)]
+pub(crate) use op_child::CHILD_PID_TEST_LOCK;
 pub use op_child::spawn_watched;
+pub use reap::{POLL_STEP, REAP_WAIT};
 
 /// Longest answer ssh accepts from askpass (C-07) plus the LF that ends it.
 pub const LINE_CAPACITY: usize = 1024;

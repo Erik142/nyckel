@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::op_guard::{
-    check_other_ssh_pass, check_path, check_test_backend_build, clear_env, path_values,
+    assert_refused_outside, check_other_ssh_pass, check_path, check_test_backend_build, clear_env,
+    path_values,
 };
 use common::{FAKE_OP_EXE, SSH_RUNNER_EXE, Sandbox, run};
 use tempfile::TempDir;
@@ -147,7 +148,7 @@ fn a_symbolic_link_into_the_sandbox_that_points_out_of_it_is_refused() {
         &[fs::canonicalize(sandbox.home_dir()).unwrap()],
     );
 
-    assert!(result.is_err());
+    assert_refused_outside(&result.unwrap_err(), &link);
 }
 
 #[test]
@@ -165,12 +166,14 @@ fn a_path_without_any_op_is_accepted_whatever_it_holds() {
 fn without_a_sandbox_no_directory_that_holds_op_is_accepted() {
     let outside = outside_dir_with_op();
 
-    assert!(check_path(outside.path().as_os_str(), &[]).is_err());
+    let result = check_path(outside.path().as_os_str(), &[]);
+
+    assert_refused_outside(&result.unwrap_err(), outside.path());
 }
 
-// The real op is only looked up as a directory entry, never run.
+// Smoke test: follows the host (refused exactly when Homebrew holds an `op`, only looked up).
 #[test]
-fn homebrews_directory_is_refused_when_it_holds_an_op() {
+fn smoke_homebrews_directory_is_refused_exactly_when_it_holds_an_op() {
     let result = check_path(Path::new("/opt/homebrew/bin").as_os_str(), &[]);
 
     let holds_op = fs::symlink_metadata("/opt/homebrew/bin/op").is_ok();
@@ -196,7 +199,8 @@ fn an_executable_without_the_selector_is_not_a_test_backend_build() {
     let reason = check_test_backend_build(&plain).unwrap_err();
 
     assert!(reason.contains("not a test-backend build"), "{reason}");
-    assert!(check_test_backend_build(&dir.path().join("missing")).is_err());
+    let missing = check_test_backend_build(&dir.path().join("missing"));
+    assert!(missing.unwrap_err().contains("cannot read"));
 }
 
 // SC-205 row 4
@@ -325,12 +329,13 @@ fn the_clear_record_is_not_passed_to_the_child() {
 // in the files below, which start system tools only (`pgrep`, `ps`, `cargo`) or have their own
 // harness. Entries are paths relative to `tests/`, matched exactly; an entry ending in `/` covers
 // that directory.
-const RAW_START_ALLOWED: [&str; 14] = [
+const RAW_START_ALLOWED: [&str; 15] = [
     "op_guard_selftest.rs",
     "common/pty.rs",            // `Pty::spawn` calls the guard itself
     "common/runner.rs",         // the guarded runner's own spawn
     "common/keychain_guard.rs", // native tests, NFR-24
     "common/secret_service_session.rs",
+    "common/process_guard_standin.rs", // starts only what the backend under test hands it
     "native_keychain.rs",
     "native_secret_service.rs",
     "destination.rs",       // pgrep

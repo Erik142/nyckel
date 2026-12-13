@@ -10,13 +10,12 @@ use std::time::{Duration, Instant};
 
 use zeroize::Zeroize;
 
+use crate::process_guard::{POLL_STEP, REAP_WAIT};
+
 /// Bytes of stderr that are kept (BR-46 c); the rest is read and dropped.
 const STDERR_KEEP: usize = 4096;
 /// Chunk size for output that is discarded.
 const DISCARD_CHUNK: usize = 512;
-/// How long a killed child may take to end before it is left unreaped (BR-46 e).
-const REAP_WAIT: Duration = Duration::from_millis(2000);
-const POLL_STEP: Duration = Duration::from_millis(10);
 
 /// What happens to stdout bytes that do not fit the caller's buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

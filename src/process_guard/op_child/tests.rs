@@ -1,11 +1,7 @@
 use std::process::Command;
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use super::*;
-
-/// The PID static is shared, so these tests run one at a time.
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 fn exists(pid: libc::pid_t) -> bool {
     // SAFETY: signal 0 only checks that the PID exists.
@@ -14,7 +10,9 @@ fn exists(pid: libc::pid_t) -> bool {
 
 #[test]
 fn a_running_child_is_killed_and_reaped() {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = CHILD_PID_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let (child, _watch) = spawn_watched(Command::new("/bin/sleep").arg("60")).unwrap();
     let pid = child.id() as libc::pid_t;
     let started = Instant::now();
@@ -28,7 +26,9 @@ fn a_running_child_is_killed_and_reaped() {
 
 #[test]
 fn a_child_that_was_already_reaped_is_not_signalled() {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = CHILD_PID_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let (mut child, watch) = spawn_watched(&mut Command::new("/usr/bin/true")).unwrap();
     child.wait().unwrap();
 
@@ -42,7 +42,9 @@ fn a_child_that_was_already_reaped_is_not_signalled() {
 
 #[test]
 fn the_child_does_not_inherit_the_blocked_signals() {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = CHILD_PID_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
 
     let (mut child, _watch) = spawn_watched(Command::new("/bin/sleep").arg("30")).unwrap();
     let pid = child.id() as libc::pid_t;
@@ -74,7 +76,9 @@ extern "C" fn note_published_pid(_signal: libc::c_int) {
 
 #[test]
 fn a_signal_between_the_start_and_the_publication_waits_for_the_pid() {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = CHILD_PID_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     // SAFETY: an all-zero sigaction is valid; the handler only stores to an atomic.
     let (mut action, mut old): (libc::sigaction, libc::sigaction) =
         unsafe { (std::mem::zeroed(), std::mem::zeroed()) };

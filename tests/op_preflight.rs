@@ -183,42 +183,54 @@ fn the_wrapper_started_run_releases_the_field_after_the_version_check() {
 
 // SC-204, E-81, A-77: a handled signal while `op --version` runs
 #[test]
-fn a_signal_during_op_version_ends_ssh_pass_and_leaves_the_child() {
-    for signal in [libc::SIGTERM, libc::SIGQUIT, libc::SIGINT] {
-        let sandbox = Sandbox::new();
-        let mut cmd = pass_reference(&sandbox);
-        cmd.env("FAKE_OP_VERSION_SLEEP_MS", "3000")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        // SAFETY: the closure only calls `signal`, which is async-signal-safe.
-        unsafe {
-            cmd.pre_exec(|| {
-                // A caller that ignores these signals must not hide the disposition under test.
-                libc::signal(libc::SIGINT, libc::SIG_DFL);
-                libc::signal(libc::SIGQUIT, libc::SIG_DFL);
-                Ok(())
-            });
-        }
-        let mut ssh_pass = guarded(&mut cmd).spawn().expect("start ssh-pass");
-        let records = sandbox.op_records_dir();
-        wait_until("the op --version child", || {
-            records.join("open_fds_version").exists()
-        });
+fn sigterm_during_op_version_ends_ssh_pass_and_leaves_the_child() {
+    signal_during_op_version(libc::SIGTERM);
+}
 
-        // SAFETY: kill takes a PID and a signal number; no memory is involved.
-        let sent = unsafe { libc::kill(ssh_pass.id() as libc::pid_t, signal) };
-        let status = wait_bounded(&mut ssh_pass);
+#[test]
+fn sigquit_during_op_version_ends_ssh_pass_and_leaves_the_child() {
+    signal_during_op_version(libc::SIGQUIT);
+}
 
-        assert_eq!(sent, 0);
-        assert_eq!(status.signal(), Some(signal), "signal {signal}");
-        assert!(!target_started(&sandbox), "signal {signal}");
-        assert_eq!(sandbox.op_invocations(), ["version"], "signal {signal}");
-        // The child ends by itself: its record shows that the output was written.
-        wait_until("the op --version child to end by itself", || {
-            records.join("version_end").exists()
+#[test]
+fn sigint_during_op_version_ends_ssh_pass_and_leaves_the_child() {
+    signal_during_op_version(libc::SIGINT);
+}
+
+fn signal_during_op_version(signal: libc::c_int) {
+    let sandbox = Sandbox::new();
+    let mut cmd = pass_reference(&sandbox);
+    cmd.env("FAKE_OP_VERSION_SLEEP_MS", "3000")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: the closure only calls `signal`, which is async-signal-safe.
+    unsafe {
+        cmd.pre_exec(|| {
+            // A caller that ignores these signals must not hide the disposition under test.
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::signal(libc::SIGQUIT, libc::SIG_DFL);
+            Ok(())
         });
     }
+    let mut ssh_pass = guarded(&mut cmd).spawn().expect("start ssh-pass");
+    let records = sandbox.op_records_dir();
+    wait_until("the op --version child", || {
+        records.join("open_fds_version").exists()
+    });
+
+    // SAFETY: kill takes a PID and a signal number; no memory is involved.
+    let sent = unsafe { libc::kill(ssh_pass.id() as libc::pid_t, signal) };
+    let status = wait_bounded(&mut ssh_pass);
+
+    assert_eq!(sent, 0);
+    assert_eq!(status.signal(), Some(signal), "signal {signal}");
+    assert!(!target_started(&sandbox), "signal {signal}");
+    assert_eq!(sandbox.op_invocations(), ["version"], "signal {signal}");
+    // The child ends by itself: its record shows that the output was written.
+    wait_until("the op --version child to end by itself", || {
+        records.join("version_end").exists()
+    });
 }
 
 fn wait_bounded(child: &mut std::process::Child) -> std::process::ExitStatus {

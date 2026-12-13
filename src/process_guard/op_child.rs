@@ -7,13 +7,17 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicI32, Ordering};
 
-use super::SIGNALS;
+use super::{POLL_STEP, REAP_WAIT, SIGNALS};
 
-/// How long the handler waits for the killed child to end (BR-46 e).
-const REAP_WAIT_MS: i64 = 2000;
-const POLL_STEP_NS: libc::c_long = 10_000_000;
+/// The shared reap limits (`reap.rs`) in the units of the handler's system calls.
+const REAP_WAIT_MS: i64 = REAP_WAIT.as_millis() as i64;
+const POLL_STEP_NS: libc::c_long = POLL_STEP.subsec_nanos() as libc::c_long;
 /// PID of the running `op read` child; 0 when none.
 static CHILD_PID: AtomicI32 = AtomicI32::new(0);
+/// Every test that starts a watched child holds this, here and in `backend::onepassword`: they
+/// all share `CHILD_PID`.
+#[cfg(test)]
+pub(crate) static CHILD_PID_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Keeps the child's PID published. Dropping it withdraws the PID.
 pub struct ChildWatch(libc::pid_t);
