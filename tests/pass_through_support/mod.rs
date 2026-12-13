@@ -48,12 +48,10 @@ pub fn env_lines(cmd: &Command) -> Vec<String> {
 
 /// Runs `cmd` and returns its output and the PID of the started process.
 pub fn run_with_pid(cmd: &mut Command) -> (Output, u32) {
-    let child = cmd
-        .stdin(Stdio::null())
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    let child = crate::common::guarded(cmd).spawn().unwrap();
     let pid = child.id();
     (child.wait_with_output().unwrap(), pid)
 }

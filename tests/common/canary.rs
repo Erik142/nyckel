@@ -8,7 +8,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::CANARY;
+use super::{CANARY, OP_CANARY};
 
 /// Record files that hold the released secret by design.
 const SECRET_BEARING_RECORDS: [&str; 2] = ["askpass_stdout", "answer"];
@@ -25,8 +25,11 @@ pub struct ScanTargets<'a> {
     pub state_file: PathBuf,
 }
 
+/// Either secret: the fake backend's (`CANARY`) or the fake `op`'s (`OP_CANARY`).
 fn contains_canary(bytes: &[u8]) -> bool {
-    bytes.windows(CANARY.len()).any(|w| w == CANARY.as_bytes())
+    [CANARY, OP_CANARY]
+        .iter()
+        .any(|canary| bytes.windows(canary.len()).any(|w| w == canary.as_bytes()))
 }
 
 /// Regular files under `dir`, recursively. Directories are entered only when they are real

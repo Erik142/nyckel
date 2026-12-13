@@ -115,7 +115,7 @@ fn g_reports_a_null_device_as_stdin() {
     cmd.stdin(std::process::Stdio::null());
 
     // Not `sandbox.run`: that wires a pipe to stdin.
-    let output = cmd.output().unwrap();
+    let output = crate::common::guarded(&mut cmd).output().unwrap();
 
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(text(sandbox.record("fds_G")), "0 null\n1 pipe\n2 pipe\n");

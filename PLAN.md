@@ -932,7 +932,7 @@ Spikes: none (the spec's open `op` facts are settled by NFR-22, V3-T11).
 
 ### Tasks
 
-#### V3-T1 — Walking skeleton: reference grammar, `--pass op://...` accepted, fake `op`, askpass reads one field, PATH guard          [ ] todo
+#### V3-T1 — Walking skeleton: reference grammar, `--pass op://...` accepted, fake `op`, askpass reads one field, PATH guard          [x] done
 - Type: skeleton (with enabling harness work)
 - Requirements: FR-208, FR-211, FR-212, FR-213, FR-214, FR-221, FR-222, FR-223 (pipes), FR-224, FR-226 (success), FR-243, FR-240 (read list), BR-42, BR-43, BR-44, BR-47, BR-46 a/b/d (success path), C-23/C-24, E-72, NFR-20, NFR-21, NFR-25; scenarios SC-177, SC-178, SC-180, SC-198, SC-201, SC-205
 - Agent: rust-engineer    Priority: P0    Size: M    Parallel group: G0
@@ -1069,7 +1069,7 @@ Spikes: none (the spec's open `op` facts are settled by NFR-22, V3-T11).
 - Verification: read of the document against `src/backend/onepassword.rs`, `src/askpass.rs`, `src/process_guard.rs`; `git diff --stat` shows only the document changed
 - Gate: host    Risk/notes: none.
 
-#### V3-T10 — README section "1Password entries"          [ ] todo
+#### V3-T10 — README section "1Password entries"          [x] done
 - Type: docs
 - Requirements: FR-242, BR-48 a-g
 - Agent: docs-writer    Priority: P2    Size: S    Parallel group: G0
@@ -1130,3 +1130,5 @@ Spikes: none (the spec's open `op` facts are settled by NFR-22, V3-T11).
 (orchestrator updates checkboxes; never delete history)
 - 2026-12-13: v0.3 plan created from spec 3.0 (Gate A 2026-12-13); all V3 tasks `[ ] todo`. Awaiting plan approval (Gate B).
 - 2026-12-13: Gate B approved by the owner. Execution: T1 and T10 in parallel (disjoint files, same worktree), then T2, T3, T7; T5 after T3 (both edit testbins/fake_op.rs), T4 after T3, T6 after T5+T2; then T8, T9; T11 owner demo before Gate C.
+- 2026-12-13: V3-T10 done (qa-verifier PASS; orchestrator fixed the quoting example and exit-5 wording), commit 6029608.
+- 2026-12-13: V3-T1 done (qa-verifier CONDITIONAL -> fix loop 1 closed op-guard holes B1-B3 -> PASS; orchestrator tightened the raw-start allowlist to exact paths, N1). Notes: N2 E2E PATH must be guarded when T8 adds op:// E2E cases; pre-existing flakes fixtures_selftest ssh_g::g_records_argv (1/25-1/40, also on main) and procinfo_args default-feature failures (also on main) -> follow-ups, not v0.3.

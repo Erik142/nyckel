@@ -43,6 +43,7 @@ fn open_pair() -> (File, File) {
 impl Pty {
     /// Starts `cmd` as a session leader whose controlling terminal is the new pty.
     pub fn spawn(cmd: &mut Command) -> Self {
+        super::op_guard::assert_startable(cmd);
         let (master, slave) = open_pair();
         let stdio = |file: &File| Stdio::from(file.try_clone().expect("dup pty slave"));
         cmd.stdin(stdio(&slave))

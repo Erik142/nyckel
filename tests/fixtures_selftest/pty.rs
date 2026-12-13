@@ -8,7 +8,12 @@ use crate::common::pty::Pty;
 const WAIT: Duration = Duration::from_secs(10);
 
 fn shell(script: &str) -> Pty {
-    Pty::spawn(Command::new("/bin/sh").args(["-c", script]))
+    // Cleared environment and a system-only PATH: no `op` can be found (NFR-20).
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", script])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin");
+    Pty::spawn(&mut cmd)
 }
 
 #[test]

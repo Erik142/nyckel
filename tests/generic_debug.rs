@@ -181,7 +181,7 @@ fn sc150_closed_standard_descriptors_become_the_null_device_for_the_target() {
         });
     }
 
-    let status = cmd.status().unwrap();
+    let status = common::guarded(&mut cmd).status().unwrap();
 
     assert_eq!(status.code(), Some(0));
     let fds = String::from_utf8(sandbox.record("fds")).unwrap();

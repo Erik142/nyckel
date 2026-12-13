@@ -11,6 +11,7 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 
 use crate::abort;
+use crate::backend::onepassword::{self, ReadError};
 use crate::backend::{Backend, BackendError, EntryName};
 use crate::binding::{self, Requester};
 use crate::classify::{Hint, PromptClass, classify};
@@ -62,12 +63,7 @@ impl Release<'_> {
     fn run(&self, entry: &OsStr, out: &mut impl Write) -> Result<(), ReleaseError> {
         let entry = EntryName::parse(entry).map_err(|_| abort("invalid entry name"))?;
         self.create_record(&entry)?;
-        let secret = self
-            .backend
-            .read(&entry)
-            .map_err(|e| abort(read_failure_reason(&e)))?;
-        let line = stage(&secret)?;
-        drop(secret);
+        let line = self.read_line(&entry)?;
         out.write_all(line.as_bytes()).map_err(|e| {
             ReleaseError::Failed(Failure::general(format!(
                 "cannot write the answer to stdout: {e}"
@@ -77,6 +73,19 @@ impl Release<'_> {
 }
 
 impl Release<'_> {
+    /// Step 5 of BR-24: the secret and its LF in a buffer the signal handler zeroes. The form of
+    /// the entry name selects the backend, once and without fallback (BR-44).
+    fn read_line(&self, entry: &EntryName) -> Result<ProtectedLine, ReleaseError> {
+        if entry.is_reference() {
+            return read_reference(entry);
+        }
+        let secret = self
+            .backend
+            .read(entry)
+            .map_err(|e| abort(read_failure_reason(&e)))?;
+        stage(&secret)
+    }
+
     /// Step 4 of BR-24. A failed lookup counts as a failed creation (FR-184): the record cannot
     /// be trusted to be creatable either, and nothing is created.
     fn create_record(&self, entry: &EntryName) -> Result<(), ReleaseError> {
@@ -92,6 +101,21 @@ impl Release<'_> {
                 RecordError::Unusable(cause) => abort(format!("cannot record attempt: {cause}")),
             })
     }
+}
+
+/// The 1Password read (BR-46): `op` is found through the `PATH` of this process (BR-46 a) and
+/// writes the secret straight into the registered buffer.
+fn read_reference(entry: &EntryName) -> Result<ProtectedLine, ReleaseError> {
+    let path_var = std::env::var_os("PATH");
+    let op = onepassword::find_op(path_var.as_deref())
+        .ok_or_else(|| abort(ReadError::NotFound.to_string()))?;
+    let mut line =
+        ProtectedLine::new().map_err(|e| ReleaseError::Failed(Failure::general(e.to_string())))?;
+    let len = onepassword::read_into(line.spare(), &op, entry.as_str(), onepassword::READ_TIMEOUT)
+        .map_err(|e| abort(e.to_string()))?;
+    line.advance(len);
+    line.finish_with_lf();
+    Ok(line)
 }
 
 /// The abort reason for a failed read (E-15 to E-17).

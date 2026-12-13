@@ -190,8 +190,9 @@ fn explain_mode(options: Options, ssh_args: &[OsString]) -> Result<Mode, Failure
     })
 }
 
+/// `add`, `set` and `rm` write the native store, so they take native names only (BR-42).
 fn entry_argument(raw: &OsStr) -> Result<EntryName, Failure> {
-    EntryName::parse(raw).map_err(|e| usage_error(&e.to_string()))
+    EntryName::parse_native(raw).map_err(|e| usage_error(&e.to_string()))
 }
 
 /// `add`, `set` and `rm` take exactly one entry name, `ls` none (FR-37, FR-113). The message

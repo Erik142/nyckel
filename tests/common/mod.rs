@@ -1,5 +1,7 @@
 //! Shared test support: a sandbox with fake executables first in `PATH`, a fake-backend state
-//! file, a timeout-guarded runner, a pty harness and the canary guard.
+//! file, a timeout-guarded runner, a pty harness, the canary guard and the safety guard
+//! (`op_guard`: no test `PATH` reaches a real `op`, and ssh-pass under test is a fake-backend
+//! build).
 //!
 //! Every `Sandbox` runs the canary guard when it is dropped, so each test that uses it is
 //! checked for secret leaks (SC-66) without calling anything.
@@ -10,10 +12,12 @@
 
 pub mod canary;
 pub mod fake_store;
+pub mod op_guard;
 pub mod pty;
 pub mod runner;
 
 use std::cell::RefCell;
+use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -24,9 +28,11 @@ use tempfile::TempDir;
 #[allow(unused_imports, reason = "each test crate uses a different subset")]
 pub use fake_store::{FakeStore, StoreMode};
 #[allow(unused_imports, reason = "each test crate uses a different subset")]
-pub use runner::{run, run_for, run_with_stdin};
+pub use runner::TimedOut;
 
 pub const CANARY: &str = "canary-7f3a9c";
+/// The secret that the fake `op` serves for `op://Infra/router/password` (SC-180).
+pub const OP_CANARY: &str = "op-canary-4b1d9e";
 
 pub fn ssh_pass_exe() -> &'static str {
     env!("CARGO_BIN_EXE_ssh-pass")
@@ -36,9 +42,41 @@ pub const FAKE_SSH_EXE: &str = env!("CARGO_BIN_EXE_fake-ssh");
 pub const CHAIN_EXE: &str = env!("CARGO_BIN_EXE_chain");
 pub const SSH_RUNNER_EXE: &str = env!("CARGO_BIN_EXE_ssh-runner");
 pub const ORIG_ASKPASS_EXE: &str = env!("CARGO_BIN_EXE_orig-askpass");
+pub const FAKE_OP_EXE: &str = env!("CARGO_BIN_EXE_fake-op");
+
+/// The guard (NFR-21, NFR-25) applied to `cmd` right before a direct `.status()`, `.output()`
+/// or `.spawn()`: `common::guarded(&mut cmd).status()`. Prefer `run` where its stdin and
+/// timeout handling fit.
+pub fn guarded(cmd: &mut Command) -> &mut Command {
+    op_guard::assert_startable(cmd);
+    cmd
+}
+
+/// `runner::run`, after the safety guard (NFR-21, NFR-25) has accepted `cmd`.
+pub fn run(cmd: &mut Command) -> Output {
+    op_guard::assert_startable(cmd);
+    runner::run(cmd)
+}
+
+/// `runner::run_with_stdin`, after the safety guard.
+pub fn run_with_stdin(cmd: &mut Command, stdin_bytes: &[u8]) -> Output {
+    op_guard::assert_startable(cmd);
+    runner::run_with_stdin(cmd, stdin_bytes)
+}
+
+/// `runner::run_for`, after the safety guard.
+pub fn run_for(
+    cmd: &mut Command,
+    stdin_bytes: &[u8],
+    timeout: std::time::Duration,
+) -> Result<Output, TimedOut> {
+    op_guard::assert_startable(cmd);
+    runner::run_for(cmd, stdin_bytes, timeout)
+}
 
 /// The test executables every sandbox installs, and the file name each gets in `bin/`.
-const FAKES: [(&str, &str); 4] = [
+const FAKES: [(&str, &str); 5] = [
+    ("op", FAKE_OP_EXE),
     ("ssh", FAKE_SSH_EXE),
     ("ssh-runner", SSH_RUNNER_EXE),
     ("scp", env!("CARGO_BIN_EXE_fake-scp")),
@@ -46,10 +84,12 @@ const FAKES: [(&str, &str); 4] = [
 ];
 
 /// One test's private directories under a temporary root:
-/// - `bin/`: first in `PATH`; holds fake `ssh`, `scp`, `git` and `ssh-runner`;
-/// - `records/`: fake-ssh output, with `scp/`, `git/`, `orig/` and `child/` for the others;
+/// - `bin/`: first in `PATH`; holds fake `ssh`, `scp`, `git`, `op` and `ssh-runner`; `PATH` is
+///   `bin/:/usr/bin:/bin`, which holds no real `op` (NFR-20);
+/// - `records/`: fake-ssh output, with `scp/`, `git/`, `orig/`, `child/` and `op/` for the others;
 /// - `home/`, `tmp/`, `xdg/`, `config/`: `HOME`, `TMPDIR`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`;
-/// - `state`: the fake-backend state file (absent = preloaded `router` entry).
+/// - `state`: the fake-backend state file (absent = preloaded `router` entry);
+/// - `optable`: the items of the fake `op` (absent = the one default item, `op_table`).
 pub struct Sandbox {
     root: TempDir,
     stderr_log: RefCell<Vec<Vec<u8>>>,
@@ -64,7 +104,8 @@ impl Sandbox {
         for dir in ["bin", "home", "tmp", "xdg", "config"] {
             fs::create_dir(sandbox.path(dir)).unwrap();
         }
-        for sub in ["", "scp", "git", "orig", "child"] {
+        op_guard::register_sandbox(sandbox.root.path());
+        for sub in ["", "scp", "git", "orig", "child", "op"] {
             fs::create_dir_all(sandbox.records_dir().join(sub)).unwrap();
         }
         for (name, exe) in FAKES {
@@ -116,6 +157,36 @@ impl Sandbox {
         self.path("state")
     }
 
+    /// Where the fake `op` records its invocations (`invocations`, `argv_read`, ...).
+    pub fn op_records_dir(&self) -> PathBuf {
+        self.records_dir().join("op")
+    }
+
+    /// The items of the fake `op`: one `(reference, value)` row each. Kept outside the scanned
+    /// directories, like the fake-backend state file, because it holds secrets.
+    pub fn op_table(&self, rows: &[(&str, &str)]) {
+        let text: String = rows.iter().map(|(r, v)| format!("{r}\t{v}\n")).collect();
+        fs::write(self.path("optable"), text).unwrap();
+    }
+
+    /// Removes the fake `op` from `bin/`: `op` then resolves to nothing (SC-183 row).
+    pub fn remove_op(&self) {
+        fs::remove_file(self.bin_dir().join("op")).unwrap();
+    }
+
+    /// The kinds the fake `op` logged, one per invocation, in order (`version`, `read`,
+    /// `other`); empty when it never ran.
+    pub fn op_invocations(&self) -> Vec<String> {
+        fs::read_to_string(self.op_records_dir().join("invocations"))
+            .map(|log| log.lines().map(str::to_owned).collect())
+            .unwrap_or_default()
+    }
+
+    /// A NUL-separated record of the fake `op` (`argv_read`, `env_version`, ...) as strings.
+    pub fn op_record_list(&self, name: &str) -> Vec<String> {
+        split_nul(&read_record(&self.op_records_dir(), name))
+    }
+
     pub fn fake_store(&self) -> FakeStore {
         FakeStore::new(&self.state_file())
     }
@@ -148,15 +219,17 @@ impl Sandbox {
     /// `HOME`, `TMPDIR` (and `XDG_RUNTIME_DIR` on Linux), the fake backend and the record
     /// directories of the fake executables.
     pub fn apply_env(&self, cmd: &mut Command) {
+        let path = format!("{}:/usr/bin:/bin", self.bin_dir().display());
+        // The default PATH is checked like every other one (SC-201).
+        op_guard::assert_path(OsStr::new(&path));
         cmd.env_clear()
-            .env(
-                "PATH",
-                format!("{}:/usr/bin:/bin", self.bin_dir().display()),
-            )
+            .env("PATH", path)
             .env("HOME", self.home_dir())
             .env("TMPDIR", self.path("tmp"))
             .env("XDG_CONFIG_HOME", self.path("config"))
             .env("SSH_PASS_TEST_BACKEND", self.state_file())
+            .env("FAKE_OP_RECORD_DIR", self.op_records_dir())
+            .env("FAKE_OP_TABLE_FILE", self.path("optable"))
             .env("FAKE_SSH_RECORD_DIR", self.records_dir())
             .env(
                 "FAKE_SSH_CHILD_RECORD_DIR",
@@ -174,7 +247,7 @@ impl Sandbox {
     }
 
     /// `program` with the sandbox environment.
-    pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+    pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
         let mut cmd = Command::new(program);
         self.apply_env(&mut cmd);
         cmd
@@ -239,6 +312,7 @@ impl Sandbox {
 impl Drop for Sandbox {
     fn drop(&mut self) {
         // A test that already failed reports its own failure; do not mask it.
+        op_guard::unregister_sandbox(self.root.path());
         if !std::thread::panicking() {
             self.assert_no_canary();
         }
