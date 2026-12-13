@@ -1041,7 +1041,7 @@ Spikes: none (the spec's open `op` facts are settled by NFR-22, V3-T11).
 - Verification: `CARGO_TARGET_DIR=target/tb cargo test --features test-backend --test mgmt_reference --test mgmt_basic` plus full suite
 - Gate: host    Risk/notes: none.
 
-#### V3-T8 — E2E with real OpenSSH and fake `op`; suite-wide argument-list audit; CI wiring          [ ] todo
+#### V3-T8 — E2E with real OpenSSH and fake `op`; suite-wide argument-list audit; CI wiring          [x] done
 - Type: slice (tests)
 - Requirements: FR-209, FR-221, FR-226, FR-240, FR-217, BR-46, C-07, NFR-20 (CI), NFR-24; scenarios SC-202, SC-203
 - Agent: rust-engineer    Priority: P1    Size: M    Parallel group: G3
@@ -1056,7 +1056,7 @@ Spikes: none (the spec's open `op` facts are settled by NFR-22, V3-T11).
 - Verification: `CARGO_TARGET_DIR=target/tb cargo test --features test-backend --test op_argument_audit`; `cargo test --features test-backend --test e2e --no-run`; `grep -rn SSH_PASS_NATIVE_TESTS .github/workflows`
 - Gate: host (SC-202 CI only)    Risk/notes: V3-R5. The E2E is not executed locally.
 
-#### V3-T9 — Security inspection update          [ ] todo
+#### V3-T9 — Security inspection update          [x] done
 - Type: security
 - Requirements: FR-225 (inspection), FR-233, FR-234, NFR-20, NFR-21, A-18 (not applicable to 1Password), A-62..A-64, A-69, A-77, A-78
 - Agent: security-auditor    Priority: P1    Size: S    Parallel group: G3
@@ -1137,3 +1137,5 @@ Spikes: none (the spec's open `op` facts are settled by NFR-22, V3-T11).
 - 2026-12-13: V3-T3 done (qa-verifier CONDITIONAL -> 2 fix loops: LINGER knob implemented + kill mutation proven, timeout tests scaled to 2500 ms for load, closed-stdout check non-vacuous -> PASS), merged 4389f36; merged branch gates green, 1055 passed.
 - 2026-12-13: V3-T4 done (qa CONDITIONAL -> fix loop: spawn-race (M3) and DN-17 order (M5) regression tests, SIG_DFL reset in signal tests, native crates use a spawn_watched stub; polish: balloon knob dropped, partial-read waits for drained pipe -> PASS), commit 3220d9b. Note: a PreToolUse hook blocks subagent writes to worktrees other than the session worktree, so T4 ran in the session worktree.
 - 2026-12-13: V3-T5 done (qa CONDITIONAL -> fix loop: version-timeout test scaled to 2500 ms, 5 s default pinned, SIG_DFL reset, macOS no-#! row asserts the /bin/sh cause per new spec note C-28 -> PASS), merged 688325e. Merged branch: fmt, clippy (default, test-backend, Linux target type-check) clean; 1083 passed.
+- 2026-12-13: V3-T8 done (qa PASS; mutation-checked SC-203 audit, F6a marker, E-59 test; SC-202 compiled only, runs on CI), commit 1eadad4; orchestrator added sc_202 to scripts/e2e-local.sh. Scope note: T8 also edited ci.yml (F5), tests/common/**, hostcheck_reference.rs, skeleton.rs, wrapper_env.rs, pass_through_support/mod.rs, op_guard_selftest.rs (routed F5/F6/E-59 items).
+- 2026-12-13: V3-T9 done (security-auditor inspection, docs-writer wrote the section; qa CONDITIONAL -> doc refreshed for T8 state, stale refs fixed, TODOs resolved -> done). Open owner decisions: F1, F2, F3, F4, F7 (all low/info).
