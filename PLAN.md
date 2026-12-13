@@ -889,3 +889,244 @@ Scenario coverage (SC-158..SC-176, 19 ids, plus the changed rows of SC-114, SC-1
 - 2026-12-12: Re-audits over the whole feature at 90a670e: code-reviewer 0 findings (dry-run against real OpenSSH 10.6 matched spec); code-quality 49/60 82%, all pillars >= 4 (DIP and Simplicity 3 -> 4); test-quality 40/45 89%, all >= 4; security 0 critical/high/medium, 2 low. Low fixes merged (86236e7): HostCheck tests for binding format 3 / v1-with-CIDR / v2; IPv6 is_bound; macOS live padding test for all 8 residues + empty argv[0] (pass on this host); README Notes (IPv6 ranges match IPv4-embedding forms, ranges fall through, use --ssh everywhere); deny.toml review date 2027-06-01. Deferred minors: (os error N) suffix, duplicated child runner, Range parsed per match, >400-line test files, name collisions, Backend ISP split, ssh -G name length cap, bidi display, orphan ssh -G. Release hygiene: Cargo.toml version still 0.1.0.
 - 2026-12-12: Final qa-verifier over c51d3c5..c2c86de: CONDITIONAL, no blocker. 909 passed, 0 failed, 39 ignored; fmt, clippy (host, default, linux), MSRV, cargo-deny clean; release build has no test backend (NFR-05). No missing evidence for v0.2 IDs; test-integrity 0 high/medium. Orchestrator fixed the security-inspection title and stale hostcheck line refs. Conditional: E2E SC-142/143/154/155/175/176 on CI, NFR-16..19 benchmarks and NFR-12 macOS run by the operator, Linux test execution, native backends. Note: same_family check in cidr.rs is redundant (equivalent mutant). Awaiting Gate C.
 - 2026-12-12: Gate C approved by the user; merged claude/angry-tereshkova-ffdd53 into local main (not pushed).
+
+## Plan: ssh-pass v0.3 1Password backend          spec: REQS.md (v3.0, ready, Gate A 2026-12-13, commit 8d15971)   planned: 2026-12-13   status: approved (Gate B 2026-12-13)
+
+Scope: the 3.0 delta only: FR-208..FR-245, BR-42..BR-48 (+ changed BR-14/24/28/35/36/40), E-72..E-81, SC-177..SC-205, NFR-20..NFR-25, C-22..C-27, A-56..A-78, DN-17, contract changes 20..28. The v0.1 and v0.2 plans above are unchanged. Ids V3-T1..V3-T11.
+
+### Assumptions / open risks
+Assumptions
+- V3-A1. New code: `src/backend/onepassword.rs` (reference grammar helpers, `op` lookup, env filter BR-47, child runner DN-17; NOT a change of the `Backend` trait: A3 of v0.1 stays; the askpass path selects it by entry-name form, BR-44), `testbins/fake_op.rs` (fake `op`, header comment documents its knobs, style of `testbins/fake_ssh.rs`), `tests/common/op_guard.rs` (PATH guard). V3-T1 fixes the public API of `onepassword.rs`; T3, T5 and T6 consume it and report instead of changing signatures.
+- V3-A2. `Cargo.toml`: only V3-T1 (new `[[bin]] fake_op`/test registration, features as existing testbins) and V3-T7 (version 0.3.0) edit it; T7 runs after T1. No new dependency (libc and std suffice, DN-17); a need for one stops the task and goes to the orchestrator.
+- V3-A3. Reference form is carried as a validated newtype next to `EntryName` (`src/backend/mod.rs`): native names stay BR-02, `op://` values BR-43 only (BR-42). Binding records and config store the raw string unchanged (SC-199).
+- V3-A4. E2E SC-202 and the CI wiring are `#[ignore]` + `SSH_PASS_E2E=1`, CI only. Workflow edits (`.github/workflows/*.yml`) are made in the working tree and listed, never pushed; no CI image installs `op`.
+- V3-A5. NFR-23 (p95 <= 300 ms) is Should, measured by the owner in V3-T11 only; `scripts/bench.sh` is not touched and never run by an agent.
+- V3-A6. README (V3-T10) is written from the spec; if NFR-22 item 6b/6c outcomes require extra README lines, V3-T11 returns them to docs-writer before Gate C.
+Open risks
+- V3-R1 (high) Safety: the real `op` is at /opt/homebrew/bin/op. Any test whose PATH contains it would start the real binary (prompt, vault). V3-T1 lands the PATH guard (NFR-20/21, SC-201) and the fake-backend check (NFR-25, SC-205) BEFORE any other test that starts a process; every later task builds on `Sandbox`.
+- V3-R2 (high) Signal handler (V3-T4): kill + `waitpid` polling inside the async-signal handler (DN-17, DN-10) next to existing zeroing; ordering with BR-22 a release state and A-78 (signal `op` PID only, never the group).
+- V3-R3 (high) Pipe reading with deadline, 1024-byte cap into the signal-registered buffer, no transient copy (FR-225); error paths must zero it.
+- V3-R4 (medium) Unverified `op` behaviour (C-25, C-26, A-73): only NFR-22 on the owner's Mac settles it; release-blocking.
+- V3-R5 (medium) E2E SC-202 runs on CI only; the first CI run may need one fix round.
+- V3-R6 (low) Tests that pin the old version string or "invalid entry name" for `op://` values need migration (V3-T1, V3-T7).
+
+### Definition of Done (all tasks)
+- code formatted (`cargo fmt --check`) and linted (`cargo clippy --all-targets --features test-backend -- -D warnings`, also `cargo clippy -- -D warnings`); builds; acceptance tests written first and passing; unit tests for new logic to the test-quality tier; no skipped/weakened tests; no new warnings; docs/config updated; no secrets committed; verified by qa-verifier per task.
+- SAFETY (repeat in every agent prompt):
+  1. Never touch the real keychain, Secret Service or 1Password vault. The real `op` (/opt/homebrew/bin/op) is never started: every test PATH is set explicitly after clearing the environment, contains only sandbox directories, and `op` resolves to the fake `op` or to nothing (NFR-20/21; the guard of V3-T1 fails the test otherwise). No manual run of ssh-pass with an `op://` entry outside the harness.
+  2. Only `CARGO_TARGET_DIR=target/tb cargo test --features test-backend` (never plain `cargo test`). The executable under test must hold `SSH_PASS_TEST_BACKEND` (NFR-25).
+  3. Never run `#[ignore]` tests (no `--ignored`/`--include-ignored`), `tests/native_*.rs`, `--test e2e`, `scripts/bench.sh`, `scripts/e2e-local.sh`, or anything that starts containers; these run on CI or by the owner.
+  4. Engineers do not commit, push, tag or change git config; the orchestrator commits after verification. Workflow changes are listed, not pushed.
+  5. Tests create files only under their sandbox; HOME, XDG_*, TMPDIR point into it.
+
+### Execution order
+Walking skeleton: V3-T1 (reference grammar + `--pass op://...` + fake `op` + askpass read happy path + PATH guard).
+Parallel groups (disjoint file sets; at most 3 worktrees):
+- G0 {V3-T1, V3-T10}: T10 is README only.
+- G1 {V3-T2, V3-T3, V3-T5, V3-T7} after V3-T1. Disjoint: T2 = `src/config*`, `src/binding.rs`, `src/destination.rs`; T3 = `src/backend/onepassword.rs`, `src/askpass.rs`; T5 = `src/preflight*`, `src/wrapper.rs`; T7 = `src/mgmt.rs`, `src/cli.rs`, `Cargo.toml`. Recommend 3 at a time (T3, T5, then T2/T7).
+- G2 {V3-T4, V3-T6} : T4 after T3 (`src/process_guard.rs`, `src/askpass.rs`); T6 after T5 and T2 (`src/report.rs`, `src/explain.rs`, `src/debug.rs`). Disjoint.
+- G3 {V3-T8, V3-T9} after T3, T4, T5, T6, T7: T8 = `tests/e2e*`, `tests/common/e2e*`, `.github/**`; T9 = `docs/security-inspection.md` (read-only audit otherwise).
+- G4 {V3-T11} owner, after all agent tasks and README.
+Critical path: V3-T1 -> V3-T3 -> V3-T4 -> V3-T8 -> V3-T11 (T5 -> T6 joins at T8; T10 before T11).
+Spikes: none (the spec's open `op` facts are settled by NFR-22, V3-T11).
+
+### Tasks
+
+#### V3-T1 — Walking skeleton: reference grammar, `--pass op://...` accepted, fake `op`, askpass reads one field, PATH guard          [ ] todo
+- Type: skeleton (with enabling harness work)
+- Requirements: FR-208, FR-211, FR-212, FR-213, FR-214, FR-221, FR-222, FR-223 (pipes), FR-224, FR-226 (success), FR-243, FR-240 (read list), BR-42, BR-43, BR-44, BR-47, BR-46 a/b/d (success path), C-23/C-24, E-72, NFR-20, NFR-21, NFR-25; scenarios SC-177, SC-178, SC-180, SC-198, SC-201, SC-205
+- Agent: rust-engineer    Priority: P0    Size: M    Parallel group: G0
+- Difficulty: D3 — untrusted-input grammar, child process with secret on a pipe, new cross-cutting backend selection
+- Depends on: none
+- Files owned (may modify): `src/backend/mod.rs`, `src/backend/onepassword.rs` (new), `src/askpass.rs` (read branch for references), `src/cli.rs` (reference check after `--pass`, E-72 only), `src/error.rs`, `Cargo.toml`, `Cargo.lock`, `testbins/fake_op.rs` (new), `tests/common/**` (op_guard, Sandbox PATH check, fake-backend check), `tests/onepassword_skeleton.rs`, `tests/op_guard_selftest.rs`, migrated existing tests that pinned the old `op://` rejection.   Must not touch: `src/config*`, `src/preflight*`, `src/mgmt.rs`, `src/report.rs`, `src/process_guard.rs`, `README.md`
+- Context: Proves the whole path (grammar -> wrapper accepts `--pass` -> ssh asks -> askpass runs `op read --no-newline <ref>` -> secret released via the existing buffer/release record) and installs the safety harness before anything else runs. Spec: BR-42..BR-47, DN-17, SC-177/178/180/198/201/205.
+- Acceptance criteria (verifiable):
+  - [ ] Given the valid and invalid tables of BR-43 (all listed examples, 512/513 bytes, `OP://`, `op:/`), when parsed, then valid ones are accepted and each invalid one is rejected with the BR-42 form decision (SC-177, unit)
+  - [ ] Given `--pass` with an invalid `op://` value, then exit 2, BR-38 usage with `invalid 1Password reference:`, before the version check, fake-ssh and fake-op record 0 starts, backend op count 0 (SC-178, E-72)
+  - [ ] Given fake `op` serving a valid field, when the askpass runs with `SSH_PASS_ENTRY=<ref>`, then `op` is started with exactly `read --no-newline <ref>`, stdin `/dev/null`, environment without `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE`, `SSH_PASS_*` and with `OP_*` unchanged, one trailing LF removed, the secret released once; native names still use the fake backend (SC-180, SC-198, BR-44)
+  - [ ] Given any test PATH holding an `op` outside the sandbox, or an executable without the fake-backend selector, then the harness fails the test before starting a process; with the real `/opt/homebrew/bin/op` on PATH the guard test is red-by-design and asserted (SC-201, SC-205)
+- Verification: `CARGO_TARGET_DIR=target/tb cargo test --features test-backend --test onepassword_skeleton --test op_guard_selftest` then the whole `cargo test --features test-backend`; `strings target/tb/debug/ssh-pass | grep -c SSH_PASS_TEST_BACKEND`
+- Gate: host    Risk/notes: Fixes the API of `onepassword.rs` for T3/T5/T6 (lookup, env builder, child runner entry points). Never runs the real `op`.
+
+#### V3-T2 — Rules, `default`, binding data and host check carry references          [ ] todo
+- Type: slice
+- Requirements: FR-209, FR-210, FR-215, FR-212, BR-28 f/g (reference rows), BR-31, BR-34, BR-43 f, E-57 (changed), E-58, E-59; scenarios SC-187, SC-188, SC-189, SC-190, SC-199, SC-07 (reference rows)
+- Agent: rust-engineer    Priority: P0    Size: M    Parallel group: G1
+- Difficulty: D2 — known config/binding territory, byte-exact comparison is the security point
+- Depends on: V3-T1
+- Files owned (may modify): `src/config.rs`, `src/config/**`, `src/binding.rs`, `src/destination.rs`, `tests/config_reference.rs` (new), `tests/hostcheck_reference.rs` (new)   Must not touch: `src/askpass.rs`, `src/backend/onepassword.rs`, `src/preflight*`
+- Context: A rule's `entry`, the `default`, and the entry of a binding record accept references; invalid `op://` values fail check f with the new reason; the host check compares references byte for byte.
+- Acceptance criteria (verifiable):
+  - [ ] Given a config whose rules/default hold valid references, when mapping mode selects a rule or the default, then that reference is the entry and the 1Password backend is chosen (SC-188)
+  - [ ] Given two references differing only in letter case, then the binding/host check treats them as different entries (SC-189, E-58)
+  - [ ] Given an invalid `op://` value in `entry` or `default`, then check f fails with `'<key>' is not a valid 1Password reference`, exit 10 (SC-190, E-57)
+  - [ ] Given a binding record built from a reference, then the stored bytes equal the reference unchanged (SC-199); the host check for a reference entry accepts the bound host and fails closed on another (SC-187, E-59)
+- Verification: `CARGO_TARGET_DIR=target/tb cargo test --features test-backend --test config_reference --test hostcheck_reference` plus full suite
+- Gate: host    Risk/notes: `default` stays unbound and unchecked (A-31).
+
+#### V3-T3 — Read failure modes and limits of `op read`          [ ] todo
+- Type: slice (error paths)
+- Requirements: FR-222, FR-223, FR-225, FR-226, FR-227, FR-228, FR-229, FR-230, FR-231, FR-232, FR-233, FR-235, FR-243, FR-244, FR-245, BR-46 c/e/f/g, BR-47, BR-24 (3.0), BR-07, E-75, E-76, E-77, E-78; scenarios SC-181, SC-182, SC-183, SC-184, SC-186, SC-196, SC-197
+- Agent: rust-engineer    Priority: P0    Size: M    Parallel group: G1
+- Difficulty: D3 — pipe I/O with deadlines, secret buffer with zeroing on every path, child kill/reap
+- Depends on: V3-T1
+- Files owned (may modify): `src/backend/onepassword.rs`, `src/askpass.rs`, `testbins/fake_op.rs`, `tests/op_read_failures.rs` (new), `tests/op_read_limits.rs` (new)   Must not touch: `src/process_guard.rs`, `src/preflight*`, `src/config*`
+- Context: Every failure aborts (BR-13), never delegates, never reads twice, and releases nothing; stdout goes straight into the signal-registered buffer (FR-225).
+- Acceptance criteria (verifiable):
+  - [ ] Given fake `op` rows (SC-182: 1024/1025/2 MiB bytes, empty, 1023, NUL/CR/LF, one trailing LF), then exact bytes are released only for valid rows, others abort with `invalid secret from 1Password`, over-limit child killed and reaped, no byte of stdout in any message
+  - [ ] Given non-zero exit, killed by signal, missing `op`, mode-0644 `op` (SC-183, E-75, E-76), then abort reasons match BR-46 f exactly (first stderr line cut at 200 bytes then display form), askpass not delegated, `op` started once (SC-186)
+  - [ ] Given an `op` that never exits or keeps stdout open (SC-184, scaled fake timeout knob), then SIGKILL to the `op` pid only, reaped within 2000 ms, abort `1Password read timed out after 60 s`; HOLD row per A-78
+  - [ ] Given large stderr (SC-196) the read is not blocked; the release record exists before `op` starts (SC-197); env filter rows (SC-181)
+  - [ ] No ssh-pass-held buffer outside the registered one holds the stdout bytes (unit on buffer type, SC-67; inspection noted for T9)
+- Verification: `CARGO_TARGET_DIR=target/tb cargo test --features test-backend --test op_read_failures --test op_read_limits` plus full suite
+- Gate: host    Risk/notes: The 60 s timeout is tested through a test-backend-only override or a time knob in `fake_op`; no test waits 60 s; the knob must not exist in default builds.
+
+#### V3-T4 — Handled signal during the `op read` (E-79)          [ ] todo
+- Type: slice
+- Requirements: FR-233, FR-234, E-79, BR-20, BR-22 a, DN-10, DN-17, A-78; scenario SC-185
+- Agent: rust-engineer    Priority: P0    Size: S    Parallel group: G2
+- Difficulty: D3 — async-signal-safe handler, kill + waitpid polling, unsafe
+- Depends on: V3-T3
+- Files owned (may modify): `src/process_guard.rs`, `src/askpass.rs` (child-PID registration only), `tests/op_read_signals.rs` (new)   Must not touch: `src/backend/onepassword.rs` beyond a PID-publish hook agreed in T3
+- Context: A signal in the release state must end the `op` child before the existing zero/restore/exit steps, so no `op` outlives ssh-pass.
+- Acceptance criteria (verifiable):
+  - [ ] Given SIGINT, SIGTERM, SIGHUP, SIGQUIT each in turn while a fake `op` runs, then SIGKILL goes to the `op` pid only, the child is gone within 2000 ms, buffers zeroed, BR-20 c stderr line, nothing released, exit 128+signal, SIGTERM to R per FR-94 (SC-185)
+  - [ ] Given a signal outside the release state, existing v0.1/v0.2 behaviour is unchanged (existing signal tests pass)
+- Verification: `CARGO_TARGET_DIR=target/tb cargo test --features test-backend --test op_read_signals --test abort_signals` plus full suite
+- Gate: host    Risk/notes: Only `kill`, `waitpid`, `nanosleep` in the handler.
+
+#### V3-T5 — Wrapper pre-flight: `op` lookup and `op --version`          [ ] todo
+- Type: slice
+- Requirements: FR-103 (3.0), FR-216, FR-217, FR-219, FR-220, FR-240, BR-14 (3.0), BR-40 e, BR-45 a/b/d/e, E-73, E-74, E-81, A-60, A-65, A-77; scenarios SC-179, SC-191, SC-204
+- Agent: rust-engineer    Priority: P1    Size: M    Parallel group: G1
+- Difficulty: D3 — child process with deadline in own process group, signal interaction (E-81)
+- Depends on: V3-T1
+- Files owned (may modify): `src/preflight.rs`, `src/preflight/**`, `src/wrapper.rs`, `tests/op_preflight.rs` (new), `testbins/fake_op.rs` (version knobs only, coordinate with T3: T5 adds only new env knobs)   Must not touch: `src/askpass.rs`, `src/backend/onepassword.rs` (consume only)
+- Context: Instead of the FR-08 existence check, a reference entry checks only that `op` is present and version >= 2; no item read, no prompt; failure exits 5 even in mapping mode.
+- Acceptance criteria (verifiable):
+  - [ ] Given fake `op --version` rows (`2.41.1`, `2.0.0`, `2.30.0-beta.01`, `10.1.0` pass; `1.12.4`, `op version 2`, empty, non-zero, signal, not executable, missing, 5 s timeout fail), then pass starts the target and fails exit 5 with `ssh-pass: 1Password unavailable: <cause>` exactly per BR-45 b/d, target not started, no `op read` (SC-179, SC-191)
+  - [ ] Given a mapped host (mapping mode) and a failing check, then exit 5 and no pass-through (BR-40 e)
+  - [ ] Given a handled signal during `op --version`, then ssh-pass ends with its inherited disposition, no target, no `op read`, the version child left to end (SC-204, E-81)
+  - [ ] Wrapper without `--dry-run` starts `op` only as `--version` (FR-217)
+- Verification: `CARGO_TARGET_DIR=target/tb cargo test --features test-backend --test op_preflight` plus full suite
+- Gate: host    Risk/notes: Scaled timeout knob as in T3.
+
+#### V3-T6 — `explain`, `--dry-run` and `-v` with a 1Password entry          [ ] todo
+- Type: slice
+- Requirements: FR-218, BR-35 (changed), BR-36 items 7/8, BR-45 c/d, E-73, FR-151, FR-152, FR-156, FR-157, FR-158, FR-161..FR-163; scenarios SC-192, SC-193
+- Agent: rust-engineer    Priority: P1    Size: S    Parallel group: G2
+- Difficulty: D2 — report formatting on an existing pattern
+- Depends on: V3-T5, V3-T2
+- Files owned (may modify): `src/report.rs`, `src/explain.rs`, `src/debug.rs`, `src/backend/mod.rs` (label only), `tests/op_report.rs` (new)   Must not touch: `src/preflight*`, `src/askpass.rs`
+- Context: Reports show `backend: 1Password` and `entry status: not checked (1Password)` without starting `op`.
+- Acceptance criteria (verifiable):
+  - [ ] Given `explain`/`--dry-run` with a reference (wrapper, mapping, default), then the report equals the SC-192 rows, fake-op start count 0, no prompt
+  - [ ] Given `op` missing, the report stops at `entry status: unavailable` with exit 5 (E-73)
+  - [ ] Given `-v`, the log lines of SC-193 appear and contain no secret bytes (canary sweep)
+- Verification: `CARGO_TARGET_DIR=target/tb cargo test --features test-backend --test op_report --test explain_report --test dry_run` plus full suite
+- Gate: host    Risk/notes: none.
+
+#### V3-T7 — Management refusal, `ls`, version 0.3.0          [ ] todo
+- Type: slice
+- Requirements: FR-236, FR-237, FR-238, FR-239, FR-241, FR-05, E-80; scenarios SC-194, SC-195, SC-200
+- Agent: rust-engineer    Priority: P1    Size: S    Parallel group: G1
+- Difficulty: D2 — small CLI/mgmt change
+- Depends on: V3-T1
+- Files owned (may modify): `src/mgmt.rs`, `src/cli.rs` (mgmt branch only, after T1), `Cargo.toml`, `Cargo.lock`, `tests/mgmt_reference.rs` (new), tests that pin the old version   Must not touch: `src/askpass.rs`, `src/preflight*`
+- Context: `add`/`set`/`rm` with one `op://` argument exit 2 before any backend, `op`, prompt or input; `ls` never starts `op`; `--version` prints `ssh-pass 0.3.0`.
+- Acceptance criteria (verifiable):
+  - [ ] Given `add|set|rm` with a valid or invalid `op://...`, then exit 2, reason `1Password entries are read-only; manage them in 1Password`, backend op count 0, fake-op starts 0, nothing written to the prompt, no input read (SC-194)
+  - [ ] Given `ls`, then only native entries and fake-op starts 0 (SC-195)
+  - [ ] Given `--version`/`-V` as only argument, stdout `ssh-pass 0.3.0\n` (SC-200)
+- Verification: `CARGO_TARGET_DIR=target/tb cargo test --features test-backend --test mgmt_reference --test mgmt_basic` plus full suite
+- Gate: host    Risk/notes: none.
+
+#### V3-T8 — E2E with real OpenSSH and fake `op`; suite-wide argument-list audit; CI wiring          [ ] todo
+- Type: slice (tests)
+- Requirements: FR-209, FR-221, FR-226, FR-240, FR-217, BR-46, C-07, NFR-20 (CI), NFR-24; scenarios SC-202, SC-203
+- Agent: rust-engineer    Priority: P1    Size: M    Parallel group: G3
+- Difficulty: D2 — existing E2E harness pattern
+- Depends on: V3-T3, V3-T4, V3-T5, V3-T6, V3-T7
+- Files owned (may modify): `tests/e2e.rs`, `tests/e2e_common/**`, `tests/op_argument_audit.rs` (new), `.github/workflows/e2e.yml`, `.github/workflows/native.yml` (only if needed; listed, not pushed)   Must not touch: `src/**`
+- Context: Proves a reference entry works through a real `ssh` and that every `op` start in the suite uses one of the two allowed argument lists.
+- Acceptance criteria (verifiable):
+  - [ ] SC-203: the fake-op log of every test of the suite shows only `--version` or `read --no-newline <ref>` (host test, runnable)
+  - [ ] SC-202: `#[ignore]` + `SSH_PASS_E2E=1` test compiles, uses the fake `op` on a sandbox PATH, matches the spec rows (qa reads; runs on CI only)
+  - [ ] NFR-24: native tests remain `#[ignore]`, `cfg(target_os)` and gated by `SSH_PASS_NATIVE_TESTS=1`; `native.yml` is the only workflow that sets it (grep)
+- Verification: `CARGO_TARGET_DIR=target/tb cargo test --features test-backend --test op_argument_audit`; `cargo test --features test-backend --test e2e --no-run`; `grep -rn SSH_PASS_NATIVE_TESTS .github/workflows`
+- Gate: host (SC-202 CI only)    Risk/notes: V3-R5. The E2E is not executed locally.
+
+#### V3-T9 — Security inspection update          [ ] todo
+- Type: security
+- Requirements: FR-225 (inspection), FR-233, FR-234, NFR-20, NFR-21, A-18 (not applicable to 1Password), A-62..A-64, A-69, A-77, A-78
+- Agent: security-auditor    Priority: P1    Size: S    Parallel group: G3
+- Difficulty: D3 — secret handling and signal path review
+- Depends on: V3-T3, V3-T4, V3-T5
+- Files owned (may modify): `docs/security-inspection.md`   Must not touch: `src/**`, `tests/**`
+- Context: Records the inspection rows the traceability asks for: stdout read straight into the signal-registered buffer, every error path zeroes it, handler order, env passed to `op`, no secret in argv/logs.
+- Acceptance criteria (verifiable):
+  - [ ] The document lists, with file and line references, the buffer path of FR-225, the zeroing on each abort path, the signal handler order of DN-10/DN-17, and the env filter; any finding above medium is reported to the orchestrator
+- Verification: read of the document against `src/backend/onepassword.rs`, `src/askpass.rs`, `src/process_guard.rs`; `git diff --stat` shows only the document changed
+- Gate: host    Risk/notes: none.
+
+#### V3-T10 — README section "1Password entries"          [ ] todo
+- Type: docs
+- Requirements: FR-242, BR-48 a-g
+- Agent: docs-writer    Priority: P2    Size: S    Parallel group: G0
+- Difficulty: D1 — documentation from the spec
+- Depends on: none (final wording check after V3-T5)
+- Files owned (may modify): `README.md`   Must not touch: `src/**`, `tests/**`, `REQS.md`
+- Context: Points a. to g. of BR-48.
+- Acceptance criteria (verifiable):
+  - [ ] The section titled "1Password entries" states each of BR-48 a. to g.; existing README text and the generic-mode section stay byte-identical (existing README tests stay green)
+- Verification: inspection against BR-48 a-g; `CARGO_TARGET_DIR=target/tb cargo test --features test-backend --test readme_binding`
+- Gate: host    Risk/notes: May get extra lines after NFR-22 (V3-A6).
+
+#### V3-T11 — Owner demonstration NFR-22 (and NFR-23), release-blocking before Gate C          [ ] todo
+- Type: hardware-validation (manual)
+- Requirements: NFR-22, NFR-23, C-25, C-26, A-60, A-63, A-64, A-73, A-74
+- Agent: OWNER (not an agent)    Priority: P0    Size: S    Parallel group: -
+- Difficulty: D2 — manual run with the real `op` on the owner's Mac
+- Depends on: V3-T1..V3-T10 merged
+- Files owned (may modify): release checklist entry only    Must not touch: source
+- Context: Only the owner's Mac has the real `op` 2.x, the desktop app and the E2E server container.
+- Acceptance criteria (verifiable): record each item in the release checklist (environment: macOS, real `op` 2.x, 1Password app with CLI integration on, a dedicated test item holding the password of E2E user `admin`, E2E server container):
+  - [ ] 1. `ssh-pass --pass <test item reference> -p 2201 admin@localhost true` exits 0 and the sshd-pw log shows exactly one "Accepted password for admin"
+  - [ ] 2. Number of authorisation prompts for two consecutive runs of (1) from the same tab within 10 minutes, and for one run from a new tab
+  - [ ] 3. Prompt dismissed: abort line `1Password read failed: ...` with `op`'s text, ssh ended by SIGTERM, no "Failed password" in the sshd-pw log
+  - [ ] 4. 1Password locked and unlock dismissed: the abort line
+  - [ ] 5. During the read no text from `op` on the terminal and `op` consumes no typed input
+  - [ ] 6. Run without a controlling terminal (`GIT_SSH_COMMAND='ssh-pass --ssh'`, as a Git GUI starts it): 6a prompt appears and read succeeds -> record in A-73; 6b read fails at once -> A-73 and README say 1Password entries need a terminal context (not blocking); 6c no prompt, read ends at the timeout -> same as 6b and README names the 60 s wait; 6d `op` writes to or reads from a terminal -> counts as a failure of item 5
+  - [ ] 7. `explain` and `--dry-run` with the reference cause no authorisation prompt
+  - [ ] 8. First line of `op --version` has the form of BR-45 b
+  - [ ] 9. NFR-23: 50 consecutive plain wrapper runs with `--pass <reference>`, p95 <= 300 ms (Should; a miss is a finding)
+  - [ ] 10. With `OP_FORMAT=json` and with `OP_DEBUG=true` set, `op read --no-newline <reference>` writes the same stdout bytes as without; a change goes to the owner to decide whether BR-47 removes that variable
+  - A failure of 1, 3, 5, 7 or 8 blocks the v0.3 release. Observations update A-60, A-63, A-64, A-73.
+- Verification: release checklist filled in and signed by the owner; orchestrator checks it before Gate C
+- Gate: hardware    Risk/notes: Real vault touched only here, by the owner, on a dedicated test item.
+
+### Traceability
+| Requirement | Tasks | Verified by |
+|---|---|---|
+| FR-208, FR-211, FR-212, BR-42, BR-43, BR-44 | V3-T1 | SC-177, SC-198, SC-180 |
+| FR-209, FR-210, FR-215, BR-28 f/g, BR-31, BR-34, E-57, E-58, E-59 | V3-T2 | SC-187..SC-190, SC-199 |
+| FR-213, FR-214, E-72 | V3-T1 | SC-178 |
+| FR-216, FR-217, FR-219, FR-220, BR-45 a/b/d/e, BR-40 e, E-73, E-74, E-81 | V3-T5 | SC-179, SC-191, SC-204 |
+| FR-218, BR-45 c, BR-35/36 changes | V3-T6 | SC-192, SC-193 |
+| FR-221..FR-224, BR-46 a/b, BR-47 | V3-T1 (happy path), V3-T3 | SC-180, SC-181 |
+| FR-225..FR-232, FR-243..FR-245, FR-235, BR-46 c-g, E-75..E-78 | V3-T3 | SC-182..SC-184, SC-186, SC-196, SC-197; inspection V3-T9 |
+| FR-233, FR-234, E-79 | V3-T3, V3-T4 | SC-185, SC-184 |
+| FR-236..FR-239, E-80 | V3-T7 | SC-194, SC-195 |
+| FR-240 | V3-T1, V3-T8 | SC-203 |
+| FR-241 | V3-T7 | SC-200 |
+| FR-242, BR-48 | V3-T10 | inspection |
+| NFR-20, NFR-21, NFR-25 | V3-T1 (+DoD all tasks) | SC-201, SC-205 |
+| NFR-24 | V3-T8 | SC-205, grep of workflows |
+| NFR-22, NFR-23 | V3-T11 | owner demonstration, analysis |
+| C-22..C-27, A-56..A-78, DN-17 | V3-T1, T3, T4, T5, T9, T11 | inspection; NFR-22 for unverified points |
+| SC-202 (E2E) | V3-T8 | CI only |
+
+### Task status log
+(orchestrator updates checkboxes; never delete history)
+- 2026-12-13: v0.3 plan created from spec 3.0 (Gate A 2026-12-13); all V3 tasks `[ ] todo`. Awaiting plan approval (Gate B).
+- 2026-12-13: Gate B approved by the owner. Execution: T1 and T10 in parallel (disjoint files, same worktree), then T2, T3, T7; T5 after T3 (both edit testbins/fake_op.rs), T4 after T3, T6 after T5+T2; then T8, T9; T11 owner demo before Gate C.
