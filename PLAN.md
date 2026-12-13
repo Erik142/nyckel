@@ -964,7 +964,7 @@ Spikes: none (the spec's open `op` facts are settled by NFR-22, V3-T11).
 - Verification: `CARGO_TARGET_DIR=target/tb cargo test --features test-backend --test config_reference --test hostcheck_reference` plus full suite
 - Gate: host    Risk/notes: `default` stays unbound and unchecked (A-31).
 
-#### V3-T3 — Read failure modes and limits of `op read`          [ ] todo
+#### V3-T3 — Read failure modes and limits of `op read`          [x] done
 - Type: slice (error paths)
 - Requirements: FR-222, FR-223, FR-225, FR-226, FR-227, FR-228, FR-229, FR-230, FR-231, FR-232, FR-233, FR-235, FR-243, FR-244, FR-245, BR-46 c/e/f/g, BR-47, BR-24 (3.0), BR-07, E-75, E-76, E-77, E-78; scenarios SC-181, SC-182, SC-183, SC-184, SC-186, SC-196, SC-197
 - Agent: rust-engineer    Priority: P0    Size: M    Parallel group: G1
@@ -1134,3 +1134,4 @@ Spikes: none (the spec's open `op` facts are settled by NFR-22, V3-T11).
 - 2026-12-13: V3-T1 done (qa-verifier CONDITIONAL -> fix loop 1 closed op-guard holes B1-B3 -> PASS; orchestrator tightened the raw-start allowlist to exact paths, N1). Notes: N2 E2E PATH must be guarded when T8 adds op:// E2E cases; pre-existing flakes fixtures_selftest ssh_g::g_records_argv (1/25-1/40, also on main) and procinfo_args default-feature failures (also on main) -> follow-ups, not v0.3.
 - 2026-12-13: V3-T2 done (qa-verifier PASS), merged c46879b. Carry: T5 removes the native-store seeding in tests/hostcheck_reference.rs and re-runs full SC-188 (SSH_PASS_ENTRY/BINDING record, one op --version); T8 adds an integration test for an invalid op:// SSH_PASS_ENTRY in askpass (E-59/E-18); T6 updates tests/config_reference.rs sc188_* if the --dry-run format changes.
 - 2026-12-13: V3-T7 done (qa-verifier CONDITIONAL -> fix loop 1 strengthened SC-194/195 tests -> PASS, mutation-checked). Pre-existing load-sensitive flake noted: procinfo::tests::start_time_is_identical_before_and_after_exec.
+- 2026-12-13: V3-T3 done (qa-verifier CONDITIONAL -> 2 fix loops: LINGER knob implemented + kill mutation proven, timeout tests scaled to 2500 ms for load, closed-stdout check non-vacuous -> PASS), merged 4389f36; merged branch gates green, 1055 passed.
