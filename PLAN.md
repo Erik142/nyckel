@@ -981,7 +981,7 @@ Spikes: none (the spec's open `op` facts are settled by NFR-22, V3-T11).
 - Verification: `CARGO_TARGET_DIR=target/tb cargo test --features test-backend --test op_read_failures --test op_read_limits` plus full suite
 - Gate: host    Risk/notes: The 60 s timeout is tested through a test-backend-only override or a time knob in `fake_op`; no test waits 60 s; the knob must not exist in default builds.
 
-#### V3-T4 — Handled signal during the `op read` (E-79)          [ ] todo
+#### V3-T4 — Handled signal during the `op read` (E-79)          [x] done
 - Type: slice
 - Requirements: FR-233, FR-234, E-79, BR-20, BR-22 a, DN-10, DN-17, A-78; scenario SC-185
 - Agent: rust-engineer    Priority: P0    Size: S    Parallel group: G2
@@ -995,7 +995,7 @@ Spikes: none (the spec's open `op` facts are settled by NFR-22, V3-T11).
 - Verification: `CARGO_TARGET_DIR=target/tb cargo test --features test-backend --test op_read_signals --test abort_signals` plus full suite
 - Gate: host    Risk/notes: Only `kill`, `waitpid`, `nanosleep` in the handler.
 
-#### V3-T5 — Wrapper pre-flight: `op` lookup and `op --version`          [ ] todo
+#### V3-T5 — Wrapper pre-flight: `op` lookup and `op --version`          [x] done
 - Type: slice
 - Requirements: FR-103 (3.0), FR-216, FR-217, FR-219, FR-220, FR-240, BR-14 (3.0), BR-40 e, BR-45 a/b/d/e, E-73, E-74, E-81, A-60, A-65, A-77; scenarios SC-179, SC-191, SC-204
 - Agent: rust-engineer    Priority: P1    Size: M    Parallel group: G1
@@ -1135,3 +1135,5 @@ Spikes: none (the spec's open `op` facts are settled by NFR-22, V3-T11).
 - 2026-12-13: V3-T2 done (qa-verifier PASS), merged c46879b. Carry: T5 removes the native-store seeding in tests/hostcheck_reference.rs and re-runs full SC-188 (SSH_PASS_ENTRY/BINDING record, one op --version); T8 adds an integration test for an invalid op:// SSH_PASS_ENTRY in askpass (E-59/E-18); T6 updates tests/config_reference.rs sc188_* if the --dry-run format changes.
 - 2026-12-13: V3-T7 done (qa-verifier CONDITIONAL -> fix loop 1 strengthened SC-194/195 tests -> PASS, mutation-checked). Pre-existing load-sensitive flake noted: procinfo::tests::start_time_is_identical_before_and_after_exec.
 - 2026-12-13: V3-T3 done (qa-verifier CONDITIONAL -> 2 fix loops: LINGER knob implemented + kill mutation proven, timeout tests scaled to 2500 ms for load, closed-stdout check non-vacuous -> PASS), merged 4389f36; merged branch gates green, 1055 passed.
+- 2026-12-13: V3-T4 done (qa CONDITIONAL -> fix loop: spawn-race (M3) and DN-17 order (M5) regression tests, SIG_DFL reset in signal tests, native crates use a spawn_watched stub; polish: balloon knob dropped, partial-read waits for drained pipe -> PASS), commit 3220d9b. Note: a PreToolUse hook blocks subagent writes to worktrees other than the session worktree, so T4 ran in the session worktree.
+- 2026-12-13: V3-T5 done (qa CONDITIONAL -> fix loop: version-timeout test scaled to 2500 ms, 5 s default pinned, SIG_DFL reset, macOS no-#! row asserts the /bin/sh cause per new spec note C-28 -> PASS), merged 688325e. Merged branch: fmt, clippy (default, test-backend, Linux target type-check) clean; 1083 passed.
