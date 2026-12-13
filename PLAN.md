@@ -948,7 +948,7 @@ Spikes: none (the spec's open `op` facts are settled by NFR-22, V3-T11).
 - Verification: `CARGO_TARGET_DIR=target/tb cargo test --features test-backend --test onepassword_skeleton --test op_guard_selftest` then the whole `cargo test --features test-backend`; `strings target/tb/debug/ssh-pass | grep -c SSH_PASS_TEST_BACKEND`
 - Gate: host    Risk/notes: Fixes the API of `onepassword.rs` for T3/T5/T6 (lookup, env builder, child runner entry points). Never runs the real `op`.
 
-#### V3-T2 — Rules, `default`, binding data and host check carry references          [ ] todo
+#### V3-T2 — Rules, `default`, binding data and host check carry references          [x] done
 - Type: slice
 - Requirements: FR-209, FR-210, FR-215, FR-212, BR-28 f/g (reference rows), BR-31, BR-34, BR-43 f, E-57 (changed), E-58, E-59; scenarios SC-187, SC-188, SC-189, SC-190, SC-199, SC-07 (reference rows)
 - Agent: rust-engineer    Priority: P0    Size: M    Parallel group: G1
@@ -1132,3 +1132,4 @@ Spikes: none (the spec's open `op` facts are settled by NFR-22, V3-T11).
 - 2026-12-13: Gate B approved by the owner. Execution: T1 and T10 in parallel (disjoint files, same worktree), then T2, T3, T7; T5 after T3 (both edit testbins/fake_op.rs), T4 after T3, T6 after T5+T2; then T8, T9; T11 owner demo before Gate C.
 - 2026-12-13: V3-T10 done (qa-verifier PASS; orchestrator fixed the quoting example and exit-5 wording), commit 6029608.
 - 2026-12-13: V3-T1 done (qa-verifier CONDITIONAL -> fix loop 1 closed op-guard holes B1-B3 -> PASS; orchestrator tightened the raw-start allowlist to exact paths, N1). Notes: N2 E2E PATH must be guarded when T8 adds op:// E2E cases; pre-existing flakes fixtures_selftest ssh_g::g_records_argv (1/25-1/40, also on main) and procinfo_args default-feature failures (also on main) -> follow-ups, not v0.3.
+- 2026-12-13: V3-T2 done (qa-verifier PASS), merged c46879b. Carry: T5 removes the native-store seeding in tests/hostcheck_reference.rs and re-runs full SC-188 (SSH_PASS_ENTRY/BINDING record, one op --version); T8 adds an integration test for an invalid op:// SSH_PASS_ENTRY in askpass (E-59/E-18); T6 updates tests/config_reference.rs sc188_* if the --dry-run format changes.
