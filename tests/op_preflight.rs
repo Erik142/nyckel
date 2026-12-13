@@ -200,7 +200,8 @@ fn sigint_during_op_version_ends_ssh_pass_and_leaves_the_child() {
 fn signal_during_op_version(signal: libc::c_int) {
     let sandbox = Sandbox::new();
     let mut cmd = pass_reference(&sandbox);
-    cmd.env("FAKE_OP_VERSION_SLEEP_MS", "3000")
+    // A wide window: a loaded host must still deliver the signal while `op --version` runs.
+    cmd.env("FAKE_OP_VERSION_SLEEP_MS", "8000")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -224,8 +225,12 @@ fn signal_during_op_version(signal: libc::c_int) {
     let status = wait_bounded(&mut ssh_pass);
 
     assert_eq!(sent, 0);
-    assert_eq!(status.signal(), Some(signal), "signal {signal}");
-    assert!(!target_started(&sandbox), "signal {signal}");
+    // Checked first, so that a missed window reads as "target started" rather than a bare status.
+    assert!(
+        !target_started(&sandbox),
+        "signal {signal}: the target started"
+    );
+    assert_eq!(status.signal(), Some(signal), "signal {signal}: {status:?}");
     assert_eq!(sandbox.op_invocations(), ["version"], "signal {signal}");
     // The child ends by itself: its record shows that the output was written.
     wait_until("the op --version child to end by itself", || {
