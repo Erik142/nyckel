@@ -1026,7 +1026,7 @@ Spikes: none (the spec's open `op` facts are settled by NFR-22, V3-T11).
 - Verification: `CARGO_TARGET_DIR=target/tb cargo test --features test-backend --test op_report --test explain_report --test dry_run` plus full suite
 - Gate: host    Risk/notes: none.
 
-#### V3-T7 — Management refusal, `ls`, version 0.3.0          [ ] todo
+#### V3-T7 — Management refusal, `ls`, version 0.3.0          [x] done
 - Type: slice
 - Requirements: FR-236, FR-237, FR-238, FR-239, FR-241, FR-05, E-80; scenarios SC-194, SC-195, SC-200
 - Agent: rust-engineer    Priority: P1    Size: S    Parallel group: G1
@@ -1133,3 +1133,4 @@ Spikes: none (the spec's open `op` facts are settled by NFR-22, V3-T11).
 - 2026-12-13: V3-T10 done (qa-verifier PASS; orchestrator fixed the quoting example and exit-5 wording), commit 6029608.
 - 2026-12-13: V3-T1 done (qa-verifier CONDITIONAL -> fix loop 1 closed op-guard holes B1-B3 -> PASS; orchestrator tightened the raw-start allowlist to exact paths, N1). Notes: N2 E2E PATH must be guarded when T8 adds op:// E2E cases; pre-existing flakes fixtures_selftest ssh_g::g_records_argv (1/25-1/40, also on main) and procinfo_args default-feature failures (also on main) -> follow-ups, not v0.3.
 - 2026-12-13: V3-T2 done (qa-verifier PASS), merged c46879b. Carry: T5 removes the native-store seeding in tests/hostcheck_reference.rs and re-runs full SC-188 (SSH_PASS_ENTRY/BINDING record, one op --version); T8 adds an integration test for an invalid op:// SSH_PASS_ENTRY in askpass (E-59/E-18); T6 updates tests/config_reference.rs sc188_* if the --dry-run format changes.
+- 2026-12-13: V3-T7 done (qa-verifier CONDITIONAL -> fix loop 1 strengthened SC-194/195 tests -> PASS, mutation-checked). Pre-existing load-sensitive flake noted: procinfo::tests::start_time_is_identical_before_and_after_exec.
