@@ -2,8 +2,9 @@
 //!
 //! Format: the version character, then per rule an LF, the entry name, a TAB and the pattern. The
 //! version is `2` when a rule is a CIDR rule (BR-39) and `1` otherwise, so that a reader that
-//! knows only `1` rejects data it would read wrongly (A-54). Entry names hold no TAB or LF
-//! (BR-02) and patterns no control character (BR-28 f), so it is unambiguous. The value is at
+//! knows only `1` rejects data it would read wrongly (A-54). Entry names and 1Password references
+//! hold no TAB or LF (BR-02, BR-43) and patterns no control character (BR-28 f), so it is
+//! unambiguous. The value is at
 //! most 65536 + 2 x 1000 + 1 bytes because every pattern and entry name also occurs in the config
 //! file.
 
