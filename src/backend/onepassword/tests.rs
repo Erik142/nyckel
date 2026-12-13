@@ -29,6 +29,14 @@ pub(super) fn fixture() -> Fixture {
     }
 }
 
+pub(super) fn spec(op: &Path, timeout: Duration) -> ReadSpec<'_> {
+    ReadSpec {
+        op,
+        reference: REFERENCE,
+        timeout,
+    }
+}
+
 impl Fixture {
     /// An executable `op` script with `body`.
     pub(super) fn op(&self, body: &str) -> PathBuf {
@@ -42,7 +50,7 @@ impl Fixture {
     fn read(&self, body: &str, timeout: Duration) -> (Result<(), ReadError>, Vec<u8>) {
         let op = self.op(body);
         let mut buffer = [0u8; 1024];
-        let result = read_into(&mut buffer, &op, REFERENCE, timeout);
+        let result = read_into(&mut buffer, &spec(&op, timeout), &|_| {});
         match result {
             Ok(len) => (Ok(()), buffer[..len].to_vec()),
             Err(e) => (Err(e), Vec::new()),
@@ -190,8 +198,8 @@ fn a_missing_or_unrunnable_op_is_a_start_failure() {
     fs::write(&plain, "#!/bin/sh\n").unwrap();
     fs::set_permissions(&plain, fs::Permissions::from_mode(0o644)).unwrap();
 
-    let missing = read_into(&mut buffer, &missing, REFERENCE, SHORT).unwrap_err();
-    let plain = read_into(&mut buffer, &plain, REFERENCE, SHORT).unwrap_err();
+    let missing = read_into(&mut buffer, &spec(&missing, SHORT), &|_| {}).unwrap_err();
+    let plain = read_into(&mut buffer, &spec(&plain, SHORT), &|_| {}).unwrap_err();
 
     assert!(
         missing
@@ -296,4 +304,78 @@ fn the_child_gets_no_ssh_pass_variable_and_keeps_op_variables() {
         !env.lines()
             .any(|l| l.starts_with("SSH_PASS_") || l.starts_with("SSH_ASKPASS"))
     );
+}
+
+/// The debug lines of BR-35 b item 5a that `read_into` writes for `body`.
+fn logged(f: &Fixture, body: &str, timeout: Duration) -> Vec<String> {
+    let op = f.op(body);
+    let lines = std::cell::RefCell::new(Vec::new());
+    let mut buffer = [0u8; 1024];
+    drop(read_into(&mut buffer, &spec(&op, timeout), &|line| {
+        lines.borrow_mut().push(line.to_owned());
+    }));
+    lines.into_inner()
+}
+
+// BR-35 b item 5a
+#[test]
+fn a_successful_read_logs_its_status_and_the_first_stderr_line_but_no_value() {
+    let f = fixture();
+
+    let lines = logged(
+        &f,
+        "echo 'first' >&2; echo 'second' >&2; printf 'canary-value'",
+        SHORT,
+    );
+
+    let prefix = format!(
+        "1Password: {}: exit status 0 after ",
+        f.dir.path().join("op").display()
+    );
+    assert!(
+        lines[0].starts_with(&prefix) && lines[0].ends_with(" ms"),
+        "{lines:?}"
+    );
+    assert_eq!(lines[1], "1Password: stderr: first");
+    assert_eq!(lines.len(), 2);
+}
+
+#[test]
+fn a_signal_and_a_timeout_are_logged_without_stderr_when_it_is_empty() {
+    let f = fixture();
+
+    let killed = logged(&f, "kill -9 $$", SHORT);
+    let timed_out = logged(&f, "sleep 5", Duration::from_millis(100));
+
+    assert!(
+        killed[0].contains(": killed by signal 9 after "),
+        "{killed:?}"
+    );
+    assert_eq!(killed.len(), 1);
+    assert!(
+        timed_out[0].ends_with(": timed out after 60 s"),
+        "{timed_out:?}"
+    );
+    assert_eq!(timed_out.len(), 1);
+}
+
+#[test]
+fn a_start_failure_logs_the_path_and_the_os_error() {
+    let f = fixture();
+    let missing = f.dir.path().join("none");
+    let lines = std::cell::RefCell::new(Vec::new());
+
+    drop(read_into(
+        &mut [0u8; 1024],
+        &spec(&missing, SHORT),
+        &|line| {
+            lines.borrow_mut().push(line.to_owned());
+        },
+    ));
+
+    let expected = format!(
+        "1Password: cannot run {}: No such file or directory (os error 2)",
+        missing.display()
+    );
+    assert_eq!(lines.into_inner(), [expected]);
 }

@@ -5,7 +5,7 @@ use std::ffi::{CString, OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use crate::backend::{Backend, EntryName};
+use crate::backend::{Backend, EntryName, onepassword};
 use crate::cli::{Options, Target};
 use crate::debug::DebugLog;
 use crate::display::display_one_line;
@@ -27,12 +27,28 @@ fn entry_status(outcome: &Result<Plan, Failure>) -> Option<&'static str> {
     }
 }
 
+/// BR-36 item 8 for a 1Password entry (changed in 3.0): the item is never read, so a passed
+/// check says "not checked" and the only failure is a missing `op` (BR-45 d, e).
+fn op_status(outcome: &Result<Plan, Failure>) -> Option<&'static str> {
+    match outcome {
+        Ok(_) => Some("not checked (1Password)"),
+        Err(failure) if failure.code == code::BACKEND_UNAVAILABLE => Some("unavailable"),
+        Err(_) => None,
+    }
+}
+
 /// BR-36 items 1 to 8: what the pre-flight determined, then the backend and entry status once
-/// the existence check ran. Nothing when the run ended before any value was determined.
+/// the existence or availability check ran. Nothing when the run ended before any value was
+/// determined.
 fn render(trace: &Trace, backend: &dyn Backend, outcome: &Result<Plan, Failure>) -> String {
     let mut lines = trace.lines.clone();
-    if let Some(status) = entry_status(outcome).filter(|_| trace.entry_checked) {
-        lines.push(format!("backend: {}", backend.label()));
+    let (label, status) = if trace.one_password {
+        (onepassword::LABEL, op_status(outcome))
+    } else {
+        (backend.label(), entry_status(outcome))
+    };
+    if let Some(status) = status.filter(|_| trace.entry_checked) {
+        lines.push(format!("backend: {label}"));
         lines.push(format!("entry status: {status}"));
     }
     lines.iter().map(|line| format!("{line}\n")).collect()

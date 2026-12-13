@@ -34,7 +34,9 @@ fn version_text_must_start_with_three_numbers() {
 
 fn version_of(f: &Fixture, body: &str) -> Result<(), String> {
     let op = f.op(body);
-    check_version_within(&op, SHORT).map_err(|e| e.to_string())
+    check_version_within(&op, SHORT)
+        .map(drop)
+        .map_err(|e| e.to_string())
 }
 
 #[test]

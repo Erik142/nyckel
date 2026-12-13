@@ -88,6 +88,8 @@ pub struct Trace {
     pub lines: Vec<String>,
     /// The existence check (step 5) ran, so BR-36 items 7 and 8 are known.
     pub entry_checked: bool,
+    /// The entry is a 1Password reference: BR-36 items 7 and 8 take their 3.0 values.
+    pub one_password: bool,
 }
 
 /// The debug log, the inputs and the trace of one pre-flight run; a line goes to both log and
@@ -363,7 +365,9 @@ impl Plan {
         run.trace.entry_checked = true;
         if choice.entry.is_reference() {
             // BR-45: `op` is looked up, never asked for the item (A-59).
-            check_op(run.env.path.as_deref(), run.op_check)?;
+            run.trace.one_password = true;
+            let found = check_op(run.env.path.as_deref(), run.op_check)?;
+            run.log.line(&found);
         } else {
             check_entry_exists(&choice.entry, backend)?;
         }

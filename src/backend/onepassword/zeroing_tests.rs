@@ -1,17 +1,15 @@
 //! FR-225, SC-67: stdout goes straight into the caller's buffer, and no failed read leaves a
 //! byte of it there.
 
-use super::tests::{SHORT, fixture};
+use super::tests::{SHORT, fixture, spec};
 use super::*;
-
-const REFERENCE: &str = "op://a/b/c";
 
 /// Fills a 1024-byte buffer with 0xAA, runs the read and returns the result and the buffer.
 fn read_with(body: &str, timeout: Duration) -> (Result<usize, ReadError>, Vec<u8>) {
     let f = fixture();
     let op = f.op(body);
     let mut buffer = vec![0xAA; 1024];
-    let result = read_into(&mut buffer, &op, REFERENCE, timeout);
+    let result = read_into(&mut buffer, &spec(&op, timeout), &|_| {});
     (result, buffer)
 }
 
@@ -62,7 +60,11 @@ fn a_timed_out_read_leaves_the_whole_buffer_zeroed() {
 fn a_start_failure_leaves_the_buffer_zeroed_too() {
     let mut buffer = vec![0xAA; 1024];
 
-    let result = read_into(&mut buffer, Path::new("/nonexistent/op"), REFERENCE, SHORT);
+    let result = read_into(
+        &mut buffer,
+        &spec(Path::new("/nonexistent/op"), SHORT),
+        &|_| {},
+    );
 
     assert!(matches!(result, Err(ReadError::Start(_))));
     assert!(buffer.iter().all(|b| *b == 0));

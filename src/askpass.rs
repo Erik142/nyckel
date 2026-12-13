@@ -11,7 +11,7 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 
 use crate::abort;
-use crate::backend::onepassword::{self, ReadError};
+use crate::backend::onepassword::{self, ReadError, ReadSpec};
 use crate::backend::{Backend, BackendError, EntryName};
 use crate::binding::{self, Requester};
 use crate::classify::{Hint, PromptClass, classify};
@@ -55,6 +55,8 @@ struct Release<'a> {
     backend: &'a dyn Backend,
     /// The cause of a failed release-record lookup (BR-32 g): step 4 then fails (FR-184).
     lookup_failure: Option<&'a str>,
+    /// Receives the debug lines of the 1Password read (BR-35 b item 5a).
+    log: Log<'a>,
 }
 
 impl Release<'_> {
@@ -77,7 +79,7 @@ impl Release<'_> {
     /// the entry name selects the backend, once and without fallback (BR-44).
     fn read_line(&self, entry: &EntryName) -> Result<ProtectedLine, ReleaseError> {
         if entry.is_reference() {
-            return read_reference(entry);
+            return read_reference(entry, self.log);
         }
         let secret = self
             .backend
@@ -105,19 +107,20 @@ impl Release<'_> {
 
 /// The 1Password read (BR-46): `op` is found through the `PATH` of this process (BR-46 a) and
 /// writes the secret straight into the registered buffer.
-fn read_reference(entry: &EntryName) -> Result<ProtectedLine, ReleaseError> {
+fn read_reference(entry: &EntryName, log: Log<'_>) -> Result<ProtectedLine, ReleaseError> {
     let path_var = std::env::var_os("PATH");
-    let op = onepassword::find_op(path_var.as_deref())
-        .ok_or_else(|| abort(ReadError::NotFound.to_string()))?;
+    let op = onepassword::find_op(path_var.as_deref()).ok_or_else(|| {
+        log("1Password: op not found");
+        abort(ReadError::NotFound.to_string())
+    })?;
     let mut line =
         ProtectedLine::new().map_err(|e| ReleaseError::Failed(Failure::general(e.to_string())))?;
-    let len = onepassword::read_into(
-        line.spare(),
-        &op,
-        entry.as_str(),
-        onepassword::read_timeout(),
-    )
-    .map_err(|e| abort(e.to_string()))?;
+    let spec = ReadSpec {
+        op: &op,
+        reference: entry.as_str(),
+        timeout: onepassword::read_timeout(),
+    };
+    let len = onepassword::read_into(line.spare(), &spec, log).map_err(|e| abort(e.to_string()))?;
     line.advance(len);
     line.finish_with_lf();
     Ok(line)
@@ -373,6 +376,7 @@ pub fn run(entry: &OsStr, prompt: &OsStr, backend: &dyn Backend) -> Result<(), F
                 records: &records,
                 backend,
                 lookup_failure: bound.lookup_failure.as_deref(),
+                log: &log,
             };
             release_to_bound(&release, entry, stdout, &log)
         }

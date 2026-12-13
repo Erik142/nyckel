@@ -17,14 +17,16 @@ pub enum OpCheck {
 }
 
 /// Runs the check on `path_var`. A failure is exit 5 with the line `1Password unavailable:
-/// <cause>` (FR-219, FR-220), the cause in display form (BR-21 h).
-pub fn check_op(path_var: Option<&OsStr>, check: OpCheck) -> Result<(), Failure> {
+/// <cause>` (FR-219, FR-220), the cause in display form (BR-21 h). Success returns the debug
+/// line of BR-35 a item 7a.
+pub fn check_op(path_var: Option<&OsStr>, check: OpCheck) -> Result<String, Failure> {
     let op = onepassword::locate_op(path_var).map_err(|e| unavailable(&lookup_cause(&e)))?;
+    let shown = display_one_line(op.as_os_str());
     match check {
-        OpCheck::Lookup => Ok(()),
-        OpCheck::Version => {
-            onepassword::check_version(&op).map_err(|e| unavailable(&e.to_string()))
-        }
+        OpCheck::Lookup => Ok(format!("op: {shown}: found, not started")),
+        OpCheck::Version => onepassword::check_version(&op)
+            .map(|version| format!("op: {shown}: version {version}"))
+            .map_err(|e| unavailable(&e.to_string())),
     }
 }
 
@@ -93,7 +95,10 @@ mod tests {
 
         assert_eq!(
             check_op(Some(dir.path().as_os_str()), OpCheck::Lookup),
-            Ok(())
+            Ok(format!(
+                "op: {}: found, not started",
+                dir.path().join("op").display()
+            ))
         );
     }
 }

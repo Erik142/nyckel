@@ -11,13 +11,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use zeroize::Zeroize;
 
 use crate::display::display_one_line;
 use crate::process_guard::spawn_watched;
-use child::{OnFull, Outcome, Target, drive, kill_and_reap};
+use child::{Driven, OnFull, Outcome, Target, drive, kill_and_reap};
 
 mod child;
 mod reference;
@@ -29,6 +29,13 @@ mod version_tests;
 mod zeroing_tests;
 
 pub use reference::{InvalidReference, is_reference, validate as validate_reference};
+
+/// The `backend:` value of the report for a 1Password entry (BR-36 item 7).
+#[allow(
+    dead_code,
+    reason = "test crates include this module without the report"
+)]
+pub const LABEL: &str = "1Password";
 
 /// The read timeout, counted from the start of the `op read` child (BR-46 e, A-62).
 pub const READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -171,18 +178,26 @@ impl fmt::Display for ReadError {
 
 impl std::error::Error for ReadError {}
 
+/// What `read_into` runs: `op` (the file that `find_op` returned), the reference it reads and
+/// the deadline.
+pub struct ReadSpec<'a> {
+    pub op: &'a Path,
+    pub reference: &'a str,
+    pub timeout: Duration,
+}
+
 /// BR-46: runs `op read --no-newline <reference>` and leaves the secret, without its one
-/// trailing LF, at the start of `buffer`; returns its length. `op` is the file that `find_op`
-/// returned. stdout goes straight into `buffer`, which the caller registers with the signal
-/// handler; this function zeroes it on every error, and no stdout byte is part of an error. At most
-/// `buffer.len()` bytes of output are accepted (1024 for the askpass answer buffer, FR-225).
+/// trailing LF, at the start of `buffer`; returns its length. stdout goes straight into
+/// `buffer`, which the caller registers with the signal handler; this function zeroes it on
+/// every error, and no stdout byte is part of an error. At most `buffer.len()` bytes of output
+/// are accepted (1024 for the askpass answer buffer, FR-225). `log` receives the debug lines
+/// of BR-35 b item 5a once the child has ended, after a failed and after a successful read.
 pub fn read_into(
     buffer: &mut [u8],
-    op: &Path,
-    reference: &str,
-    timeout: Duration,
+    spec: &ReadSpec<'_>,
+    log: &dyn Fn(&str),
 ) -> Result<usize, ReadError> {
-    let result = run_read(buffer, op, reference, timeout);
+    let result = run_read(buffer, spec, log);
     if result.is_err() {
         buffer.zeroize();
     }
@@ -191,24 +206,28 @@ pub fn read_into(
 
 fn run_read(
     buffer: &mut [u8],
-    op: &Path,
-    reference: &str,
-    timeout: Duration,
+    spec: &ReadSpec<'_>,
+    log: &dyn Fn(&str),
 ) -> Result<usize, ReadError> {
-    let (mut child, _watch) = spawn_watched(&mut command(op, &["read", "--no-newline", reference]))
-        .map_err(ReadError::Start)?;
-    let driven = drive(&mut child, buffer, OnFull::Stop, timeout)
+    let started = Instant::now();
+    let args = ["read", "--no-newline", spec.reference];
+    let (mut child, _watch) = spawn_watched(&mut command(spec.op, &args)).map_err(|e| {
+        log(&format!(
+            "1Password: cannot run {}: {e}",
+            display_one_line(spec.op.as_os_str())
+        ));
+        ReadError::Start(e)
+    })?;
+    let driven = drive(&mut child, buffer, OnFull::Stop, spec.timeout)
         .inspect_err(|_| kill_and_reap(&mut child, Target::Process))
         .map_err(|e| ReadError::Failed(format!("cannot read the output of op: {e}")))?;
+    if matches!(driven.outcome, Outcome::TimedOut | Outcome::TooLarge) {
+        kill_and_reap(&mut child, Target::Process);
+    }
+    log_end(log, spec.op, &driven, started.elapsed());
     match driven.outcome {
-        Outcome::TimedOut => {
-            kill_and_reap(&mut child, Target::Process);
-            Err(ReadError::TimedOut)
-        }
-        Outcome::TooLarge => {
-            kill_and_reap(&mut child, Target::Process);
-            Err(ReadError::InvalidSecret)
-        }
+        Outcome::TimedOut => Err(ReadError::TimedOut),
+        Outcome::TooLarge => Err(ReadError::InvalidSecret),
         Outcome::Exited(status) if !status.success() => {
             Err(ReadError::Failed(failure_cause(status, &driven.stderr)))
         }
@@ -236,14 +255,45 @@ fn accept(output: &mut [u8]) -> Result<usize, ReadError> {
 /// The cause of a failed child (BR-46 f, BR-45 b): the first stderr line when not empty, else
 /// the exit status or the signal.
 fn failure_cause(status: ExitStatus, stderr: &[u8]) -> String {
-    let first = stderr.split(|b| *b == b'\n').next().unwrap_or_default();
-    if !first.is_empty() {
-        return quoted(first);
+    let first = first_line(stderr);
+    if first.is_empty() {
+        status_text(status)
+    } else {
+        quoted(first)
     }
+}
+
+fn status_text(status: ExitStatus) -> String {
     match (status.code(), status.signal()) {
         (Some(code), _) => format!("exit status {code}"),
         (None, Some(signal)) => format!("killed by signal {signal}"),
         (None, None) => "unknown status".to_owned(),
+    }
+}
+
+fn first_line(bytes: &[u8]) -> &[u8] {
+    bytes.split(|b| *b == b'\n').next().unwrap_or_default()
+}
+
+/// BR-35 b item 5a: how the child ended, then the first line of its stderr when stderr is not
+/// empty. Never a byte of stdout (FR-163). A child that ssh-pass killed because stdout was too
+/// long ended by SIGKILL.
+fn log_end(log: &dyn Fn(&str), op: &Path, driven: &Driven, elapsed: Duration) {
+    let ms = elapsed.as_millis();
+    let ended = match &driven.outcome {
+        Outcome::Exited(status) => format!("{} after {ms} ms", status_text(*status)),
+        Outcome::TooLarge => format!("killed by signal {} after {ms} ms", libc::SIGKILL),
+        Outcome::TimedOut => format!("timed out after {} s", READ_TIMEOUT.as_secs()),
+    };
+    log(&format!(
+        "1Password: {}: {ended}",
+        display_one_line(op.as_os_str())
+    ));
+    if !driven.stderr.is_empty() {
+        log(&format!(
+            "1Password: stderr: {}",
+            quoted(first_line(&driven.stderr))
+        ));
     }
 }
 
@@ -264,11 +314,12 @@ impl fmt::Display for Unavailable {
 }
 
 /// BR-45 b: runs `op --version` (own process group, 5 s) and accepts version 2.0.0 or later.
+/// Returns the first line of its output in display form, for the debug line of BR-35 a 7a.
 #[allow(
     dead_code,
     reason = "test crates include this module without the wrapper pre-flight"
 )]
-pub fn check_version(op: &Path) -> Result<(), Unavailable> {
+pub fn check_version(op: &Path) -> Result<String, Unavailable> {
     check_version_within(op, version_timeout())
 }
 
@@ -289,7 +340,7 @@ fn version_timeout() -> Duration {
     VERSION_TIMEOUT
 }
 
-fn check_version_within(op: &Path, timeout: Duration) -> Result<(), Unavailable> {
+fn check_version_within(op: &Path, timeout: Duration) -> Result<String, Unavailable> {
     let mut child = command(op, &["--version"])
         .process_group(0)
         .spawn()
@@ -312,8 +363,8 @@ fn check_version_within(op: &Path, timeout: Duration) -> Result<(), Unavailable>
 }
 
 /// The first line of `op --version` starts with `<major>.<minor>.<patch>`, major >= 2.
-fn judge_version(stdout: &[u8]) -> Result<(), Unavailable> {
-    let line = stdout.split(|b| *b == b'\n').next().unwrap_or_default();
+fn judge_version(stdout: &[u8]) -> Result<String, Unavailable> {
+    let line = first_line(stdout);
     let Some((major, minor, patch)) = parse_version(line) else {
         return Err(Unavailable(format!(
             "unrecognised op version '{}'",
@@ -325,7 +376,7 @@ fn judge_version(stdout: &[u8]) -> Result<(), Unavailable> {
             "op {major}.{minor}.{patch} is older than {MIN_MAJOR}.0.0"
         )));
     }
-    Ok(())
+    Ok(quoted(line))
 }
 
 /// `^[0-9]+\.[0-9]+\.[0-9]+` (DN-17); whatever follows is ignored.

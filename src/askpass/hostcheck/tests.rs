@@ -153,6 +153,7 @@ impl World {
             records: &self.store,
             backend: reads,
             lookup_failure,
+            log: &|_| {},
         }
         .run(OsStr::new("router"), &mut Vec::new())
     }
