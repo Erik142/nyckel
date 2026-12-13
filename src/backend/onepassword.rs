@@ -39,9 +39,17 @@ const TEST_TIMEOUT_VARIABLE: &str = "SSH_PASS_TEST_OP_TIMEOUT_MS";
 /// The version check timeout (BR-45 b).
 #[allow(
     dead_code,
-    reason = "used by the wrapper pre-flight through `check_version`"
+    reason = "test crates include this module without the wrapper pre-flight"
 )]
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
+/// Test-backend builds only: milliseconds that replace `VERSION_TIMEOUT`. A variable of its own,
+/// so that scaling the read timeout of a test never shortens the pre-flight check of the same run.
+#[cfg(feature = "test-backend")]
+#[allow(
+    dead_code,
+    reason = "test crates include this module without the wrapper pre-flight"
+)]
+const TEST_VERSION_TIMEOUT_VARIABLE: &str = "SSH_PASS_TEST_OP_VERSION_TIMEOUT_MS";
 /// Bytes of `op --version` stdout that are read (BR-45 b).
 const VERSION_OUTPUT_LIMIT: usize = 4096;
 /// Quoted child text is cut at this many raw bytes before it is shown (BR-45 b, BR-46 f).
@@ -79,7 +87,6 @@ pub fn find_op(path_var: Option<&OsStr>) -> Option<PathBuf> {
 /// Why `locate_op` found no usable `op` (BR-45 a). The text is the cause shown after
 /// `1Password unavailable: `.
 #[derive(Debug, PartialEq, Eq)]
-#[allow(dead_code, reason = "used by the wrapper pre-flight")]
 pub enum LookupError {
     NotFound,
     NotExecutable(PathBuf),
@@ -97,7 +104,6 @@ impl fmt::Display for LookupError {
 }
 
 /// BR-45 a: `find_op`, plus the execute bit that askpass does not check.
-#[allow(dead_code, reason = "used by the wrapper pre-flight")]
 pub fn locate_op(path_var: Option<&OsStr>) -> Result<PathBuf, LookupError> {
     let path = find_op(path_var).ok_or(LookupError::NotFound)?;
     let executable = std::fs::metadata(&path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0);
@@ -249,7 +255,6 @@ fn quoted(raw: &[u8]) -> String {
 /// Why `op --version` did not pass (BR-45 b); the text is the cause after
 /// `1Password unavailable: `.
 #[derive(Debug, PartialEq, Eq)]
-#[allow(dead_code, reason = "used by the wrapper pre-flight")]
 pub struct Unavailable(pub String);
 
 impl fmt::Display for Unavailable {
@@ -259,9 +264,29 @@ impl fmt::Display for Unavailable {
 }
 
 /// BR-45 b: runs `op --version` (own process group, 5 s) and accepts version 2.0.0 or later.
-#[allow(dead_code, reason = "used by the wrapper pre-flight")]
+#[allow(
+    dead_code,
+    reason = "test crates include this module without the wrapper pre-flight"
+)]
 pub fn check_version(op: &Path) -> Result<(), Unavailable> {
-    check_version_within(op, VERSION_TIMEOUT)
+    check_version_within(op, version_timeout())
+}
+
+/// `VERSION_TIMEOUT`, except that a `test-backend` build takes a scaled value from
+/// `SSH_PASS_TEST_OP_VERSION_TIMEOUT_MS`.
+#[allow(
+    dead_code,
+    reason = "test crates include this module without the wrapper pre-flight"
+)]
+fn version_timeout() -> Duration {
+    #[cfg(feature = "test-backend")]
+    if let Some(millis) = std::env::var(TEST_VERSION_TIMEOUT_VARIABLE)
+        .ok()
+        .and_then(|text| text.parse().ok())
+    {
+        return Duration::from_millis(millis);
+    }
+    VERSION_TIMEOUT
 }
 
 fn check_version_within(op: &Path, timeout: Duration) -> Result<(), Unavailable> {

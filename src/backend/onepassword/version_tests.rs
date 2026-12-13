@@ -111,3 +111,10 @@ fn a_version_check_of_a_file_that_cannot_start_names_the_os_error() {
 
     assert!(error.0.starts_with("cannot run op: "), "{error}");
 }
+
+// BR-45 b: the limit is 5 s; the test knob only exists in test-backend builds and is not set here.
+#[test]
+fn the_default_version_timeout_is_five_seconds() {
+    assert_eq!(VERSION_TIMEOUT, Duration::from_secs(5));
+    assert_eq!(version_timeout(), Duration::from_secs(5));
+}

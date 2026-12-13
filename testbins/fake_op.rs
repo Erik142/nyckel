@@ -36,6 +36,16 @@
 //! - `FAKE_OP_READ_HOLD=1`: after the output, starts a `sleep` that inherits stdout (and nothing
 //!   else), records its PID in `holder_pid`, and exits 0: stdout never reaches end of file.
 //!
+//! Knobs of the `version` kind only (all optional; the same order as the `read` knobs):
+//! - `FAKE_OP_VERSION_NO_LF=1`: no LF after `FAKE_OP_VERSION` (an output with no first line end).
+//! - `FAKE_OP_VERSION_STDERR`: text written to stderr first, verbatim.
+//! - `FAKE_OP_VERSION_SLEEP_MS`: sleeps this long before the output.
+//! - `FAKE_OP_VERSION_KILL=1`: kills itself with SIGKILL, without output.
+//! - `FAKE_OP_VERSION_EXIT=<n>`: exits with status `n`, without output.
+//!
+//! After the output the record `version_end` holds `done` (missing when killed before); a reader
+//! that has gone does not stop it from getting there.
+//!
 //! After the output the record `read_end` holds `done`; it is missing when the process was
 //! killed or its write failed.
 //!
@@ -242,6 +252,44 @@ fn read(dir: &Path, reference: &OsString) -> Result<(), String> {
     support::write_record(dir, "read_end", "done").map_err(failed("record the end"))
 }
 
+/// What happens before the version output: stderr text, sleeping, dying.
+fn version_prelude() {
+    if let Some(text) = env::var_os("FAKE_OP_VERSION_STDERR") {
+        let _ = std::io::stderr().write_all(text.as_bytes());
+    }
+    if let Some(ms) = env::var("FAKE_OP_VERSION_SLEEP_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+    if env_flag("FAKE_OP_VERSION_KILL") {
+        // SAFETY: raising a signal on the own process takes no pointers.
+        unsafe { libc::raise(libc::SIGKILL) };
+    }
+    if let Some(code) = env::var("FAKE_OP_VERSION_EXIT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        std::process::exit(code);
+    }
+}
+
+fn version(dir: &Path) -> Result<(), String> {
+    version_prelude();
+    let mut text = env::var("FAKE_OP_VERSION").unwrap_or_else(|_| DEFAULT_VERSION.into());
+    if !env_flag("FAKE_OP_VERSION_NO_LF") {
+        text.push('\n');
+    }
+    // A reader that has gone (a killed ssh-pass, SC-204) is no error: the process still ends
+    // by itself and records that it did.
+    let mut stdout = std::io::stdout();
+    let _ = stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush());
+    support::write_record(dir, "version_end", "done").map_err(failed("record the end"))
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     let dir = env::var_os("FAKE_OP_RECORD_DIR").ok_or("FAKE_OP_RECORD_DIR is not set")?;
@@ -250,11 +298,7 @@ fn run() -> Result<(), String> {
     let count = log_invocation(dir, kind.name())?;
     record(dir, kind.name(), count)?;
     match kind {
-        Kind::Version => {
-            let version = env::var("FAKE_OP_VERSION").unwrap_or_else(|_| DEFAULT_VERSION.into());
-            println!("{version}");
-            Ok(())
-        }
+        Kind::Version => version(dir),
         Kind::Read(reference) => read(dir, &reference),
         Kind::Other => Err("unexpected arguments".into()),
     }

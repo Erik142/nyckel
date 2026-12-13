@@ -11,7 +11,7 @@ fn plan_for(
     probe: &FakeProbe,
 ) -> (Result<Plan, Failure>, Trace) {
     let log = DebugLog::new(false);
-    let mut run = Run::new(&log, env, probe);
+    let mut run = Run::new(&log, env, probe, OpCheck::Lookup);
     let args: Vec<OsString> = ssh_args.iter().map(OsString::from).collect();
     let planned = Plan::mapping_in(&args, purpose, &Exists::answering(true), &mut run);
     (planned, run.trace)

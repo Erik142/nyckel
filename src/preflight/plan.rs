@@ -2,18 +2,19 @@
 //! BR-14 steps 2 to 5 decided, a selected entry or pass-through (BR-40). Exec, `--dry-run` and
 //! `explain` all read it, so they cannot disagree.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use super::{SshCheck, check_entry_exists, check_ssh};
+use super::{OpCheck, check_entry_exists, check_op};
 use crate::backend::{Backend, EntryName};
 use crate::cli::Target;
 use crate::config::{self, Config, Selection, binding_data};
 use crate::debug::DebugLog;
-use crate::destination::{self, Destination};
+use crate::destination::Destination;
 use crate::display::display_one_line;
 use crate::error::{Failure, code};
+use inputs::{Env, Live, Probe};
 
 /// Whether the host check runs at each password prompt (BR-36 item 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,59 +90,24 @@ pub struct Trace {
     pub entry_checked: bool,
 }
 
-/// What the pre-flight reads from the process environment: `PATH` (BR-14 step 2) and the config
-/// file location (BR-25).
-struct Env {
-    path: Option<OsString>,
-    config_location: Option<PathBuf>,
-}
-
-impl Env {
-    fn of_process() -> Self {
-        Self {
-            path: std::env::var_os("PATH"),
-            config_location: config::location_from_env(),
-        }
-    }
-}
-
-/// The two `ssh` runs of the pre-flight (IO boundary: tests answer without spawning `ssh`).
-trait Probe {
-    /// Step 2 of BR-14: finds `ssh` in `path_var` and checks its version.
-    fn check_ssh(&self, path_var: Option<&OsStr>) -> Result<SshCheck, Failure>;
-    /// Step 4 of BR-14: `ssh -G` with `ssh` and `args`; `None` when the arguments name no
-    /// destination (BR-27 e).
-    fn resolve(&self, ssh: &Path, args: &[OsString]) -> Result<Option<Destination>, Failure>;
-}
-
-/// The real `ssh`.
-struct Live;
-
-impl Probe for Live {
-    fn check_ssh(&self, path_var: Option<&OsStr>) -> Result<SshCheck, Failure> {
-        check_ssh(path_var)
-    }
-
-    fn resolve(&self, ssh: &Path, args: &[OsString]) -> Result<Option<Destination>, Failure> {
-        destination::resolve(ssh, args)
-    }
-}
-
 /// The debug log, the inputs and the trace of one pre-flight run; a line goes to both log and
 /// trace.
 struct Run<'a> {
     log: &'a DebugLog,
     env: &'a Env,
     probe: &'a dyn Probe,
+    /// How far step 5 goes for a 1Password entry.
+    op_check: OpCheck,
     trace: Trace,
 }
 
 impl<'a> Run<'a> {
-    fn new(log: &'a DebugLog, env: &'a Env, probe: &'a dyn Probe) -> Self {
+    fn new(log: &'a DebugLog, env: &'a Env, probe: &'a dyn Probe, op_check: OpCheck) -> Self {
         Self {
             log,
             env,
             probe,
+            op_check,
             trace: Trace::default(),
         }
     }
@@ -182,10 +148,11 @@ impl<'a> Run<'a> {
 /// Runs one planning step with a fresh `Run` on the process environment and the real `ssh`.
 fn traced(
     log: &DebugLog,
+    op_check: OpCheck,
     plan_in: impl FnOnce(&mut Run<'_>) -> Result<Plan, Failure>,
 ) -> (Result<Plan, Failure>, Trace) {
     let env = Env::of_process();
-    let mut run = Run::new(log, &env, &Live);
+    let mut run = Run::new(log, &env, &Live, op_check);
     let planned = plan_in(&mut run);
     (planned, run.trace)
 }
@@ -247,17 +214,43 @@ fn log_bindings(config: &Config, entry: &EntryName, run: &mut Run<'_>) -> usize 
 impl Plan {
     /// BR-14 for a wrapper run: plain wrapper mode with `--pass` for an ssh target, generic mode
     /// for another command. Also returns the report lines determined on the way (also when it
-    /// fails).
+    /// fails). A 1Password entry is only looked up, `op` is not started (FR-218): this is the
+    /// plan of `--dry-run`.
     pub fn for_target(
         target: &Target,
         entry: &EntryName,
         backend: &dyn Backend,
         log: &DebugLog,
     ) -> (Result<Self, Failure>, Trace) {
-        traced(log, |run| match target {
+        traced(log, OpCheck::Lookup, |run| {
+            Self::target_in(target, entry, backend, run)
+        })
+    }
+
+    /// `for_target` for a run that execs the target: a 1Password entry also gets its
+    /// `op --version` check (FR-216).
+    pub fn for_exec(
+        target: &Target,
+        entry: &EntryName,
+        backend: &dyn Backend,
+        log: &DebugLog,
+    ) -> Result<Self, Failure> {
+        traced(log, OpCheck::Version, |run| {
+            Self::target_in(target, entry, backend, run)
+        })
+        .0
+    }
+
+    fn target_in(
+        target: &Target,
+        entry: &EntryName,
+        backend: &dyn Backend,
+        run: &mut Run<'_>,
+    ) -> Result<Self, Failure> {
+        match target {
             Target::Ssh { .. } => Self::pass_in(entry, backend, run),
             Target::Command { .. } => Self::generic_in(entry, backend, run),
-        })
+        }
     }
 
     /// BR-14 for mapping mode: version check, config file, `ssh -G` with entry selection,
@@ -271,7 +264,22 @@ impl Plan {
         backend: &dyn Backend,
         log: &DebugLog,
     ) -> (Result<Self, Failure>, Trace) {
-        traced(log, |run| Self::mapping_in(ssh_args, purpose, backend, run))
+        traced(log, OpCheck::Lookup, |run| {
+            Self::mapping_in(ssh_args, purpose, backend, run)
+        })
+    }
+
+    /// `mapping_traced` for a run that execs the target: a 1Password entry also gets its
+    /// `op --version` check (FR-216).
+    pub fn mapping_for_exec(
+        ssh_args: &[OsString],
+        backend: &dyn Backend,
+        log: &DebugLog,
+    ) -> Result<Self, Failure> {
+        traced(log, OpCheck::Version, |run| {
+            Self::mapping_in(ssh_args, Purpose::Run, backend, run)
+        })
+        .0
     }
 
     /// Plain wrapper mode with `--pass` (steps 2 and 5): the config file is never read
@@ -342,7 +350,8 @@ impl Plan {
         }
     }
 
-    /// Step 5 of BR-14 after the `entry:` and `host check:` debug lines.
+    /// Step 5 of BR-14 after the `entry:` and `host check:` debug lines: the existence check, or
+    /// the availability check for a 1Password entry.
     fn confirmed(
         ssh: PathBuf,
         choice: Choice,
@@ -352,7 +361,12 @@ impl Plan {
         run.line(format!("entry: {}", choice.entry));
         run.line(format!("host check: {}", choice.host_check));
         run.trace.entry_checked = true;
-        check_entry_exists(&choice.entry, backend)?;
+        if choice.entry.is_reference() {
+            // BR-45: `op` is looked up, never asked for the item (A-59).
+            check_op(run.env.path.as_deref(), run.op_check)?;
+        } else {
+            check_entry_exists(&choice.entry, backend)?;
+        }
         Ok(Self {
             ssh,
             route: Route::Entry(choice),
@@ -360,5 +374,6 @@ impl Plan {
     }
 }
 
+mod inputs;
 #[cfg(test)]
 mod tests;
