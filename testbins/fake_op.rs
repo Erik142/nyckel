@@ -21,6 +21,24 @@
 //! - `FAKE_OP_APPEND_LF=1`: write one LF after the value (an `op` that ignores
 //!   `--no-newline`, C-24).
 //! - `FAKE_OP_VERSION`: first line of the `--version` output (default `2.41.1`).
+//!
+//! Knobs of the `read` kind only (all optional; checked in this order):
+//! - `FAKE_OP_READ_WAIT`: path of a file; waits (polling) until it exists, before anything else.
+//! - `FAKE_OP_READ_STDERR_BIG=1`: writes 1 MiB to stderr first (more than any pipe holds).
+//! - `FAKE_OP_READ_STDERR`: text written to stderr first, verbatim.
+//! - `FAKE_OP_READ_SLEEP_MS`: sleeps this long before the output.
+//! - `FAKE_OP_READ_KILL=1`: kills itself with SIGKILL, without output.
+//! - `FAKE_OP_READ_EXIT=<n>`: exits with status `n`, without output.
+//! - `FAKE_OP_READ_BIG=1`: writes 2 MiB of `a` instead of the value.
+//! - `FAKE_OP_READ_LINGER=1`: with `FAKE_OP_READ_BIG`, ignores a closed pipe and then sleeps 30 s,
+//!   so only a SIGKILL from the reader ends it.
+//! - `FAKE_OP_READ_RAW_FILE`: path of a file whose bytes replace the value, verbatim.
+//! - `FAKE_OP_READ_HOLD=1`: after the output, starts a `sleep` that inherits stdout (and nothing
+//!   else), records its PID in `holder_pid`, and exits 0: stdout never reaches end of file.
+//!
+//! After the output the record `read_end` holds `done`; it is missing when the process was
+//! killed or its write failed.
+//!
 
 #[path = "support.rs"]
 mod support;
@@ -133,10 +151,21 @@ fn lookup(reference: &OsString) -> Result<Option<Vec<u8>>, String> {
     }))
 }
 
-fn read(reference: &OsString) -> Result<(), String> {
+const BIG_STDERR: usize = 1 << 20;
+const BIG_STDOUT: usize = 2 << 20;
+const POLL_MS: u64 = 5;
+
+/// The bytes `read` writes to stdout: the knob's file, 2 MiB, or the table value.
+fn read_output(reference: &OsString) -> Result<Vec<u8>, String> {
+    if let Some(file) = env::var_os("FAKE_OP_READ_RAW_FILE") {
+        return std::fs::read(file).map_err(failed("read the raw output"));
+    }
+    if env_flag("FAKE_OP_READ_BIG") {
+        return Ok(vec![b'a'; BIG_STDOUT]);
+    }
     let Some(mut value) = lookup(reference)? else {
         eprintln!(
-            "[ERROR] 2026/12/13 10:00:00 \"{}\" isn't an item in any vault",
+            "[ERROR] fake-op: no item for {}",
             reference.to_string_lossy()
         );
         std::process::exit(1);
@@ -144,9 +173,73 @@ fn read(reference: &OsString) -> Result<(), String> {
     if env_flag("FAKE_OP_APPEND_LF") {
         value.push(b'\n');
     }
-    std::io::stdout()
-        .write_all(&value)
-        .map_err(failed("write the value"))
+    Ok(value)
+}
+
+/// What happens before any output: waiting, stderr text, sleeping, dying.
+fn read_prelude() -> Result<(), String> {
+    if let Some(go) = env::var_os("FAKE_OP_READ_WAIT") {
+        while !Path::new(&go).exists() {
+            std::thread::sleep(std::time::Duration::from_millis(POLL_MS));
+        }
+    }
+    let mut stderr = std::io::stderr();
+    if env_flag("FAKE_OP_READ_STDERR_BIG") {
+        stderr
+            .write_all(&vec![b'e'; BIG_STDERR])
+            .map_err(failed("write stderr"))?;
+    }
+    if let Some(text) = env::var_os("FAKE_OP_READ_STDERR") {
+        stderr
+            .write_all(text.as_bytes())
+            .map_err(failed("write stderr"))?;
+    }
+    if let Some(ms) = env::var("FAKE_OP_READ_SLEEP_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+    if env_flag("FAKE_OP_READ_KILL") {
+        // SAFETY: raising a signal on the own process takes no pointers.
+        unsafe { libc::raise(libc::SIGKILL) };
+    }
+    if let Some(code) = env::var("FAKE_OP_READ_EXIT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        std::process::exit(code);
+    }
+    Ok(())
+}
+
+/// Starts the process that keeps stdout open after this one has exited (SC-184, A-78).
+fn start_holder(dir: &Path) -> Result<(), String> {
+    let holder = std::process::Command::new("/bin/sleep")
+        .arg("100")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(failed("start the holder"))?;
+    support::write_record(dir, "holder_pid", holder.id().to_string())
+        .map_err(failed("record the holder"))
+}
+
+fn read(dir: &Path, reference: &OsString) -> Result<(), String> {
+    read_prelude()?;
+    let value = read_output(reference)?;
+    let mut stdout = std::io::stdout();
+    // The write error of a reader that has gone is kept for later: with LINGER the process
+    // goes on regardless (Rust ignores SIGPIPE), so only a SIGKILL can end it.
+    let written = stdout.write_all(&value).and_then(|()| stdout.flush());
+    if env_flag("FAKE_OP_READ_LINGER") {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    }
+    written.map_err(failed("write the value"))?;
+    if env_flag("FAKE_OP_READ_HOLD") {
+        start_holder(dir)?;
+    }
+    support::write_record(dir, "read_end", "done").map_err(failed("record the end"))
 }
 
 fn run() -> Result<(), String> {
@@ -162,7 +255,7 @@ fn run() -> Result<(), String> {
             println!("{version}");
             Ok(())
         }
-        Kind::Read(reference) => read(&reference),
+        Kind::Read(reference) => read(dir, &reference),
         Kind::Other => Err("unexpected arguments".into()),
     }
 }

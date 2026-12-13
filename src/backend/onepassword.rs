@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::Duration;
 
+use zeroize::Zeroize;
+
 use crate::display::display_one_line;
 use child::{OnFull, Outcome, Target, drive, kill_and_reap};
 
@@ -22,11 +24,18 @@ mod reference;
 mod tests;
 #[cfg(test)]
 mod version_tests;
+#[cfg(test)]
+mod zeroing_tests;
 
 pub use reference::{InvalidReference, is_reference, validate as validate_reference};
 
 /// The read timeout, counted from the start of the `op read` child (BR-46 e, A-62).
 pub const READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// Test-backend builds only: milliseconds that replace `READ_TIMEOUT`, so that no test waits
+/// 60 s. The name starts with `SSH_PASS_`, which BR-47 keeps from every `op` child.
+#[cfg(feature = "test-backend")]
+#[allow(dead_code, reason = "test crates include this module without askpass")]
+const TEST_TIMEOUT_VARIABLE: &str = "SSH_PASS_TEST_OP_TIMEOUT_MS";
 /// The version check timeout (BR-45 b).
 #[allow(
     dead_code,
@@ -41,6 +50,23 @@ const QUOTE_LIMIT: usize = 200;
 const MAX_SECRET_LEN: usize = 1023;
 /// The oldest `op` major version that passes the version check (A-60).
 const MIN_MAJOR: u32 = 2;
+
+/// The timeout of an `op read` (BR-46 e): `READ_TIMEOUT`, except that a `test-backend` build
+/// takes a scaled value from `SSH_PASS_TEST_OP_TIMEOUT_MS`. The abort reason keeps saying 60 s.
+#[allow(
+    dead_code,
+    reason = "test crates include this module without the askpass code that calls it"
+)]
+pub fn read_timeout() -> Duration {
+    #[cfg(feature = "test-backend")]
+    if let Some(millis) = std::env::var(TEST_TIMEOUT_VARIABLE)
+        .ok()
+        .and_then(|text| text.parse().ok())
+    {
+        return Duration::from_millis(millis);
+    }
+    READ_TIMEOUT
+}
 
 /// The first `op` file on `path_var`: a regular file named `op`, executable or not. Askpass
 /// uses it as it is, because a file that cannot be run fails at the start (BR-46 a).
@@ -141,9 +167,22 @@ impl std::error::Error for ReadError {}
 /// BR-46: runs `op read --no-newline <reference>` and leaves the secret, without its one
 /// trailing LF, at the start of `buffer`; returns its length. `op` is the file that `find_op`
 /// returned. stdout goes straight into `buffer`, which the caller registers with the signal
-/// handler and zeroes on every error; no stdout byte is part of an error. At most
+/// handler; this function zeroes it on every error, and no stdout byte is part of an error. At most
 /// `buffer.len()` bytes of output are accepted (1024 for the askpass answer buffer, FR-225).
 pub fn read_into(
+    buffer: &mut [u8],
+    op: &Path,
+    reference: &str,
+    timeout: Duration,
+) -> Result<usize, ReadError> {
+    let result = run_read(buffer, op, reference, timeout);
+    if result.is_err() {
+        buffer.zeroize();
+    }
+    result
+}
+
+fn run_read(
     buffer: &mut [u8],
     op: &Path,
     reference: &str,
