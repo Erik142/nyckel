@@ -335,7 +335,7 @@ const RAW_START_ALLOWED: [&str; 15] = [
     "common/runner.rs",         // the guarded runner's own spawn
     "common/keychain_guard.rs", // native tests, NFR-24
     "common/secret_service_session.rs",
-    "common/process_guard_standin.rs", // starts only what the backend under test hands it
+    "common/process_guard_standin.rs", // starts only programs inside the temporary directory
     "native_keychain.rs",
     "native_secret_service.rs",
     "destination.rs",       // pgrep
