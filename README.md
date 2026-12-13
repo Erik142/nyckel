@@ -119,6 +119,49 @@ to the devices and to nothing else.
   `SSH_PASS_ENTRY` is set, and a bare `ssh-pass <host>` with a single argument is read as
   askpass mode and does not connect. `--ssh` never selects askpass mode.
 
+## 1Password entries
+
+An entry name that starts with `op://` is a 1Password reference. ssh-pass then reads the password
+from 1Password through the `op` command-line tool instead of the OS secret store. A reference has
+one of two forms:
+
+    op://<vault>/<item>/<field>
+    op://<vault>/<item>/<section>/<field>
+
+Each part is made of the characters `A-Z a-z 0-9 - _ .` and the space; a part does not start or
+end with a space and holds no two spaces in a row. The whole reference, `op://` included, is at
+most 512 bytes long. Any other character, such as `?`, `$`, `%` or a non-ASCII letter, makes the
+reference invalid. A vault, item or field whose name has other characters is written as its
+1Password ID. A reference with spaces must be quoted in the shell:
+`ssh-pass --pass 'op://Private/Core switch/admin/password' admin@switch1`. ssh-pass compares references
+as written, with letter case: `op://Infra/router/password` and `op://infra/router/password` are
+two different entries, although `op` treats them as the same item.
+
+A reference can be used after `--pass`, as `entry` of a `[[host]]` rule and as `default`. The host
+binding and the host check work for references as for other entry names. As for native entries,
+the `default` entry is unbound and gets no host check.
+
+Prerequisites: `op` version 2 or later on `PATH`, and the 1Password desktop app with the CLI
+integration turned on (or another `op` sign-in that you have set up). `op` gets your environment
+unchanged, including every `OP_*` variable. Only `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE` and the
+`SSH_PASS_*` variables are removed from it.
+
+1Password is asked at the password prompt only, with `op read`. `explain` and `--dry-run` do not
+ask 1Password. They check only that `op` is on `PATH` and executable, and the wrapper (without
+`--dry-run`) also checks its version. When a check fails, ssh-pass stops with exit 5; `explain` and
+`--dry-run` then report `entry status: unavailable`.
+Neither checks that the reference names an existing field or that 1Password is unlocked, so when
+the checks pass the report shows `entry status: not checked (1Password)`.
+
+When the read fails, is dismissed or takes longer than 60 s, the connection is aborted with a line
+that gives the reason. ssh-pass never sends an empty password instead.
+
+ssh-pass only reads from 1Password. `add`, `set` and `rm` refuse references, and `ls` lists only
+the entries that ssh-pass stores in the OS secret store.
+
+While 1Password is authorised, other programs that run under your user account can read items
+too. Lock 1Password before you leave the machine.
+
 ## License
 
 Licensed under either of Apache License 2.0 ([LICENSE-APACHE](LICENSE-APACHE)) or MIT license
