@@ -7,6 +7,8 @@ pub mod binding_data;
 mod cidr;
 mod load;
 mod pattern;
+#[cfg(test)]
+mod reference_tests;
 mod schema;
 #[cfg(test)]
 mod tests;
