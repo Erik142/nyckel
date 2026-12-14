@@ -1,4 +1,4 @@
-# Security inspection notes (v0.1, v0.2 and v0.3)
+# Security inspection notes (v0.1, v0.2, v0.3 and revision 3.1)
 
 Result of reading every path through which ssh-pass writes output, starts a process, writes a
 file, holds a secret or opens a connection. It backs the requirements that tests can only
@@ -97,7 +97,7 @@ stderr writers (every one is `ssh-pass: <text>`, BR-09):
 |---|---|
 | `error.rs:51-55` (`Failure::report`) | fixed text, entry names, OS error strings, backend error text (`error.rs:58-70`, `backend/mod.rs:92-102`) |
 | `abort.rs:157-161` (`run_abort`), `:217-220` (`report_gone`), `:224` (`report_failure`) | reason, entry name, PID, OS error |
-| `process_guard.rs:374-383` (`write_notice`) | four fixed strings (SIGHUP, SIGINT, SIGQUIT, SIGTERM); written from the signal handler |
+| `process_guard.rs:423-432` (`write_notice`) | four fixed strings (SIGHUP, SIGINT, SIGQUIT, SIGTERM); written from the signal handler |
 
 No message formats a `Secret` or a `ProtectedLine`: `Secret` has no `Debug`, `Clone` or
 `Display` (`secret.rs:5-9`) and `ProtectedLine` implements none either (`process_guard.rs:89-93`).
@@ -131,7 +131,7 @@ Every secret byte lives in `Secret` or `ProtectedLine`, both zeroed on drop
 - `askpass.rs:84-89` (`read_line`): between `backend.read` and the end of `read_line` (where `secret` is
   dropped) the secret is in a `Secret` that
   the signal handler does not know. A signal in that window ends the process with `_exit`
-  (`process_guard.rs:327`, `on_signal`), core dumps are off, and the OS frees the page; the `ProtectedLine`
+  (`process_guard.rs:337`, `on_signal`), core dumps are off, and the OS frees the page; the `ProtectedLine`
   copy is zeroed by the handler.
 - `mgmt/input.rs:99-116` (`secret_from`): the answer stays in a `ProtectedLine` (inside `Answer`)
   until `backend.write` returns (`mgmt.rs:48-58`); in `from_terminal` the second `ProtectedLine`
@@ -172,18 +172,18 @@ verified by unit tests of the signal path plus this reading:
    the keychain per operation (`backend/macos.rs:43`). The guard also guards the terminal answer to a
    delegated prompt (`delegate.rs:39-40`, `delegate`).
 2. SIGHUP, SIGINT, SIGTERM and SIGQUIT are handled (`process_guard.rs:30`, `:271-281`,
-   `SignalGuard::install`). `on_signal` (`process_guard.rs:319-328`) runs, in this order:
-   `op_child::kill_and_wait` (`process_guard/op_child.rs:82-100`, v0.3: ends a running `op read` child
-   first, see "DN-10, DN-17, FR-233, FR-234" below; it does nothing when no child is published),
-   `terminate_requester` (`:229-254`), which reads `REQUESTER_PID`, calls `getppid`, and, when the
+   `SignalGuard::install`). `on_signal` (`process_guard.rs:321-338`) runs, in this order (revision
+   3.1, FR-246): atomics and volatile stores to zero every registered buffer (`:388-402`);
+   `op_child::kill_and_wait` (`process_guard/op_child.rs:91-110`, v0.3: ends a running `op read` child,
+   see "DN-10, DN-17, FR-233, FR-234" below; it does nothing when no child is published);
+   `terminate_requester` (`:230-256`), which reads `REQUESTER_PID`, calls `getppid`, and, when the
    parent is the requester, sends SIGTERM with `syscall(SYS_pidfd_send_signal)` (Linux, when a pidfd
-   is held) or `kill`; then atomics and volatile stores to zero every registered buffer
-   (`:339-353`), `tcgetattr`/`tcsetattr` to restore ECHO (`:356-371`, FR-71), one `write` of a
-   fixed notice (`:374-383`), then `_exit(128+n)` (`:327`, `:330-336`, FR-72). It writes nothing
+   is held) or `kill`; `tcgetattr`/`tcsetattr` to restore ECHO (`:405-420`, FR-71), one `write` of a
+   fixed notice (`:423-432`), then `_exit(128+n)` (`:337`, `:379-385`, FR-72). It writes nothing
    to stdout. Security review (v0.2): async-signal-safe and approved; `getppid`, `kill` and
    `pidfd_send_signal` are plain system calls and every other step is an atomic or volatile store
-   or a direct `write`. The v0.2 approval covers the four steps after `kill_and_wait`; the new first
-   step is reviewed in the v0.3 section. Residuals: the window between `getppid` and `kill` in which the requester
+   or a direct `write`. The v0.2 approval covers the steps other than `kill_and_wait`, which is
+   reviewed in the v0.3 section; revision 3.1 only moved the zeroing to the front. Residuals: the window between `getppid` and `kill` in which the requester
    can exit and its PID be reused (A-16; a held pidfd on Linux narrows it, `kill` on macOS does not);
    SIGTERM only, with no SIGKILL escalation; and `getppid` returns 0 across a PID namespace
    boundary, where the requester is not signalled at all (fail safe).
@@ -345,7 +345,7 @@ Result: pass.
 | any `Err` of `read_into` (start failure, I/O error of the pipes, timeout, over 1024 bytes, BR-07 violation, non-zero exit, signal exit) | `buffer.zeroize()` on the whole 1024-byte slice (`onepassword.rs:186-188`), before the error is returned | `zeroing_tests.rs`: `every_failed_read_leaves_the_whole_buffer_zeroed` (`:25`), `a_timed_out_read_leaves_the_whole_buffer_zeroed` (`:49`), `a_start_failure_leaves_the_buffer_zeroed_too` (`:60`) |
 | error after `read_into`, in askpass | `read_reference` returns `Err` (`askpass.rs:125`) and `line` is dropped; `ProtectedLine::drop` unregisters, then zeroes (`process_guard.rs:157-164`) | |
 | abort (BR-13) | `Release::run` has returned, so `line` is dropped, before `abort_connection` runs (`askpass.rs:201-205`); the abort blocks the four signals (`abort.rs:150`) | `tests/op_read_failures.rs` (SC-183) |
-| handled signal during the read | `zero_registered_regions` (`process_guard.rs:339-353`), volatile stores | `tests/op_read_signals.rs`: `sigterm_with_the_secret_in_the_buffer_releases_nothing` (SC-185) |
+| handled signal during the read | `zero_registered_regions` (`process_guard.rs:388-402`), volatile stores | `tests/op_read_signals.rs`: `sigterm_with_the_secret_in_the_buffer_releases_nothing` (SC-185) |
 | answer cannot be written (stdout closed) | `line` is dropped at the end of `Release::run` (`askpass.rs:68-73`); the result is `Failed`, not an abort | `askpass/tests.rs`: `closed_stdout_fails_with_status_1_and_no_secret_in_the_message` (native path) |
 | success | written once, then `ProtectedLine::drop` zeroes (`process_guard.rs:157-164`) | |
 | panic (unwinding) | `ProtectedLine::drop` runs while unwinding; `Cargo.toml` does not set `panic = "abort"` | |
@@ -359,49 +359,55 @@ Result: pass.
 
 ## DN-10, DN-17, FR-233, FR-234: signal handler order and async-signal-safety
 
-`on_signal` (`process_guard.rs:319-328`) runs, with all signals blocked (`sa_mask` full,
-`:304`), in this order:
+`on_signal` (`process_guard.rs:321-338`) runs, with all signals blocked (`sa_mask` full,
+`:306`), in this order (changed in revision 3.1, FR-246, finding F1):
 
-1. `op_child::kill_and_wait` (`process_guard/op_child.rs:82-100`): reads `CHILD_PID` (`:83`);
-   `waitpid(pid, WNOHANG)` first (`:86`, `is_running` `:104-107`) so that a reaped child (or a PID gone to
+1. `zero_registered_regions` (`:388-402`). Safe before the kill (A-79): the handler runs on the
+   only thread that reads the `op` pipe into the buffer, and it ends in `_exit`, so nothing refills it.
+2. `op_child::kill_and_wait` (`process_guard/op_child.rs:91-110`): reads `CHILD_PID` (`:92`);
+   `waitpid(pid, WNOHANG)` first (`is_running`, `:114-117`) so that a reaped child (or a PID gone to
    someone else: it would not be our child, `waitpid` fails) is never signalled; `kill(pid, SIGKILL)` to the
-   `op` process only (`:90`, A-78); then `waitpid` + `nanosleep(10 ms)` for at most 2000 ms (`REAP_WAIT`, `process_guard/reap.rs:7`; `:91-99`).
-2. `terminate_requester` (`process_guard.rs:229-254`): SIGTERM to R, only while `getppid() == R`.
-3. `zero_registered_regions` (`:339-353`).
-4. `restore_echo` (`:356-371`).
-5. `write_notice` (`:374-383`), one `write` of a fixed text.
-6. `_exit(128 + n)` (SIGINT: the configured status, `:330-336`).
+   `op` process only (`:99`, A-78); then `waitpid` + `nanosleep(10 ms)` for at most 2000 ms (`REAP_WAIT`,
+   `process_guard/reap.rs:7`; `:101-108`).
+3. `terminate_requester` (`process_guard.rs:230-256`): SIGTERM to R, only while `getppid() == R`.
+4. `restore_echo` (`:405-420`).
+5. `write_notice` (`:423-432`), one `write` of a fixed text.
+6. `_exit(128 + n)` (SIGINT: the configured status, `exit_status`, `:379-385`).
 
-Async-signal-safety: the calls are `waitpid`, `kill`, `clock_gettime` (`op_child.rs:115`),
+Test builds only: `record` (`:363-377`; a no-op in other builds, `:351`) logs steps 1 to 3 into a page
+that a test shares (`STEP_LOG`); production code never sets it.
+
+Async-signal-safety: the calls are `waitpid`, `kill`, `clock_gettime` (`op_child.rs:125`),
 `nanosleep`, `getppid`, `pidfd_send_signal` via `syscall`, `tcgetattr`, `tcsetattr`, `write` and `_exit`;
 all are on the POSIX async-signal-safe list or plain system calls. The rest is atomic loads and
 volatile stores. No allocation, no lock, no `std` I/O. The arithmetic is on small values
-(`monotonic_ms`, `op_child.rs:109-122`; `128 + signal`, `process_guard.rs:334`). The state is
-`static AtomicI32 CHILD_PID` (`op_child.rs:16`), published by `spawn_watched` (`:55`), withdrawn by
-`ChildWatch::drop` with a compare-exchange (`:25-29`).
+(`monotonic_ms`, `op_child.rs:119-132`; `128 + signal`, `process_guard.rs:383`). The state is
+`static AtomicI32 CHILD_PID` (`op_child.rs:17`), published by `spawn_watched` (`:64`), withdrawn by
+`ChildWatch::drop` with a compare-exchange (`:26-30`).
 Invariant to keep: the release path is single-threaded (the only non-test `thread::Builder` site is
 the wrapper's `ssh -V` probe, `preflight/probe.rs:37`; the `thread::spawn` in `delegate.rs:201` is in
 its `tests` module), because `pthread_sigmask` blocks per thread (see the next section).
 One CHILD_PID slot is enough: a second `op read` never starts (FR-235; SC-186).
 
-Observed residual (Low, finding F1): the kill-and-wait comes first, so zeroing and SIGTERM to R wait up
-to 2000 ms behind an `op` that does not die (uninterruptible wait). The buffer stays live that long; no
-other process can read it (core dumps off, `process_guard.rs:52-67`) and the process then `_exit`s.
+Finding F1 closed in revision 3.1: an `op` that does not die (uninterruptible wait) still delays the
+SIGTERM to R and the exit by up to 2000 ms, but no longer the zeroing.
 
-Tests: `tests/op_read_signals.rs` (SIGHUP, SIGINT, SIGQUIT, SIGTERM;
-`op_is_gone_before_the_sigterm_reaches_ssh`, `:182`), `process_guard/op_child/tests.rs`
+Tests: `process_guard/tests.rs` (`the_handler_zeroes_the_buffer_before_it_ends_the_op_child`, SC-206;
+`the_handler_zeroes_the_buffer_before_it_signals_the_requester`, SC-212: step log zero, SIGKILL to `op`,
+SIGTERM to R, and `op` already reaped when R gets SIGTERM), `tests/op_read_signals.rs` (SIGHUP, SIGINT,
+SIGQUIT, SIGTERM; `op_is_gone_before_the_sigterm_reaches_ssh`, `:182`), `process_guard/op_child/tests.rs`
 (`a_running_child_is_killed_and_reaped`, `:12`; `a_child_that_was_already_reaped_is_not_signalled`, `:28`).
 
 Result: pass.
 
 ## DN-17, FR-234: the spawn signal mask window (`spawn_watched`)
 
-`spawn_then` (`process_guard/op_child.rs:40-62`): blocks the four handled signals in the calling thread
-(`block_handled_signals`, `:65-77`, mask saved in `previous`), starts the child, stores `CHILD_PID`
-(`:55`) and only then restores the saved mask (`:60`), so a signal that arrives between `fork` and
+`spawn_then` (`process_guard/op_child.rs:49-71`): blocks the four handled signals in the calling thread
+(`block_handled_signals`, `:74-86`, mask saved in `previous`), starts the child, stores `CHILD_PID`
+(`:64`) and only then restores the saved mask (`:69`), so a signal that arrives between `fork` and
 the store is held and delivered after the PID is published (the handler then finds and kills the child).
 If the start fails the mask is restored too and no PID is published (the handler then only zeroes).
-The child gets the caller's mask back in `pre_exec` (`:47-50`: `pthread_sigmask`, async-signal-safe),
+The child gets the caller's mask back in `pre_exec` (`:56-59`: `pthread_sigmask`, async-signal-safe),
 because the standard library would otherwise hand it the blocked mask. Handlers are reset by `exec`.
 Tests: `a_signal_between_the_start_and_the_publication_waits_for_the_pid` (`:78`),
 `the_child_does_not_inherit_the_blocked_signals` (`:44`), both in `process_guard/op_child/tests.rs`.
@@ -437,25 +443,25 @@ Spawn sites added in v0.3 (extend the FR-43 table above):
 
 | Site | Program and arguments | Secret? |
 |---|---|---|
-| `onepassword.rs:198-199` (`run_read`, started by `spawn_watched`, `op_child.rs:52`) | `op read --no-newline <reference>`; the reference is validated first (`EntryName::parse`, `askpass.rs:66`; `backend/mod.rs:56-63`; `src/backend/onepassword/reference.rs:35-57`: `op://` prefix, `A-Za-z0-9-_. ` only, 512 bytes), so it cannot start with `-` and cannot be an option | No: a reference names a field, it is not its value (vault and item names are visible in `ps`) |
+| `onepassword.rs:201-202` (`run_read`, started by `spawn_watched`, `op_child.rs:43`) | `op read --no-newline <reference>`; the reference is validated first (`EntryName::parse`, `askpass.rs:66`; `backend/mod.rs:56-63`; `src/backend/onepassword/reference.rs:35-57`: `op://` prefix, `A-Za-z0-9-_. ` only, 512 bytes), so it cannot start with `-` and cannot be an option | No: a reference names a field, it is not its value (vault and item names are visible in `ps`) |
 | `onepassword/version.rs:54-56` (`check_version_within`) | `op --version`, stdin `/dev/null`, own process group (A-77) | No |
 
 Texts that can reach the terminal, `-v` or the abort line (`askpass.rs:201-205`, `:211-219`):
 
 - fixed reasons only for no `op`, start failure (OS error text), timeout, invalid secret
-  (`ReadError` `Display`, `onepassword.rs:148-162`); "invalid secret" is the same text for over-long,
+  (`ReadError` `Display`, `onepassword.rs:151-165`); "invalid secret" is the same text for over-long,
   empty, or a control byte, so no length or property of the value is revealed (FR-163, FR-174);
 - `1Password unavailable: op is not executable: <path>` (wrapper pre-flight, exit 5): the path is shown in
-  display form by `LookupError::fmt` (`onepassword.rs:77-88`), not by the caller;
+  display form by `LookupError::fmt` (`onepassword.rs:80-91`), not by the caller;
 - `1Password read failed: <cause>`: the first stderr line of `op` cut at 200 raw bytes, then converted
-  by `display_one_line` (`failure_cause` `onepassword.rs:242-249`, `quoted` `:285-288`;
-  `display.rs:11-33`): control characters, ESC and C1 bytes become visible, LF becomes `^J`. Stdout is
+  by `display_one_line` (`failure_cause` `onepassword.rs:245-252`, `quoted` `:289-292`;
+  `display_safe` `display.rs:49-65`, `display_one_line` `:69-71`): control characters, ESC and C1 bytes become visible, LF becomes `^J`. Stdout is
   never quoted. Stderr is kept in an ordinary `Vec` (4096 bytes), which is not zeroed: it is not a secret
   by contract;
 - debug lines of the read (V3-T6, BR-35 b item 5a): `1Password: op not found` (`askpass.rs:115`),
-  `1Password: cannot run <op path>: <error>` (`onepassword.rs:200-203`), and after the child ended
+  `1Password: cannot run <op path>: <error>` (`onepassword.rs:202-206`), and after the child ended
   `1Password: <op path>: <exit status | signal | timeout> after <ms> ms` plus the first stderr line
-  (`log_end`, `:266-283`). The `op` path goes through `display_one_line`; no length or byte of stdout is
+  (`log_end`, `:269-286`). The `op` path goes through `display_one_line`; no length or byte of stdout is
   logged;
 - `op --version` text only after parse, in display form (`judge_version`, `onepassword/version.rs:81-95`; the wrapper debug
   line `op: <path>: version <text>`, `preflight/op.rs:28`, logged at `preflight/plan.rs:138`).
@@ -463,9 +469,14 @@ Test: `tests/op_read_signals.rs:105`, `tests/op_read_failures.rs:263`, `tests/op
 and `tests/op_report.rs:240`, `:283` assert `op-canary` absent from stderr. `tests/canary_sweep.rs` has
 no 1Password row (no `op://` or fake `op` in it; SC-66 does not cover `op` runs).
 
-Result: pass. Residual (Low, finding F2): a Unicode format character (for example U+202E) is not a
-control character and passes `display_safe` (`display.rs:22` tests `is_control` only); `op`'s error text
-can therefore carry bidi marks into the abort line and `-v` output.
+Result: pass. Finding F2 closed in revision 3.1 (BR-21 i, j): `display_safe` (`display.rs:49-65`) shows
+every Unicode 17.0 Cf character (bidi controls, zero-width characters, soft hyphen, tags; table
+`FORMAT_CHARACTERS`, `:10-31`) and U+2028/U+2029 as `?` (`is_hidden_layout`, `:36-41`), wherever the
+display form applies, `op`'s stderr line included. Tests: `unicode_format_characters_are_made_visible`
+(all 170 code points and the 40 range neighbours, SC-207), `line_and_paragraph_separators_are_made_visible`
+(SC-208), `a_bidi_override_in_the_stderr_of_op_is_made_visible` (`tests/op_read_failures.rs`, SC-209), the
+SC-93 pty rows (`tests/prompt_terminal.rs`). Out of scope (Won't, 3.1): other invisible or confusable
+characters (for example combining marks, homoglyphs).
 
 ## A-77, A-78, A-64: how the two children are ended and kept
 
@@ -481,15 +492,22 @@ can therefore carry bidi marks into the abort line and `-v` output.
 
 ## A-64, A-69: trust in `PATH` and in the authorised session
 
-`find_op` (`onepassword.rs:63-67`) takes the first regular file called `op` on the `PATH` of the
-askpass process, executable or not, with no fallback `PATH` when the variable is unset (`path_var?`,
-`:64`). `locate_op` (`:91-99`) adds the execute bit for the wrapper pre-flight
+`find_op` (`onepassword.rs:65-70`) takes the first regular file called `op` in an absolute element of
+the `PATH` of the askpass process, executable or not, with no fallback `PATH` when the variable is unset
+(`path_var?`, `:66`); empty and relative elements are skipped (`:67`, revision 3.1, BR-45 a, BR-46 a,
+A-81), so the working directory never decides which `op` runs. `locate_op` (`:94-102`) adds the execute bit for the wrapper pre-flight
 (`preflight/op.rs:23`). The wrapper and askpass resolve separately, each from its own `PATH`
 (`askpass.rs:113-114`). Whoever controls `PATH` of the wrapped command or an earlier `PATH` entry gets
 the reference and the filtered environment, including `OP_*` tokens; this is the same trust as for `ssh`
-itself (A-02, A-69). Findings F3 and F4 list the two hardenings.
+itself (A-02, A-69). Finding F3 is closed in 3.1; F4 (separate resolution) is accepted by the owner.
+Tests: `find_op_skips_empty_and_relative_path_entries`, `locate_op_skips_empty_and_relative_path_entries`
+(`onepassword/lookup_tests.rs`, SC-210, SC-211), the abort at the prompt (`tests/op_read_failures.rs`,
+SC-213) and exit 5 at pre-flight (`tests/op_preflight_failures.rs`, SC-214). The NFR-21 test guard also
+checks empty and relative `PATH` elements against the working directory of the started command
+(`op_guard::resolved_against`; self-test
+`a_relative_path_element_is_checked_against_the_commands_working_directory`).
 
-Result: pass by design (accepted trust); hardenings open.
+Result: pass by design (accepted trust); F3 closed, F4 accepted.
 
 ## NFR-05 (v0.3): the test-only knobs are absent from the release build
 
@@ -537,13 +555,13 @@ from the project owner.
 
 | ID | Severity | Finding | Status |
 |---|---|---|---|
-| F1 | Low | The handler ends the `op` child before it zeroes the buffer and signals R (DN-17 order); an unkillable `op` delays both by up to 2000 ms (`op_child.rs:91-99`). Zeroing first would shorten the window for the secret; killing first keeps the child from outliving ssh-pass | open, owner decision |
-| F2 | Low | `display_safe` makes C0, DEL and C1 controls visible but not Unicode format characters (`display.rs:22`, `is_control` only); bidi marks in `op`'s stderr reach the abort line and `-v` | open, owner decision |
-| F3 | Low | `find_op` accepts relative and empty `PATH` elements (`onepassword.rs:63-67`, `split_paths` then `join("op")`); the result then depends on the working directory. Checked with a stand-in program (not `op`): `Command::new` with the relative candidate runs the file in askpass's working directory for `PATH` `:/usr/bin`, `/usr/bin:`, `.` and `/usr/bin::/bin`; same trust as the shell. `find_op` also accepts a non-executable file; the start then fails (`cannot run op`) | open, owner decision |
-| F4 | Low | The `op` that the wrapper pre-flight checks (`preflight/op.rs:23`) and the `op` that askpass runs (`askpass.rs:113-114`) are resolved separately and may differ | open, owner decision |
+| F1 | Low | The handler ends the `op` child before it zeroes the buffer and signals R (DN-17 order); an unkillable `op` delays both by up to 2000 ms (`op_child.rs:91-99`). Zeroing first would shorten the window for the secret; killing first keeps the child from outliving ssh-pass | closed in revision 3.1: zero, then kill and reap `op`, then SIGTERM to R (FR-246; SC-206, SC-212) |
+| F2 | Low | `display_safe` makes C0, DEL and C1 controls visible but not Unicode format characters (`display.rs:22`, `is_control` only); bidi marks in `op`'s stderr reach the abort line and `-v` | closed in revision 3.1: Cf (Unicode 17.0) and U+2028/U+2029 shown as `?` (BR-21 i, j; SC-207 to SC-209, SC-93) |
+| F3 | Low | `find_op` accepts relative and empty `PATH` elements (`onepassword.rs:63-67`, `split_paths` then `join("op")`); the result then depends on the working directory. Checked with a stand-in program (not `op`): `Command::new` with the relative candidate runs the file in askpass's working directory for `PATH` `:/usr/bin`, `/usr/bin:`, `.` and `/usr/bin::/bin`; same trust as the shell. `find_op` also accepts a non-executable file; the start then fails (`cannot run op`) | closed in revision 3.1: only absolute elements are searched (BR-45 a, BR-46 a; SC-210, SC-211, SC-213, SC-214); the non-executable case is unchanged (BR-46 a) |
+| F4 | Low | The `op` that the wrapper pre-flight checks (`preflight/op.rs:23`) and the `op` that askpass runs (`askpass.rs:113-114`) are resolved separately and may differ | accepted by the owner (Gate C of v0.3; A-81) |
 | F5 | Low | The NFR-05 CI step listed `SSH_PASS_TEST_BACKEND` and none of the v0.3 knobs | done in V3-T8: `ci.yml:175` matches the `SSH_PASS_TEST_` prefix |
 | F6 | Low | Test-guard items | done in V3-T8: F6a, the env-cleared marker (`op_guard::clear_env`, removed before the start) replaces parsing of the `Debug` text; F6b, the E2E `World` has its own `bin/` with symlinked `ssh`/`scp` and a guarded `PATH` `bin:/usr/bin:/bin`, and the E2E entries are removed from `RAW_START_ALLOWED` (native files stay allowlisted by design, NFR-24) |
-| F7 | Info | Between `fork` and `pre_exec` the child runs with the standard library's mask, so a group-directed signal can run `on_signal` in a child that is not yet `exec`ed (`op_child.rs:47-50`); effect: the child ends, at most a doubled notice line. Not verified on this toolchain | open, owner decision |
+| F7 | Info | Between `fork` and `pre_exec` the child runs with the standard library's mask, so a group-directed signal can run `on_signal` in a child that is not yet `exec`ed (`op_child.rs:56-59`); effect: the child ends, at most a doubled notice line. Not verified on this toolchain | open, owner decision |
 
 ## Reproduce
 

@@ -16,6 +16,8 @@ use common::{Sandbox, ssh_pass_exe};
 const WAIT: Duration = Duration::from_secs(10);
 /// Bytes that must never reach the terminal from a server-chosen prompt (SC-93).
 const FORBIDDEN: [u8; 6] = [0x00, 0x07, 0x1b, 0x7f, 0x9b, 0xff];
+/// UTF-8 of U+202E, U+2066 and U+2028, which must not reach the terminal either (SC-93, 3.1).
+const FORBIDDEN_SEQUENCES: [&[u8]; 3] = [b"\xe2\x80\xae", b"\xe2\x81\xa6", b"\xe2\x80\xa8"];
 
 /// `ssh-pass` in askpass mode with the raw prompt bytes as its argument. fake-ssh cannot carry
 /// invalid UTF-8 in its environment, so these rows start askpass directly.
@@ -43,6 +45,10 @@ fn show(prompt: &[u8], hint: Option<&str>, shown: &str) -> Pty {
     for byte in FORBIDDEN {
         assert!(!raw.contains(&byte), "byte {byte:#04x} in {raw:?}");
     }
+    for sequence in FORBIDDEN_SEQUENCES {
+        let found = raw.windows(sequence.len()).any(|w| w == sequence);
+        assert!(!found, "{sequence:x?} in {raw:?}");
+    }
     pty
 }
 
@@ -58,6 +64,18 @@ fn escape_and_other_c0_controls_reach_the_terminal_in_caret_form() {
 #[test]
 fn del_and_a_utf8_c1_control_are_shown_as_caret_and_question_mark() {
     show("x\x7fy\u{9b}z: ".as_bytes(), None, "x^?y?z: ");
+}
+
+// SC-93 (3.1): BR-21 i
+#[test]
+fn bidi_controls_reach_the_terminal_as_question_marks() {
+    show("a\u{202E}b\u{2066}c: ".as_bytes(), None, "a?b?c: ");
+}
+
+// SC-93 (3.1): BR-21 j
+#[test]
+fn a_line_separator_reaches_the_terminal_as_a_question_mark() {
+    show("x\u{2028}y: ".as_bytes(), None, "x?y: ");
 }
 
 // SC-93

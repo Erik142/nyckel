@@ -1,6 +1,8 @@
 //! A failed `op read` at the password prompt aborts the connection and is never delegated or
 //! retried (FR-24, FR-231, FR-232, FR-235, FR-244, FR-245, BR-46 f and g, E-75, E-76); the
 //! release record exists before `op` runs (SC-197), a large stderr does not block (SC-196).
+//! Revision 3.1: a bidi override in `op`'s stderr is shown as `?` (SC-209), and an `op` that
+//! only an empty or relative `PATH` element reaches is not found (SC-213).
 #![cfg(feature = "test-backend")]
 
 #[path = "abort/support.rs"]
@@ -17,7 +19,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use abort_support::assert_ended_by_signal;
-use common::{OP_CANARY, Sandbox, stderr_of};
+use common::{FAKE_OP_EXE, OP_CANARY, Sandbox, stderr_of};
 use op_support::{
     REFERENCE, asking, asking_once, assert_aborted, process_exists, read_end, read_pid,
 };
@@ -266,4 +268,71 @@ fn the_release_record_exists_before_op_runs_and_holds_no_secret() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     assert_eq!(sandbox.record("answer"), OP_CANARY.as_bytes());
     assert!(!process_exists(read_pid(&sandbox)));
+}
+
+// SC-209: BR-21 h, i, BR-46 f
+#[test]
+fn a_bidi_override_in_the_stderr_of_op_is_made_visible() {
+    let sandbox = Sandbox::new();
+    let mut cmd = asking_once(&sandbox);
+    cmd.env("FAKE_OP_READ_EXIT", "1")
+        .env("FAKE_OP_READ_STDERR", "[ERROR] \u{202E}dekcol\n");
+
+    let output = sandbox.run(&mut cmd);
+
+    assert_aborted(&sandbox, &output, "1Password read failed: [ERROR] ?dekcol");
+    assert!(
+        !output.stderr.windows(3).any(|w| w == "\u{202E}".as_bytes()),
+        "U+202E reached stderr: {:?}",
+        stderr_of(&output)
+    );
+    assert!(output.stdout.is_empty());
+}
+
+/// A directory with a copy of the fake `op`, and `sub` below it with another one. Under `bin/`,
+/// which the canary sweep leaves out like the fake `op` itself.
+fn dir_with_op_and_sub(sandbox: &Sandbox) -> std::path::PathBuf {
+    let dir = sandbox.bin_dir().join("cwd");
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    for op in [dir.join("op"), dir.join("sub").join("op")] {
+        fs::copy(FAKE_OP_EXE, &op).unwrap();
+        fs::set_permissions(&op, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    dir
+}
+
+// SC-213: BR-46 a, f, g, FR-232, E-75, A-81
+#[test]
+fn an_op_reachable_only_through_an_empty_or_relative_path_element_is_not_found_at_the_prompt() {
+    for row in 0..5 {
+        let sandbox = Sandbox::new();
+        let cwd = dir_with_op_and_sub(&sandbox);
+        let empty = sandbox.bin_dir().join("empty");
+        fs::create_dir(&empty).unwrap();
+        let (c, e) = (cwd.display(), empty.display());
+        let path = match row {
+            0 => ".".to_owned(),
+            1 => format!(":{e}"),
+            2 => format!("{e}:"),
+            3 => format!("sub:{e}"),
+            _ => c.to_string(),
+        };
+        let mut cmd = asking_once(&sandbox);
+        cmd.env("PATH", &path).current_dir(&cwd);
+
+        let output = sandbox.run(&mut cmd);
+
+        if row == 4 {
+            assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+            assert_eq!(sandbox.record("answer"), OP_CANARY.as_bytes());
+            assert_eq!(sandbox.op_invocations(), ["read"]);
+        } else {
+            assert_aborted(&sandbox, &output, "1Password unavailable: op not found");
+            assert_eq!(
+                sandbox.op_invocations(),
+                Vec::<String>::new(),
+                "PATH {path}"
+            );
+        }
+    }
 }

@@ -226,11 +226,12 @@ pub fn block_handled_signals() {
 /// Async-signal-safe: `getppid`, `kill` and `pidfd_send_signal` are plain system calls. Only
 /// while `getppid()` is still the requester: when it died, askpass was handed to another
 /// parent and the PID may belong to someone else.
-fn terminate_requester() {
+/// True when a SIGTERM was sent.
+fn terminate_requester() -> bool {
     let pid = REQUESTER_PID.load(Ordering::SeqCst);
     // SAFETY: getppid cannot fail and takes no arguments.
     if pid <= 0 || unsafe { libc::getppid() } != pid {
-        return;
+        return false;
     }
     #[cfg(target_os = "linux")]
     {
@@ -246,11 +247,12 @@ fn terminate_requester() {
                     0u32,
                 );
             }
-            return;
+            return true;
         }
     }
     // SAFETY: kill takes a PID and a signal number; no memory is involved.
     unsafe { libc::kill(pid, libc::SIGTERM) };
+    true
 }
 
 /// Installed signal handlers for SIGINT, SIGTERM, SIGHUP and SIGQUIT; dropping puts back what
@@ -317,14 +319,61 @@ fn replace_handler(signal: libc::c_int) -> io::Result<Option<libc::sigaction>> {
 }
 
 extern "C" fn on_signal(signal: libc::c_int) {
-    // An `op read` child ends first, so none outlives us (FR-234, DN-17).
-    op_child::kill_and_wait();
-    terminate_requester();
+    // The secret goes first, so an `op` that does not die cannot hold it up (FR-246, A-79).
+    // Nothing refills the buffer: the reading thread is the one running this handler.
     zero_registered_regions();
+    record(Step::Zeroed);
+    // Then an `op read` child ends and is reaped, so none outlives us and ssh never meets it
+    // (FR-234, DN-17); only then does R get its SIGTERM.
+    if op_child::kill_and_wait() {
+        record(Step::OpEnded);
+    }
+    if terminate_requester() {
+        record(Step::RequesterSignalled);
+    }
     restore_echo();
     write_notice(signal);
     // SAFETY: `_exit` is async-signal-safe and does not run destructors or flush buffers.
     unsafe { libc::_exit(exit_status(signal)) }
+}
+
+/// A step of the handler that a test can observe (SC-206, SC-212).
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum Step {
+    Zeroed = 1,
+    OpEnded = 2,
+    RequesterSignalled = 3,
+}
+
+/// Release builds record nothing.
+#[cfg(not(test))]
+fn record(_step: Step) {}
+
+/// Test builds only: where the handler logs its steps, a page shared with the test (byte 0
+/// counts the entries that follow); null when no test asked for a log.
+#[cfg(test)]
+static STEP_LOG: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
+/// Entries the log page has room for.
+#[cfg(test)]
+const STEP_LOG_ENTRIES: usize = 15;
+
+/// Async-signal-safe: an atomic load and volatile stores.
+#[cfg(test)]
+fn record(step: Step) {
+    let log = STEP_LOG.load(Ordering::SeqCst);
+    if log.is_null() {
+        return;
+    }
+    // SAFETY: a test that sets `STEP_LOG` points it at a live page of at least
+    // `STEP_LOG_ENTRIES + 1` bytes.
+    unsafe {
+        let count = usize::from(log.read_volatile());
+        if count < STEP_LOG_ENTRIES {
+            log.add(1 + count).write_volatile(step as u8);
+            log.write_volatile(count as u8 + 1);
+        }
+    }
 }
 
 fn exit_status(signal: libc::c_int) -> libc::c_int {

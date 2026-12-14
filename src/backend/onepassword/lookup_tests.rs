@@ -60,3 +60,73 @@ fn the_not_executable_path_is_shown_in_display_form() {
     assert!(!text.contains('\n'), "{text}");
     assert!(text.ends_with("a^Jb/op"), "{text}");
 }
+
+/// A relative path that names the absolute directory `dir` from the working directory: one
+/// `..` per component of the working directory, then `dir` without its leading `/`.
+fn relative_to_cwd(dir: &Path) -> PathBuf {
+    let cwd = std::env::current_dir().unwrap();
+    let up = cwd.components().skip(1).map(|_| "..");
+    let mut rel: PathBuf = up.collect();
+    rel.push(dir.strip_prefix("/").unwrap());
+    assert!(rel.is_relative() && rel.join("op").is_file(), "{rel:?}");
+    rel
+}
+
+/// `parts` joined into one `PATH` value.
+fn path_of(parts: &[&OsStr]) -> OsString {
+    let mut value = OsString::new();
+    for part in parts {
+        value.push(part);
+    }
+    value
+}
+
+// SC-210: BR-46 a, A-81
+#[test]
+fn find_op_skips_empty_and_relative_path_entries() {
+    let f = fixture();
+    let dir = f.dir.path();
+    fs::write(dir.join("op"), "x").unwrap();
+    let rel = relative_to_cwd(dir);
+    let (d, r) = (dir.as_os_str(), rel.as_os_str());
+    let found = Some(dir.join("op"));
+    let rows: [(OsString, Option<PathBuf>); 7] = [
+        (path_of(&[r]), None),
+        (path_of(&[r, ":".as_ref(), d]), found.clone()),
+        (path_of(&["bin:".as_ref(), d]), found.clone()),
+        (path_of(&[":".as_ref(), d]), found.clone()),
+        (path_of(&[d, ":".as_ref()]), found.clone()),
+        (path_of(&[".::".as_ref(), d]), found.clone()),
+        (path_of(&[":.:".as_ref()]), None),
+    ];
+
+    for (path, want) in rows {
+        assert_eq!(find_op(Some(&path)), want, "PATH {path:?}");
+    }
+    assert_eq!(find_op(None), None, "PATH unset");
+}
+
+// SC-211: BR-45 a, E-73, A-81
+#[test]
+fn locate_op_skips_empty_and_relative_path_entries() {
+    let f = fixture();
+    let dir = f.dir.path();
+    let file = dir.join("op");
+    fs::write(&file, "x").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    let rel = relative_to_cwd(dir);
+    let (d, r) = (dir.as_os_str(), rel.as_os_str());
+
+    let not_found = locate_op(Some(r)).unwrap_err();
+    assert_eq!(not_found, LookupError::NotFound);
+    assert_eq!(not_found.to_string(), "op not found");
+    assert_eq!(
+        locate_op(Some(&path_of(&[r, ":".as_ref(), d]))),
+        Ok(file.clone())
+    );
+    assert_eq!(
+        locate_op(Some(&path_of(&["::".as_ref(), d, ":".as_ref()]))),
+        Ok(file)
+    );
+    assert_eq!(locate_op(None), Err(LookupError::NotFound), "PATH unset");
+}

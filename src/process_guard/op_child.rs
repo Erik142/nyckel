@@ -1,5 +1,6 @@
 //! The `op read` child in the release state (FR-234, DN-17): its PID is published to the signal
-//! handler, which ends the child before the other steps so that no `op` outlives ssh-pass.
+//! handler, which ends the child after zeroing the buffers and before it signals R (FR-246), so
+//! that no `op` outlives ssh-pass.
 //! Only `op read` is published; the `op --version` child is left to end by itself (A-77).
 
 use std::io;
@@ -26,6 +27,14 @@ impl Drop for ChildWatch {
     fn drop(&mut self) {
         let _ = CHILD_PID.compare_exchange(self.0, 0, Ordering::SeqCst, Ordering::SeqCst);
     }
+}
+
+/// Test builds only: publishes `pid`, a child that the test started itself (in a forked
+/// process, where `Command` must not be used).
+#[cfg(test)]
+pub(super) fn watch_pid(pid: libc::pid_t) -> ChildWatch {
+    CHILD_PID.store(pid, Ordering::SeqCst);
+    ChildWatch(pid)
 }
 
 /// Starts `command` and publishes the child's PID. The handled signals are blocked from before
@@ -78,13 +87,13 @@ fn block_handled_signals() -> libc::sigset_t {
 
 /// Async-signal-safe: `waitpid`, `kill`, `clock_gettime` and `nanosleep` are system calls.
 /// SIGKILL goes to the `op` process only, never its group (A-78). The wait is at most 2000 ms;
-/// a child that has not ended by then is left (BR-46 e).
-pub(super) fn kill_and_wait() {
+/// a child that has not ended by then is left (BR-46 e). True when a SIGKILL was sent.
+pub(super) fn kill_and_wait() -> bool {
     let pid = CHILD_PID.load(Ordering::SeqCst);
     // `waitpid` first: the PID of a child that was reaped may belong to someone else now. The
     // handler interrupts the main flow, so nothing reaps between this check and the kill.
     if pid <= 0 || !is_running(pid) {
-        return;
+        return false;
     }
     // SAFETY: kill takes a PID and a signal number; no memory is involved.
     unsafe { libc::kill(pid, libc::SIGKILL) };
@@ -97,6 +106,7 @@ pub(super) fn kill_and_wait() {
         // SAFETY: `step` is a valid timespec; the remainder pointer may be null.
         unsafe { libc::nanosleep(&step, std::ptr::null_mut()) };
     }
+    true
 }
 
 /// True while `pid` is a child that has not been reaped. `waitpid` with `WNOHANG` reaps the

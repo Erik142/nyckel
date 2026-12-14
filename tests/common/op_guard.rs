@@ -65,6 +65,19 @@ pub fn check_path(path: &OsStr, roots: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
+/// `path` with every empty or relative element made absolute against `dir`, as a process
+/// whose working directory is `dir` would resolve it.
+pub fn resolved_against(path: &OsStr, dir: &Path) -> OsString {
+    let resolved = std::env::split_paths(path).map(|element| {
+        if element.as_os_str().is_empty() {
+            dir.to_path_buf()
+        } else {
+            dir.join(element)
+        }
+    });
+    std::env::join_paths(resolved).expect("no element holds a colon")
+}
+
 /// The refusal names `dir` as holding an `op` outside the sandbox (NFR-21).
 pub fn assert_refused_outside(reason: &str, dir: &Path) {
     assert!(reason.contains("not inside the test sandbox"), "{reason}");
@@ -162,6 +175,11 @@ fn check_startable(cmd: &Command) {
     let inherited = std::env::var_os("PATH");
     for value in path_values(cmd, inherited.as_deref()) {
         assert_path(&value);
+        // `check_path` resolves an empty or relative element against the test process's
+        // working directory; the started process resolves it against its own.
+        if let Some(dir) = cmd.get_current_dir() {
+            assert_path(&resolved_against(&value, dir));
+        }
     }
     if let Err(reason) = check_other_ssh_pass(cmd) {
         panic!("{reason}");

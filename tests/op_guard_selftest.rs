@@ -8,15 +8,15 @@
 
 mod common;
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::op_guard::{
-    assert_refused_outside, check_other_ssh_pass, check_path, check_test_backend_build, clear_env,
-    path_values,
+    assert_refused_outside, assert_startable, check_other_ssh_pass, check_path,
+    check_test_backend_build, clear_env, path_values, resolved_against,
 };
 use common::{FAKE_OP_EXE, SSH_RUNNER_EXE, Sandbox, run};
 use tempfile::TempDir;
@@ -395,4 +395,29 @@ fn rust_files(dir: &Path) -> Vec<PathBuf> {
         }
     }
     files
+}
+
+// A-81: an empty or relative element is checked against the working directory of the started
+// process too, not only against the test process's.
+#[test]
+fn a_relative_path_element_is_checked_against_the_commands_working_directory() {
+    let outside = outside_dir_with_op();
+    let base = outside.path();
+
+    assert_eq!(
+        resolved_against(OsStr::new(".::sub:/usr/bin"), base),
+        std::env::join_paths([
+            base.join("."),
+            base.to_path_buf(),
+            base.join("sub"),
+            "/usr/bin".into()
+        ])
+        .unwrap()
+    );
+    let mut cmd = Command::new("/usr/bin/true");
+    clear_env(&mut cmd).env("PATH", ".").current_dir(base);
+    let refused = catch_unwind(AssertUnwindSafe(|| assert_startable(&mut cmd)));
+
+    let reason = *refused.expect_err("started").downcast::<String>().unwrap();
+    assert!(reason.contains("not inside the test sandbox"), "{reason}");
 }

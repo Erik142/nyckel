@@ -59,9 +59,12 @@ pub fn read_timeout() -> Duration {
 }
 
 /// The first `op` file on `path_var`: a regular file named `op`, executable or not. Askpass
-/// uses it as it is, because a file that cannot be run fails at the start (BR-46 a).
+/// uses it as it is, because a file that cannot be run fails at the start (BR-46 a). Only
+/// absolute elements are searched: an empty or relative one would resolve against the working
+/// directory (BR-45 a, A-81).
 pub fn find_op(path_var: Option<&OsStr>) -> Option<PathBuf> {
     std::env::split_paths(path_var?)
+        .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join("op"))
         .find(|candidate| std::fs::metadata(candidate).is_ok_and(|meta| meta.is_file()))
 }

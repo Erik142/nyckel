@@ -1,6 +1,7 @@
 //! The ways the availability check of a 1Password entry fails (SC-191; FR-219, FR-220, BR-45 a,
 //! b, d, BR-40 e, E-73, E-74): exit 5, the line `1Password unavailable: <cause>`, no target, no
-//! `op read`. `op` is always the fake `op` of the sandbox (NFR-20).
+//! `op read`. `op` is always the fake `op` of the sandbox (NFR-20). Revision 3.1: an `op` that
+//! only an empty or relative `PATH` element reaches is not found (SC-214, A-81).
 #![cfg(feature = "test-backend")]
 
 mod common;
@@ -9,8 +10,9 @@ mod op_support;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 
-use common::{Sandbox, stderr_of};
+use common::{FAKE_OP_EXE, FAKE_SSH_EXE, Sandbox, stderr_of};
 use op_support::{REFERENCE, assert_unavailable, pass_reference, target_started};
 
 /// Scaled replacement of the 5 s limit (test-backend builds only). Only the row whose fake `op`
@@ -185,4 +187,76 @@ fn a_failing_check_ends_mapping_and_generic_mode_without_the_target() {
     ]));
     assert_unavailable(&generic, &output, "op not found");
     assert!(!generic.records_dir().join("scp/argv").exists());
+}
+
+/// The directories of SC-214, under `bin/`, which the canary sweep leaves out like the fake
+/// `op` itself: `cwd` with a fake `op` and `cwd/sub` with another, and `s` with only `ssh`.
+fn cwd_with_op_and_ssh_only_dir(sandbox: &Sandbox) -> (PathBuf, PathBuf) {
+    let (cwd, ssh_only) = (sandbox.bin_dir().join("cwd"), sandbox.bin_dir().join("s"));
+    fs::create_dir_all(cwd.join("sub")).unwrap();
+    fs::create_dir(&ssh_only).unwrap();
+    for op in [cwd.join("op"), cwd.join("sub").join("op")] {
+        fs::copy(FAKE_OP_EXE, &op).unwrap();
+        fs::set_permissions(&op, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::copy(FAKE_SSH_EXE, ssh_only.join("ssh")).unwrap();
+    (cwd, ssh_only)
+}
+
+/// Builds a row's `PATH` from the `cwd` and `s` directories.
+type PathOf = fn(&str, &str) -> String;
+
+/// What a row of SC-214 expects.
+#[derive(Clone, Copy, PartialEq)]
+enum Outcome {
+    Exit5,
+    /// Exit 5 of `--dry-run`, whose report on stdout ends at `entry status: unavailable`.
+    DryRunExit5,
+    Connects,
+}
+
+// SC-214: BR-45 a, d, FR-219, FR-220, E-73, A-81
+#[test]
+fn an_op_reachable_only_through_an_empty_or_relative_path_element_is_exit_5() {
+    let rows: [(PathOf, Outcome); 6] = [
+        (|_, s| format!(".:{s}"), Outcome::Exit5),
+        (|_, s| format!(":{s}"), Outcome::Exit5),
+        (|_, s| format!("{s}:"), Outcome::Exit5),
+        (|_, s| format!("sub:{s}"), Outcome::Exit5),
+        (|_, s| format!(".:{s}"), Outcome::DryRunExit5),
+        (|c, s| format!("{c}:{s}"), Outcome::Connects),
+    ];
+    for (path_of, outcome) in rows {
+        let sandbox = Sandbox::new();
+        let (cwd, ssh_only) = cwd_with_op_and_ssh_only_dir(&sandbox);
+        let path = path_of(&cwd.display().to_string(), &ssh_only.display().to_string());
+        let mut cmd = if outcome == Outcome::DryRunExit5 {
+            sandbox.ssh_pass(&["--dry-run", "--pass", REFERENCE, "h"])
+        } else {
+            pass_reference(&sandbox)
+        };
+        cmd.env("PATH", &path).current_dir(&cwd);
+
+        let output = sandbox.run(&mut cmd);
+
+        match outcome {
+            Outcome::Exit5 => assert_unavailable(&sandbox, &output, "op not found"),
+            Outcome::DryRunExit5 => {
+                assert_eq!(output.status.code(), Some(5), "PATH {path}");
+                let stderr = stderr_of(&output);
+                let line = "ssh-pass: 1Password unavailable: op not found";
+                assert!(stderr.lines().any(|l| l == line), "{stderr}");
+                assert!(!target_started(&sandbox));
+                assert_eq!(sandbox.fake_store().total_operations(), 0);
+            }
+            Outcome::Connects => assert!(target_started(&sandbox), "{}", stderr_of(&output)),
+        }
+        if outcome != Outcome::Connects {
+            assert_eq!(
+                sandbox.op_invocations(),
+                Vec::<String>::new(),
+                "PATH {path}"
+            );
+        }
+    }
 }
