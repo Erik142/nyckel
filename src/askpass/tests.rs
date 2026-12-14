@@ -112,6 +112,7 @@ impl World {
             records: &self.records,
             backend,
             lookup_failure: None,
+            log: &|_| {},
         }
         .run(OsStr::new(entry), out)
     }
@@ -399,6 +400,7 @@ fn failed_handler_setup_aborts_without_a_record_a_read_or_an_answer() {
             records: &world.records,
             backend: &backend,
             lookup_failure: None,
+            log: &|_| {},
         },
         OsStr::new("router"),
         &mut Calls::default(),

@@ -10,41 +10,24 @@ use crate::cli::{Options, Target};
 use crate::debug::DebugLog;
 use crate::display::display_one_line;
 use crate::error::{Failure, code};
-use crate::preflight::{Plan, Purpose, Trace};
+use crate::preflight::{Checked, Plan, Purpose, Trace};
 use crate::wrapper::{command_words, program_and_args};
 
-/// BR-36 item 8 from the outcome of the existence check; `None` for a failure that does not
-/// come from that check.
-fn entry_status(outcome: &Result<Plan, Failure>) -> Option<&'static str> {
-    match outcome {
-        Ok(_) => Some("exists"),
-        Err(failure) => match failure.code {
-            code::ENTRY_NOT_FOUND => Some("not found"),
-            code::BACKEND_LOCKED => Some("locked"),
-            code::BACKEND_UNAVAILABLE => Some("unavailable"),
-            _ => None,
-        },
-    }
-}
-
 /// BR-36 items 1 to 8: what the pre-flight determined, then the backend and entry status once
-/// the existence check ran. Nothing when the run ended before any value was determined.
-fn render(trace: &Trace, backend: &dyn Backend, outcome: &Result<Plan, Failure>) -> String {
+/// the existence or availability check ran. Nothing when the run ended before any value was
+/// determined.
+fn render(trace: &Trace) -> String {
     let mut lines = trace.lines.clone();
-    if let Some(status) = entry_status(outcome).filter(|_| trace.entry_checked) {
-        lines.push(format!("backend: {}", backend.label()));
+    if let Some(Checked { label, status }) = &trace.checked {
+        lines.push(format!("backend: {label}"));
         lines.push(format!("entry status: {status}"));
     }
     lines.iter().map(|line| format!("{line}\n")).collect()
 }
 
 /// Writes the report and returns the pre-flight outcome (FR-152).
-pub fn explain(
-    trace: &Trace,
-    backend: &dyn Backend,
-    outcome: Result<Plan, Failure>,
-) -> Result<(), Failure> {
-    crate::print_stdout(&render(trace, backend, &outcome))?;
+pub fn explain(trace: &Trace, outcome: Result<Plan, Failure>) -> Result<(), Failure> {
+    crate::print_stdout(&render(trace))?;
     outcome.map(drop)
 }
 
@@ -94,13 +77,8 @@ fn command_line(plan: &Plan, target: Target) -> String {
 
 /// Writes the report with its `command:` line when every step passed (and, for a generic
 /// command, the lookup of FR-170), and returns the outcome of the pre-flight (FR-157).
-fn dry_run(
-    trace: &Trace,
-    backend: &dyn Backend,
-    outcome: Result<Plan, Failure>,
-    target: Target,
-) -> Result<(), Failure> {
-    let mut text = render(trace, backend, &outcome);
+fn dry_run(trace: &Trace, outcome: Result<Plan, Failure>, target: Target) -> Result<(), Failure> {
+    let mut text = render(trace);
     let outcome = outcome.and_then(|plan| {
         if let Target::Command { program, .. } = &target {
             look_up(program, std::env::var_os("PATH").as_deref())?;
@@ -121,7 +99,7 @@ pub fn dry_run_wrapper(
 ) -> Result<(), Failure> {
     let log = DebugLog::new(options.verbose);
     let (outcome, trace) = Plan::for_target(&target, entry, backend, &log);
-    dry_run(&trace, backend, outcome, target)
+    dry_run(&trace, outcome, target)
 }
 
 /// `--dry-run` in mapping mode.
@@ -132,7 +110,7 @@ pub fn dry_run_mapping(
 ) -> Result<(), Failure> {
     let log = DebugLog::new(options.verbose);
     let (outcome, trace) = Plan::mapping_traced(&ssh_args, Purpose::Run, backend, &log);
-    dry_run(&trace, backend, outcome, Target::Ssh { args: ssh_args })
+    dry_run(&trace, outcome, Target::Ssh { args: ssh_args })
 }
 
 #[cfg(test)]

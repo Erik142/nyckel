@@ -4,7 +4,7 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 
-use crate::backend::EntryName;
+use crate::backend::{EntryName, onepassword};
 use crate::error::{Failure, code};
 
 pub const USAGE: &str = "\
@@ -190,8 +190,16 @@ fn explain_mode(options: Options, ssh_args: &[OsString]) -> Result<Mode, Failure
     })
 }
 
+/// Reason for a reference given to `add`, `set` or `rm` (FR-237, BR-38).
+const READ_ONLY_REASON: &str = "1Password entries are read-only; manage them in 1Password";
+
+/// `add`, `set` and `rm` write the native store, so they take native names only (BR-42). A
+/// reference, valid or not, is refused with its own reason (FR-236, E-80).
 fn entry_argument(raw: &OsStr) -> Result<EntryName, Failure> {
-    EntryName::parse(raw).map_err(|e| usage_error(&e.to_string()))
+    if onepassword::is_reference(raw) {
+        return Err(usage_error(READ_ONLY_REASON));
+    }
+    EntryName::parse_native(raw).map_err(|e| usage_error(&e.to_string()))
 }
 
 /// `add`, `set` and `rm` take exactly one entry name, `ls` none (FR-37, FR-113). The message

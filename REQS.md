@@ -1,9 +1,9 @@
-## Feature: Supply SSH passwords from the OS secret store, selected and bound by host (ssh-pass v0.1 MVP + v0.2 host mapping)
+## Feature: Supply SSH passwords from the OS secret store or 1Password, selected and bound by host (ssh-pass v0.1 MVP + v0.2 host mapping + v0.3 1Password backend)
 status:            ready
 priority:          must
-version:           2.1
-quality-pillars:   5,4,4,4,4,5,5,5
-quality-reviewed:  2026-12-12
+version:           3.1
+quality-pillars:   5,5,4,4,4,5,5,5
+quality-reviewed:  2026-12-13
 
 ### Problem Statement
 
@@ -13,11 +13,17 @@ v0.2 addresses two remaining problems. First, the operator has to name the entry
 
 Revision 2.1 adds two v0.2 features. First, pass-through: an operator who defines the shell function `function ssh; ssh-pass --ssh $argv; end` wants every `ssh` command to behave as the plain OpenSSH client, with its own keys, agent and password prompt, and wants ssh-pass to supply a stored password only where a rule or the `default` entry maps the destination. In 2.0 a destination without a rule and without a default ended in exit 9 (E-52), and ssh-pass read some first arguments (`-v`, `ls`, `rm`) as its own, so ssh-pass could not stand in for `ssh`. Pass-through releases no secret (A-38 j). Second, address ranges: embedded Linux devices on DHCP get addresses that are not known in advance, share one user and password, and cannot hold SSH keys. The rule `root@10.0.5.*` that reaches them also matches names such as `10.0.5.1.attacker.example` (A-38 h). A CIDR rule such as `root@10.0.5.0/24` matches only numeric addresses inside the range and never a name (BR-39).
 
-Source: `FEATURES.md`, section "MVP (v0.1)" items 1-8 and section "v0.2: defaults and mapping" items 9-12; decision A-05 (host binding deferred to v0.2); README section "Generic mode (`--`): trusted commands only". Later phases (v0.3, nice-to-have) and the Non-goals are listed under Out of Scope.
+Revision 3.0 (v0.3) addresses a third problem. The owner keeps the passwords of the hosts in 1Password and uses ssh-pass daily on a MacBook. With v0.2 each such password has to be copied into the Keychain or the Secret Service, so a changed password has to be changed in two stores and the copies drift apart. v0.3 lets the operator name a field of a 1Password item by its reference (`op://<vault>/<item>/<field>` or `op://<vault>/<item>/<section>/<field>`, BR-43) wherever v0.2 accepts an entry name: after `--pass`, as the `entry` of a rule and as `default`. At the password prompt ssh-pass reads that field through the 1Password command-line tool `op` (`op read`), which asks the operator to authorise the access through the 1Password desktop app, for example with Touch ID. ssh-pass only reads 1Password: it never creates, changes, deletes or lists 1Password items. Every guarantee of v0.2 holds for a 1Password entry: at most one release per ssh process, the abort on a second password prompt, the host check of generic mode and of mapping mode with a matched rule, and no secret in process arguments, environment variables, files or logs. A failed, timed-out or invalid 1Password read aborts the connection (BR-13), so ssh never sends an empty or partial password instead (BR-46 g).
+
+Source: `FEATURES.md`, section "MVP (v0.1)" items 1-8, section "v0.2: defaults and mapping" items 9-12, and section "v0.3: more backends" item 13 (the 1Password part only); decision A-05 (host binding deferred to v0.2); README section "Generic mode (`--`): trusted commands only"; for revision 3.0 the orchestrator brief `.scratch/v0.3-brief.md` and the `op` research `.scratch/op-research.md` (2026-12-13). The other parts of item 13, item 14, the nice-to-have items and the Non-goals are listed under Out of Scope.
 
 Revision 2.1: approved by owner at Gate A on 2026-12-12 (pass-through, `--ssh` proxy form, CIDR rules; audit 35/40 READY, findings M1-M6 and L1-L7 applied). Revision 2.0: approved by owner at Gate A on 2026-12-11. It evolves spec 1.8 (v0.1 only; audit 2026-12-11: pillars 5,4,3,4,4,4,4,5, READY) into one spec for v0.1 + v0.2. IDs of 1.8 are kept; new IDs continue the numbering; retired IDs are listed under Retired IDs. The v0.2 requirements follow the owner's answers to Q10 to Q30 (decisions A-22 to A-42, 2026-12-11).
 
 Revision 2.1 (approved at Gate A 2026-12-12): owner decision of 2026-12-12 to add pass-through and CIDR rules to v0.2, with the answers to Q31 to Q38 (decisions A-44 to A-55). No ID is renumbered; new IDs continue the numbering (FR-186 to FR-207, BR-39 to BR-41, E-68 to E-71, SC-158 to SC-176, NFR-19, C-21, DN-16); FR-127 is retired.
+
+Revision 3.0 (2026-12-13; approved at Gate A 2026-12-13): v0.3 1Password backend (FEATURES.md item 13, 1Password part only), from the orchestrator brief with its proposed defaults. No ID is renumbered or retired; new IDs continue the numbering: FR-208 to FR-245, BR-42 to BR-48, E-72 to E-81, SC-177 to SC-205, NFR-20 to NFR-25, C-22 to C-27, A-56 to A-78, DN-17 (the audit pass of 2026-12-13 added FR-243 to FR-245, E-81, SC-204, SC-205, NFR-24, NFR-25, A-77 and A-78). Requirements changed in place are marked "(changed in 3.0)". The owner answered Q39 to Q47 on 2026-12-13, accepting every proposed default; the answers are recorded as decisions A-59, A-60, A-62 to A-67 and A-74.
+
+Revision 3.1 (2026-12-13; approved by owner at Gate A 2026-12-13; source: the owner's Gate C input of 2026-12-13 on the Low findings F1 to F3 of the v0.3 security inspection, `docs/security-inspection.md`, section "Findings of the v0.3 inspection"): F1: in the release state the signal handler zeroes the registered secret buffers before it ends the `op read` child, so an `op` that does not die no longer delays the zeroing by up to 2000 ms; `op` is still ended and reaped before R receives SIGTERM (FR-246, FR-234, DN-10, DN-17, E-79, A-79). F2: the display form also makes the Unicode format characters (general category Cf, Unicode 17.0) and the line and paragraph separators U+2028 and U+2029 visible, so bidi controls and zero-width characters in a server prompt, an entry name or `op`'s stderr cannot reorder or hide text (BR-21 f, i, j; DN-18; A-80). F3: the lookup of `op` searches only absolute `PATH` elements, so the working directory never decides which `op` runs (BR-45 a, BR-46 a; A-81). F4 (the wrapper pre-flight and askpass mode resolve `op` separately, so the checked `op` and the started `op` can differ) is accepted by the owner and unchanged (A-81). No ID is renumbered or retired; new IDs continue the numbering: FR-246, SC-206 to SC-214, A-79 to A-81, DN-18. Requirements changed in place are marked "(changed in 3.1)". The owner answered Q48 and Q49 at Gate A on 2026-12-13, accepting both proposed defaults (A-80).
 
 Contract changes in 2.0 (v0.1 behaviour that changes; implementers and tests must follow):
 1. A first argument (after the ssh-pass options of BR-26) that is not `--pass`, `--`, a command word or a help or version flag selects mapping mode (FR-121). In v0.1 such an invocation was a usage error (E-01, exit 2). Example: `ssh-pass foo` now runs `ssh -V`, reads the config file and runs `ssh -G foo`; without a matching rule it exits 9 (E-52; since 2.1 it passes through, contract change 11). SC-04 lost its rows `foo` and `get router`; SC-113 and SC-114 cover these invocations.
@@ -42,7 +48,23 @@ Contract changes in 2.1 (2.0 behaviour that changes; implementers and tests must
 18. The README text of BR-37 gains a mapping-mode section (pass-through, `--ssh`, address ranges) and, in the generic-mode section, adds one sentence on address ranges and changes the sentence "It binds names, not addresses"; SC-153 checks the new text.
 19. Binding data that holds at least one CIDR rule starts with format version `2` instead of `1` (BR-34, DN-12, A-54); binding data without a CIDR rule is unchanged. An askpass of 2.1 rejects version `1` data that holds a pattern whose host part contains `/`.
 
-#### Constraints (fixed decisions, not open for change in v0.1 or v0.2)
+Contract changes in 3.0 (2.1 behaviour that changes; implementers and tests must follow):
+20. An entry name that starts with `op://` is a 1Password reference (BR-42, BR-43) after `--pass`, in `entry` and `default` of the config file and in `SSH_PASS_ENTRY`. In 2.1 every such value violated BR-02 (exit 2, E-02; exit 10, E-57; askpass abort, E-18). A valid reference is now accepted; an invalid one is still refused with the same status, but `--pass` gets the new BR-38 reason `invalid 1Password reference: ...` (E-72) and the config file the new BR-28 g reason `'<key>' is not a valid 1Password reference`. SC-07's example `op://vault/x` stays a usage error (two segments).
+21. "Valid entry name" now means BR-42 (a native entry name per BR-02 or a 1Password reference per BR-43) in FR-06 (wrapper mode), BR-24 step 3, BR-28 f, E-02, E-18, DN-12 and the Inputs table; BR-02 now defines the native entry name. Management commands still accept native entry names only (contract change 24).
+22. For a 1Password entry, step 5 of the pre-flight (BR-14) is the availability check of BR-45 instead of the existence check of FR-08: the wrapper looks up `op` and runs `op --version`; `explain` and `--dry-run` only look `op` up and start no `op` (FR-218). E-09 (exit 3) and E-10 (exit 4) cannot occur for a 1Password entry; an unavailable `op` exits 5 (E-73, E-74), also where mapping mode would otherwise pass through (BR-40 e).
+23. For a 1Password entry, askpass mode starts a child process, `op read --no-newline <reference>`, at step 5 of BR-24 (BR-46), in every wrapper mode including plain wrapper mode with `--pass`. Its failures abort with the reasons of BR-46 f (E-75 to E-78) instead of the reasons of E-15 to E-17; the 1Password read has a timeout of 60 s (A-62), unlike the native unlock and access prompts (A-12).
+24. `add`, `set` and `rm` with an argument that starts with `op://` exit 2 with the new BR-38 reason `1Password entries are read-only; manage them in 1Password` (E-80), instead of the reason `invalid entry name: ...` of 2.1.
+25. BR-09 rows 1, 2 and 5, BR-35 a (new item 7a) and b (new item 5a), BR-36 items 7 (`backend: 1Password`) and 8 (`entry status: not checked (1Password)`), BR-38 (two rows) and BR-40 e gain 1Password values.
+26. FR-42 and BR-01 apply to the native backends only; NFR-06 admits a 1Password implementation of the backend interface; NFR-10 covers the ssh-pass process, not the `op` child; NFR-04 adds "no real `op`"; NFR-11, NFR-12 and NFR-14 add SC-202; SC-66 adds a second canary.
+27. The A-18 transient copy does not exist for a 1Password entry: the bytes that `op` writes are read only into the signal-registered secret buffers (FR-225).
+28. `ssh-pass --version` writes `ssh-pass 0.3.0` (FR-241; decided, Q44, A-67).
+
+Contract changes in 3.1 (3.0 behaviour that changes; implementers and tests must follow):
+29. Signal-handler order in the release state (BR-22 a): the handler zeroes the registered buffers first, then sends SIGKILL to a running `op read` child and waits for it for at most 2000 ms, then sends SIGTERM to R (FR-94), then restores echo, writes the BR-20 c line and exits (FR-246, FR-234, DN-10, DN-17, E-79). In 3.0 it ended the `op` child first and sent SIGTERM to R before it zeroed the buffers; this also changes the order for a native entry (zeroing now precedes SIGTERM to R). Exit statuses, stderr lines and the signals sent are unchanged.
+30. Display form (BR-21 i, j): every character of general category Cf (Unicode 17.0) and U+2028, U+2029 is shown as `?` (Q48, Q49; A-80) instead of being kept, wherever BR-21 applies: delegated prompts (FR-29, FR-53), the abort line (BR-13 a) and every value of BR-21 h, including the first stderr line of `op`, the `op --version` text and paths. Prompt classification (BR-03, BR-06) and the original askpass (FR-25) still receive the raw bytes. SC-93 gains two rows.
+31. `op` lookup (BR-45 a, BR-46 a): empty and relative `PATH` elements are skipped. An `op` that is reachable only through such an element is not found: exit 5 with `1Password unavailable: op not found` at pre-flight, `explain` and `--dry-run` (E-73), abort with the same reason in askpass mode (E-75). The lookup of the target command (FR-10, FR-170) is unchanged.
+
+#### Constraints (fixed decisions, not open for change in v0.1, v0.2 or v0.3)
 - C-01: Implementation language Rust (stable toolchain, edition 2024); deliverable is one executable named `ssh-pass`.
 - C-02: Platforms are macOS (Keychain) and Linux (Secret Service API). Windows is excluded.
 - C-03: Mechanism: wrapper mode sets `SSH_ASKPASS` to the ssh-pass executable, sets `SSH_ASKPASS_REQUIRE=force`, passes only the entry name through the environment, and replaces itself (exec) with `ssh` or with the command after `--`. Askpass mode is started by `ssh` with the prompt in argv[1], obtains the secret from the backend and writes it to stdout. No pseudo-terminal scraping, no expect.
@@ -51,6 +73,7 @@ Contract changes in 2.1 (2.0 behaviour that changes; implementers and tests must
 - C-06: With `SSH_ASKPASS_REQUIRE=force`, `ssh` sends every prompt to the askpass program, including host-key confirmation, key passphrases, FIDO PIN/presence notices and keyboard-interactive prompts such as OTP codes (`man ssh`: "used for all passphrase input").
 - C-09: Local development environment: macOS, OpenSSH 10.6p1 (Homebrew), rustc/cargo 1.91.1.
 - C-10: `ssh` exits with the remote command's status, or with 255 if an error occurred (`man ssh`, EXIT STATUS). Because the wrapper replaces itself with the target program, the target's exit status is the final exit status.
+- C-22 (revision 3.0): The 1Password backend reads a secret only by running the 1Password command-line tool `op` (version 2 or later) as a child process, `op read`; ssh-pass uses no 1Password SDK, no 1Password Connect server and no network connection of its own. `op` authenticates as the operator has set it up: through the 1Password desktop app integration (authorisation prompt, for example Touch ID), a service account or a Connect server (C-27). The development machine has `op` 2.41.1 installed as a Homebrew cask, at `/opt/homebrew/bin/op` (the same directory as Homebrew's OpenSSH `ssh`).
 
 #### Verified OpenSSH behaviour
 Source: the OpenSSH 10.6p1 and 8.4p1 portable sources, read on 2026-12-11: C-07, C-08 and C-11 to C-16 for v0.1; C-17 to C-20 for revision 2.0, from `ssh.c`, `readconf.c`, `sshconnect.c`, `sshconnect2.c`, `readpass.c` and `openbsd-compat/setproctitle.c` at the git tags `V_8_4_P1` and `V_10_6_P1` of openssh-portable. The E2E suite (NFR-11, NFR-14) re-checks C-07, C-08, C-14 and C-15 (SC-79 to SC-85), C-17 (SC-143) and C-19, C-20 (SC-142, SC-154, SC-155) at run time. C-21 was observed on 2026-12-12 with the local 10.6p1 client for revision 2.1; SC-175 re-checks it with both client versions.
@@ -68,6 +91,15 @@ Source: the OpenSSH 10.6p1 and 8.4p1 portable sources, read on 2026-12-11: C-07,
 - C-20: The ssh client leaves the memory of its argument strings unchanged until authentication has completed: `compat_init_setproctitle` only records the area, and the client's only `setproctitle` call (`ssh.c` `control_persist_detach`, ControlPersist master) runs after authentication. While ssh waits for askpass (C-12), its arguments as read from the operating system (DN-11) are those it was started with.
 - C-21 (observed 2026-12-12, OpenSSH 10.6p1 on the macOS development machine, `ssh -F /dev/null -G <arguments>`). SC-175 re-checks it at run time: with the distribution's client on every pull request (NFR-11), with OpenSSH 8.4p1 built from source nightly and before each release (NFR-14), and with the macOS 10.6p1 client before each release (NFR-12). The Linux values in SC-175 (glibc) are expected, not observed; the first run confirms or corrects them here and in SC-175: `-V` and `-Q <query>` are carried out while ssh parses its options. With `-G`, ssh writes the version (stderr) or the query result (stdout) and exits 0 without a `user` or `hostname` line (`-G -V`, `-G -V host`, `-G -Q cipher`). Without a destination (`-G` alone, `-G -G`, `-G -T`) it exits 255 and writes its usage text to stderr. A numeric address is printed normalised (C-17): `10.5` as `10.0.0.5`; `010.0.5.7`, `0x0a.0.5.7` and `10.0.5.007` as `10.0.5.7`; `2001:DB8:0:0:0:0:0:7` as `2001:db8::7`. `fe80::1%lo0` is printed with its zone and `::ffff:10.0.5.7` unchanged. `10.0.5.7.`, `[::1]` and `1.2.3.4/24` are printed unchanged as names.
 
+#### Documented 1Password CLI behaviour (revision 3.0)
+Source: the 1Password developer documentation (www.1password.dev), read by the online researcher on 2026-12-13 (`.scratch/op-research.md`). `op` was not run for this revision. Items marked "unverified" are not documented and are demonstrated on the owner's Mac by NFR-22.
+- C-23: Secret reference grammar: `op://<vault>/<item>/[<section>/]<field>`. Vault, item, section and field names in a reference consist of `a-z A-Z 0-9 - _ .` and whitespace; a name with any other character must be addressed by its ID. References are case-insensitive for `op`. No percent-encoding; a reference with spaces must be quoted in the shell. Optional query parameters (`?attribute=` or `?attr=` with `type`, `value`, `id`, `purpose`, `otp`; `?ssh-format=openssh`) and `$VAR` expansion inside a reference exist. The maximum length and the handling of duplicate names are not documented.
+- C-24: `op read <reference>` writes the field value to stdout followed by LF; `-n` / `--no-newline` omits the LF. Other flags: `-o` / `--out-file`, `--file-mode`, `-f` / `--force` (not used by ssh-pass).
+- C-25: The exit statuses and the stderr texts of `op` are not documented. That every failure exits 1 is unverified. Documented advice: treat any non-zero exit as a failure and do not parse stderr.
+- C-26: Desktop app integration authorises `op` per account, bound to a session identified by the current terminal and its start time; the authorisation extends to sub-shells, ends after 10 minutes without use and at the latest after 12 hours, does not carry over to a new terminal tab, and ends when the app is locked. The prompt names the account and the requesting process. Unverified: the behaviour of `op` started without a terminal on its standard streams (possible outcomes: one prompt per process, a failure, or other behaviour), whether `op` ever opens the terminal itself, the output format of `op --version` (the installed 2.41.1 is the current 2.4x line), the minimum version with app integration, and any timeout of `op`'s own for the authorisation prompt (none documented).
+- C-27: Environment variables that change `op`'s behaviour include `OP_SERVICE_ACCOUNT_TOKEN`, `OP_CONNECT_HOST`, `OP_CONNECT_TOKEN`, `OP_ACCOUNT`, `OP_BIOMETRIC_UNLOCK_ENABLED`, `OP_CACHE` (default true; caches item and vault information; whether values are cached is unverified), `OP_CONFIG_DIR`, `OP_DEBUG`, `OP_FORMAT`, `OP_SESSION` and `OP_INCLUDE_ARCHIVE`. The precedence between a service account, a Connect server and the app integration is not documented.
+- C-28 (clarified in implementation (V3-T5), 2026-12-13; verified by reading Rust std source and with scratch programs; accepted platform behaviour, not a defect): starting `op` (the BR-45 b `op --version` run and the BR-46 a `op read` start) uses the operating system's program-start call, which differs on a file that has the execute permission but is neither a binary nor a script with a `#!` line. On Linux (glibc `posix_spawnp`) the start fails with ENOEXEC, so the cause is `cannot run op: <ENOEXEC description>` (BR-45 b, BR-46 f). On macOS `posix_spawnp` falls back to running the file with `/bin/sh` (as the operator's shell does), so the start succeeds: in BR-45 b the run ends in the `op --version` causes (`op --version failed: ...` or `unrecognised op version ...`), still exit 5; in BR-46 a/f the `op read` run ends in `1Password read failed: ...` or `invalid secret from 1Password`, still an abort. ssh-pass adds no check of its own for the file format (no reading of the file's first bytes); both outcomes satisfy the exit codes of A-65 and BR-13. Tests for the ENOEXEC cause are Linux-only (SC-191).
+
 #### Decisions (answered by the project owner on 2026-12-11; Q1-Q9 for v0.1, Q10-Q30 for v0.2) and assumptions
 - A-01: The problem statement above is derived from FEATURES.md (mechanism and item 7); it is not stated there verbatim.
 - A-02 (decided, Q1): A malicious process running as the same OS user is outside the v0.1 threat model. v0.1 guards against accidental release only (BR-03, BR-04). Residual risk: any same-user process can start `ssh` with ssh-pass as askpass against a server it controls and receive the secret.
@@ -80,7 +112,7 @@ Source: the OpenSSH 10.6p1 and 8.4p1 portable sources, read on 2026-12-11: C-07,
 - A-09 (decided, Q8): Performance budgets NFR-01/NFR-02, platform matrix NFR-08 and MSRV 1.85 (NFR-09).
 - A-10 (decided, Q9): The wrapper requests unlocking (FR-41, FR-65) during pre-flight when the store is locked. Where interaction is not possible (E-10), the wrapper exits 4.
 - A-11: `SSH_PASS_ENTRY` (entry name only) is not a secret. OpenSSH forwards environment variables to the server only when they match the operator's `SendEnv` configuration. The same holds for `SSH_PASS_BINDING` (patterns and entry names of the config rules, BR-34) and `SSH_PASS_VERBOSE` (FR-159).
-- A-12: ssh-pass imposes no timeout of its own while an OS unlock or access-confirmation prompt waits for the operator; the server's login grace time is the effective limit.
+- A-12: ssh-pass imposes no timeout of its own while an OS unlock or access-confirmation prompt waits for the operator; the server's login grace time is the effective limit. (Changed in 3.0: this applies to the native backends; the 1Password read times out after 60 s, A-62, BR-46 e.)
 - A-14: In plain wrapper mode, the injected `NumberOfPasswordPrompts=1` also limits key-passphrase retries to one per key (C-15). This is accepted as a consequence of FEATURES item 4.
 - A-15: The abort timing (2000 ms before SIGKILL, 50 ms polling; BR-13) is an engineering default within decision A-04.
 - A-16 (accepted residual risk): BR-13 leaves a window between the identity check and the signal. In that window R could be killed by another process and its PID reused, so the signal would reach an unrelated process of the same user. macOS offers no PID-stable process handle, so the window stays open there. Linux kernels before 5.3 have no pidfd either: there ssh-pass signals R with `kill(pid)` after the identity check, and the same window stays open. On Linux 5.3 or later the design closes it (DN-05).
@@ -125,12 +157,51 @@ Source: the OpenSSH 10.6p1 and 8.4p1 portable sources, read on 2026-12-11: C-07,
 - A-54 (decided, owner 2026-12-12; format version changed after the 2.1 audit, finding L4): The binding data (BR-34, DN-12) keeps its record layout, and a CIDR rule travels as its unchanged `match` value; askpass mode applies BR-39 to it. Binding data that holds at least one CIDR rule carries format version `2`; binding data without a CIDR rule keeps version `1`. Reason: an askpass of 2.0 (for example after the ssh-pass executable was replaced while a command runs) reads version `1` only. Given a CIDR rule in version `1` it would read `10.0.5.0/24` as a glob that matches no address, so a later rule such as `*` could bind an address that first match assigns to another entry. With version `2` it rejects the value as invalid binding data and delegates the prompt (E-61). An askpass of 2.1 rejects version `1` data that contains a rule whose host part contains `/` (a 2.0 glob), also by delegating (E-61).
 - A-55 (decided, owner 2026-12-12): The rule-writing guidance for devices with changing addresses is README content of BR-41, checked by inspection, not exact text. The exact README text of BR-37 gains the pass-through, `--ssh` and address-range statements and the note on the address forms that `ssh -G` prints (C-17, C-21).
 
+Revision 3.0 decisions and assumptions (2026-12-13). Decisions marked "decided, Qnn" were answered by the project owner on 2026-12-13 (Q39 to Q47, every proposed default accepted).
+- A-56 (decided, owner scope for v0.3, brief 2026-12-13): v0.3 adds exactly one backend, 1Password through `op`, read-only. An entry name that starts with `op://` selects it; every other entry name is a native entry name and selects the platform's native backend as in v0.2 (BR-42, BR-44). There is no fallback from one backend to the other. The other exec adapters of item 13 and OTP (item 14) stay out (Out of Scope).
+- A-57 (brief default, adjusted after the research): the reference grammar BR-43 is a strict subset of `op`'s grammar (C-23): three or four segments; names of `A-Z a-z 0-9 - _ .` with single spaces between other characters; no query parameter and no `$` expansion, so a reference always names exactly one field value and `?attribute=otp` cannot turn a password entry into an OTP source (item 14 is out of scope); at most 512 bytes (engineering default). A name with any other character is addressed by its ID (C-23). ssh-pass compares references byte for byte (BR-43 f), although `op` treats them case-insensitively: `op://infra/router/password` and `op://Infra/router/password` read the same field but are different entries for the binding. "No leading, trailing or consecutive spaces" is this document's reading of the brief's "single spaces inside segments".
+- A-58 (brief default): the secret comes back only through a pipe from `op read --no-newline <reference>` (BR-46), never through process arguments, the environment or a file (`--out-file` is not used). ssh-pass removes one trailing LF if present, so a version of `op` that ignores `--no-newline` (C-24) still yields the field value. The output is bounded at 1024 bytes and checked against BR-07; anything else aborts (E-78).
+- A-59 (decided, Q39, owner 2026-12-13, default accepted): the wrapper pre-flight checks only that `op` is found through the absolute elements of `PATH` (BR-45 a; changed in 3.1), is executable and reports version 2 or later within 5 s (BR-45); it does not read the item, because a read would add an authorisation prompt and a second vault access per connection and would put the secret into the wrapper process. `explain` and `--dry-run` only look `op` up and start no `op` (FR-218), so they never cause an authorisation prompt. Consequences: a reference that names no field, a locked app or a dismissed prompt are found at the password prompt and abort the connection there (E-76), with no password sent to the server; E-09 and E-10 do not occur for a 1Password entry; the report shows `entry status: not checked (1Password)`. Rejected alternative: read the item at pre-flight into a discarded, zeroed buffer.
+- A-60 (decided, Q46, owner 2026-12-13, default accepted): `op` is accepted when the first line of `op --version` starts with `<major>.<minor>.<patch>` and major >= 2 (BR-45 b). `op` 1 has no `op read`. The output format is unverified (C-26); NFR-22 confirms it with the installed 2.41.1. Rejected alternative: accept major 2 only.
+- A-61 (brief, after the research; basis C-25): because `op`'s exit statuses and stderr texts are undocumented, ssh-pass does not sort `op` failures into "not found", "locked" and "unavailable" (exit 3, 4, 5; E-15 to E-17). Every failure of `op read` at the prompt is one abort whose reason names what ssh-pass observed itself (not found on `PATH`, could not start, timed out, invalid output) or, for a non-zero exit, the first line of `op`'s stderr (BR-46 f).
+- A-62 (decided, Q42, owner 2026-12-13, default accepted): the 1Password read times out 60 s after `op read` starts (BR-46 e), which leaves time for an authorisation prompt; ssh-pass then ends `op` and aborts. Unlike A-12 for the native backends, a timeout is needed because `op` documents no timeout of its own for the prompt (C-26), and an `op` that waits for ever would hold ssh until the server's login grace time ends. A-12 still applies to the native backends.
+- A-63 (decided, Q41, owner 2026-12-13, default accepted): every `op` child gets the environment of the ssh-pass process without `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE` and the `SSH_PASS_*` variables, and with every other variable, including every `OP_*` variable, unchanged (BR-47). Which 1Password account, service account or Connect server `op` uses is the operator's choice (C-27). Removing the askpass variables keeps `op`, and any program it starts, from calling ssh-pass in askpass mode. Rejected alternative: also remove `OP_SERVICE_ACCOUNT_TOKEN`, `OP_CONNECT_HOST`, `OP_CONNECT_TOKEN` and `OP_SESSION`, and set `OP_CACHE=false`, so that only the desktop app integration can authorise a read.
+- A-64 (decided, Q45, owner 2026-12-13, default accepted): the `op read` child stays in the session and process group of the askpass process and keeps ssh's controlling terminal, so that the authorisation of the operator's terminal session (C-26) can apply; its stdin is `/dev/null` and its stdout and stderr are pipes, so its standard streams carry nothing between `op` and the terminal. Whether `op` opens the terminal itself is unverified (C-26) and part of NFR-22. Rejected alternative: start `op` in a new session without a controlling terminal (more isolation; possibly one authorisation prompt per connection, unverified).
+- A-65 (decided, Q43, owner 2026-12-13, default accepted): `op` unavailable at pre-flight (not found, not executable, `op --version` failed, timed out, unrecognised or below 2) exits 5, "backend unavailable" (BR-09), because `op` is the 1Password backend; exit 6 stays the OpenSSH version check. Rejected alternatives: exit 6, or a new exit 12.
+- A-66 (decided, Q40, owner 2026-12-13, default accepted): `ls` lists the native entries only, as in v0.2 (FR-34), and starts no `op` (FR-239). Rejected alternative: also list the 1Password references named in the config file, without starting `op`.
+- A-67 (decided, Q44, owner 2026-12-13, default accepted): this feature sets the crate version to 0.3.0, so `ssh-pass --version` writes `ssh-pass 0.3.0` (FR-241). This also closes the open v0.2 item "crate version 0.1.0".
+- A-68 (brief default): `add`, `set` and `rm` refuse an argument that starts with `op://`, valid reference or not (FR-236 to FR-238), before any backend access, any `op` start, any prompt and any input read. ssh-pass never writes to 1Password (A-56).
+- A-69 (accepted residual risk; basis C-26, A-02): once the operator has authorised `op` in a terminal session, every process of the same user in that session can read 1Password items through `op` until the authorisation ends (10 minutes without use, 12 hours at most). ssh-pass does not widen this: it reads only the referenced field, and only at a password prompt of the bound ssh process. Within an authorised session a release from 1Password happens without a new prompt. Same-user processes are outside the threat model (A-02).
+- A-70 (accepted residual risk; basis C-25): the first line of `op`'s stderr appears in the abort reason after a failed read (BR-46 f), and, with `-v`, in the debug line `1Password: stderr: ...` after every read, a successful one included (BR-35 b item 5a, SC-193). Its content is undocumented. ssh-pass shows it only after cutting it to 200 bytes and converting it to display form (BR-46 f, BR-21). Without `-v`, op's stderr is shown only after a failed read, when `op` has delivered no value.
+- A-71: the 1Password backend runs on macOS and Linux (C-02) with the same behaviour. Both CI platforms test it with the fake `op` (NFR-04); the real `op` is demonstrated on the owner's Mac only (NFR-22). The Linux desktop app integration is not demonstrated.
+- A-72: the pipe between `op` and ssh-pass and the memory of `op` itself hold the secret outside ssh-pass's own code, like the memory inside OS libraries (FR-47); they are out of reach of ssh-pass.
+- A-73 (unverified; basis C-26): the behaviour of the desktop app integration for an `op` whose standard streams are not a terminal (A-64) is unknown. Accepted outcomes: one authorisation prompt per terminal session (expected) or one per password prompt. If `op` fails without a terminal on its streams, every 1Password read aborts (fail closed), and the owner decides on the result of NFR-22.
+- A-74 (decided, Q47, owner 2026-12-13, default accepted; extended by the audit pass, to be confirmed at Gate A): the operator demonstration NFR-22 runs before Gate C of v0.3 and gates the release; its observations update A-60, A-64 and A-73. The owner's answer named items 1, 3, 5 and 7 as release-blocking; the audit pass of 2026-12-13 adds item 8 (`op --version` format, A-60) and makes NFR-22 [Must]. Both extensions need the owner's confirmation at Gate A; Gate A approval of revision 3.0 is that confirmation. Confirmed: the owner approved revision 3.0 at Gate A on 2026-12-13. Rejected alternative: a conditional item after the merge, like NFR-12 in v0.2.
+- A-75 (owner instruction, 2026-12-13; NFR-20, NFR-21): `op` is installed on the development Mac at `/opt/homebrew/bin/op` (C-22). No automated test starts a real `op` or touches the real keychain or the real 1Password vault. Tests run in `test-backend` builds with the fake backend and the fake `op` only; a directory that holds a real `op` is never on a test `PATH`, and a program from such a directory (Homebrew's `ssh` for NFR-12) is reached through a symbolic link in a sandbox directory.
+- A-76: the binding data keeps the format versions `1` and `2` for references (DN-12): a reference holds no TAB and no LF (BR-43), so the record layout carries it unchanged. An askpass of 2.1 that meets a reference finds an invalid entry name: unparsable binding data delegates the prompt (E-61), an invalid `SSH_PASS_ENTRY` aborts it or fails the host check (E-18). Both fail closed, so no new format version is needed.
+- A-77 (accepted residual risk, analogue of A-41; audit pass 2026-12-13): the wrapper installs no signal handler (BR-22). A handled signal that arrives while the `op --version` child of the availability check runs (BR-45 b) ends the wrapper with its inherited disposition; no target is started. The child runs in its own process group, as the `ssh -V` and `ssh -G` children of the code do, so ssh-pass does not stop it and a SIGINT typed at the terminal does not reach it; it ends by itself. `op --version` reads no item and causes no prompt, so a remaining child exposes nothing (E-81, SC-204).
+- A-78 (audit pass 2026-12-13): the `op read` child shares the process group of the askpass process (A-64), so ssh-pass signals only the `op` process, never its group: a group signal would also hit ssh-pass and ssh. A process that `op` starts and that keeps the stdout pipe open stops the read from reaching end of file; the read then ends at the read timeout (60 s), ssh-pass kills `op`, stops reading without waiting for end of file, and leaves that process alone (BR-46 e, SC-184). After a SIGKILL, ssh-pass waits at most 2000 ms for the `op` process to end (BR-46 e), so an `op` in an uninterruptible wait cannot hold ssh-pass for ever; if it has not ended by then, ssh-pass exits without reaping it (accepted).
+- A-79 (Gate C input, owner 2026-12-13, finding F1): zeroing the registered buffers before the `op read` child is ended (FR-246) is safe: the handler runs on the only thread that reads the `op` stdout pipe into the secret buffer (the release path is single-threaded, DN-17), all signals are blocked while it runs (DN-10), and it ends with `_exit`, so after the zeroing no code reads the pipe into the buffer and nothing writes the buffer to stdout. The copy of the secret inside the `op` process itself is outside ssh-pass's reach and ends with that process (at most 2000 ms after SIGKILL is waited for, BR-46 e). Rejected alternative: the 3.0 order (end `op` first), which keeps the buffer live for up to 2000 ms behind an `op` that does not die.
+- A-80 (Gate C input, owner 2026-12-13, finding F2; decided, Q48 and Q49, owner 2026-12-13 at Gate A, defaults accepted: shown as `?` like a C1 control, and U+2028 and U+2029 included in the same form; rejected alternative for Q48: the code-point form `<U+202E>`, longer and not needed to see that something was hidden): the characters of BR-21 i are fixed to general category Cf of Unicode 17.0 (170 code points) and compiled into ssh-pass as a table of code-point ranges (DN-18); a later Unicode version changes nothing until the spec is revised. The Rust standard library has no general-category query and no crate is added for it. Characters of other categories that render invisibly or look like others stay kept (combining marks such as U+034F, variation selectors U+FE00 to U+FE0F, space separators such as U+3000, U+3164 HANGUL FILLER; Out of Scope). Accepted effect: format characters that a legitimate prompt or `op` message can contain (U+00AD soft hyphen, U+200C and U+200D in Persian text or emoji sequences, the Arabic number signs U+0600 to U+0605) are shown as `?` as well; classification uses the raw bytes (BR-03), so which prompts are answered does not change.
+- A-81 (Gate C input, owner 2026-12-13, findings F3 and F4; extends A-69 and A-02): the `op` lookup still trusts the absolute `PATH` elements in their order. Whoever controls the `PATH` of the wrapped command, or an absolute `PATH` directory that comes before the real `op`, chooses the `op` that runs and receives the reference and the environment of BR-47 (including `OP_*` variables); this is the same trust as for `ssh` itself (A-02). Skipping empty and relative elements (BR-45 a) removes only the dependence on the working directory. A `PATH` without an absolute element that holds `op` finds no `op`. The wrapper pre-flight and askpass mode resolve `op` separately, each from its own `PATH` (BR-46 a), so the `op` that passed the availability check can differ from the `op` that the 1Password read starts (finding F4, accepted by the owner on 2026-12-13, unchanged).
+
 #### Terms
 | Term | Meaning |
 |---|---|
-| Entry | A named secret that ssh-pass stores in the backend inside the `ssh-pass` namespace (BR-01). |
+| Entry | A named secret (changed in 3.0): a native entry or a 1Password entry. |
+| Native entry | An entry that ssh-pass stores in the native backend inside the `ssh-pass` namespace (BR-01), named by a native entry name (BR-02). |
+| 1Password entry | A field of a 1Password item, named by a 1Password reference (BR-43). ssh-pass reads it through `op` and never stores, changes, deletes or lists it (revision 3.0). |
+| Entry name | The text that names an entry: a native entry name (BR-02) or a 1Password reference (BR-43); valid per BR-42 (changed in 3.0; until 2.1 only BR-02). |
+| 1Password reference (reference) | An entry name that starts with `op://` (BR-42) and satisfies BR-43. |
 | Secret | The password value of an entry. |
-| Backend | The OS secret store: macOS Keychain or Linux Secret Service; in tests, the fake backend. |
+| Backend | Where the secret of an entry is kept (changed in 3.0): the native backend for a native entry, the 1Password backend for a 1Password entry (BR-44). "Reading the backend" includes starting `op read` for a 1Password entry. |
+| Native backend | The OS secret store: macOS Keychain or Linux Secret Service; in tests, the fake backend. |
+| 1Password backend | 1Password, read through the `op` program (C-22, BR-46). |
+| `op` | The 1Password command-line tool, found in the absolute elements of `PATH` (BR-45 a, BR-46 a; changed in 3.1). In tests, the fake `op`. |
+| `op` child | A process that ssh-pass starts from `op`: `op --version` (availability check, BR-45 b) or `op read` (BR-46). |
+| Availability check | The step-5 check of the wrapper pre-flight, `explain` and `--dry-run` for a 1Password entry (BR-45), in place of the existence check (FR-08). |
+| 1Password read | Running `op read --no-newline <reference>` in askpass mode and taking the secret from its output (BR-46). |
+| Read timeout | 60 s from the start of the `op read` child (BR-46 e; A-62). |
 | Wrapper mode | Every invocation that ends in replacing ssh-pass with a target program (BR-26). Plain wrapper mode: target is `ssh`, either with an explicit entry (`--pass <entry>`, no `--` after it) or in mapping mode. Generic mode: `--pass <entry> -- <command>`, target is the command after `--`. With `--dry-run` the pre-flight runs without the replacement (FR-155). |
 | Mapping mode | Plain wrapper mode without `--pass`: the entry is selected by the config file for the destination (BR-29); when none is selected, pass-through applies (BR-40). It has a bare form (BR-26 e) and a proxy form (BR-26 f). |
 | Proxy form | Mapping mode invoked as `ssh-pass [-v] [--dry-run] --ssh [<ssh arguments>...]` (BR-26 f): ssh-pass interprets no argument after `--ssh`. |
@@ -177,11 +248,13 @@ Source: the OpenSSH 10.6p1 and 8.4p1 portable sources, read on 2026-12-11: C-07,
 | Operator | Human | Person who runs ssh-pass in a terminal or script to connect to hosts and to manage entries. |
 | OpenSSH client (`ssh`) | System | OpenSSH client version 8.4 or later; starts ssh-pass in askpass mode once per prompt. ssh-pass runs it as `ssh -V` (version check, FR-07) and `ssh -G` (destination, BR-27). |
 | Wrapped command | System | Program named after `--` (for example `scp`, `sftp`, `rsync`, `git`) that starts OpenSSH `ssh` processes. |
-| Backend | System | macOS Keychain (user's default keychain) or a Linux Secret Service provider (for example gnome-keyring, KeePassXC, KWallet). |
+| Backend | System | Native backend: macOS Keychain (user's default keychain) or a Linux Secret Service provider (for example gnome-keyring, KeePassXC, KWallet). 1Password backend (revision 3.0): see the next two rows. |
+| 1Password CLI (`op`) | System | The `op` program, version 2 or later, found through the absolute elements of `PATH` (BR-45 a; changed in 3.1); started by ssh-pass as `op --version` (BR-45) and `op read --no-newline <reference>` (BR-46); authenticates as the operator has configured it (C-22, C-27). |
+| 1Password desktop app | System | Shows the authorisation prompt (for example Touch ID) for `op` when the app integration is on (C-26); ssh-pass never talks to it directly. |
 | Original askpass program | System | The program the operator had in `SSH_ASKPASS` before ssh-pass replaced the variable; optional. |
 | Remote SSH server | System | The host that performs password or keyboard-interactive authentication. |
 | Other local program using `SSH_ASKPASS` | System | A non-ssh program that inherits the wrapper environment and calls `SSH_ASKPASS` (for example `git` for HTTPS credentials, `ssh-add`); must never receive a secret. |
-| Test harness | System | Automated tests: fake backend, compiled fake `ssh`, pseudo-terminal harness, native-backend CI jobs and the E2E environment (real OpenSSH client and server). |
+| Test harness | System | Automated tests: fake backend, compiled fake `ssh`, compiled fake `op` (revision 3.0), pseudo-terminal harness, native-backend CI jobs and the E2E environment (real OpenSSH client and server). Never a real `op` (NFR-20). |
 
 ### Functional Requirements
 
@@ -212,6 +285,14 @@ Primary flow (informative, pass-through through the proxy form, revision 2.1):
 3. No rule matches (the CIDR rule matches no name) and there is no default entry: ssh-pass replaces itself with `ssh -p 2222 dev@build.example uptime`, with its environment unchanged, and does not access the backend.
 4. `ssh` authenticates with the operator's keys or agent, or asks for a password itself, exactly as without ssh-pass.
 
+Primary flow (informative, mapping mode with a 1Password entry, revision 3.0):
+1. Operator runs `ssh-pass admin@10.0.0.1`; the config file holds the rule `match = "admin@10.0.0.1"`, `entry = "op://Infra/router/password"`.
+2. ssh-pass validates the arguments, runs `ssh -V`, reads and checks the config file (the `entry` value is a valid 1Password reference, BR-28 f, BR-43), runs `ssh -G admin@10.0.0.1` and selects the rule.
+3. Instead of the existence check, ssh-pass looks up `op` through the absolute elements of `PATH` (BR-45 a) and runs `op --version`, which reports version 2 or later (BR-45); it does not read the item.
+4. ssh-pass sets `SSH_PASS_ENTRY=op://Infra/router/password`, `SSH_PASS_BINDING` and the other variables, and replaces itself with `ssh` as in the mapping-mode flow.
+5. At the password prompt, askpass mode runs the host check, creates the release record and runs `op read --no-newline op://Infra/router/password` with stdin `/dev/null` and its output on a pipe (BR-46). `op` asks the 1Password desktop app, which shows an authorisation prompt (Touch ID) unless the operator's terminal session is already authorised (C-26). `op` writes the field value to the pipe and exits 0.
+6. ssh-pass checks the value against BR-07, writes it plus LF to stdout, zeroes its buffers and exits 0. A second password prompt of the same ssh process is aborted without starting `op` again (FR-23, FR-235).
+
 Mode selection
 - FR-01 [Must]: When ssh-pass starts with `SSH_PASS_ENTRY` set to a non-empty value and exactly one argument that is not a reserved word (BR-12), ssh-pass shall run in askpass mode with that argument as the prompt text.
 - FR-02 [Must]: When FR-01 does not apply and the first argument after the ssh-pass options (FR-120) is `--pass` followed by an entry name, or `--pass=<entry>`, ssh-pass shall run in wrapper mode with that entry.
@@ -228,10 +309,10 @@ Mode selection
 - FR-169 [Must]: Before it opens any file, ssh-pass shall connect each of the file descriptors 0, 1 and 2 that is not open to `/dev/null` (E-66).
 
 Wrapper mode
-- FR-06 [Must]: In wrapper mode and in `add`, `set` and `rm`, ssh-pass shall check the entry name given on the command line against BR-02 before starting any program or accessing the backend. Entry names from the config file are checked by BR-28 f.
+- FR-06 [Must] (changed in 3.0): In wrapper mode, ssh-pass shall check the entry name given on the command line against BR-42, and in `add`, `set` and `rm` against FR-236 and then BR-02, before starting any program or accessing the backend. Entry names from the config file are checked by BR-28 f.
 - FR-07 [Must]: In wrapper mode, ssh-pass shall determine the OpenSSH version (BR-08) by running `ssh -V`, with `ssh` resolved through `PATH`, before starting the target program.
-- FR-08 [Must]: In wrapper mode, ssh-pass shall confirm that the entry exists in the backend before starting the target program. Exception: pass-through (FR-190).
-- FR-103 [Must] (split from FR-08 in 2.0): In wrapper mode, ssh-pass shall not read the secret of any entry.
+- FR-08 [Must] (changed in 3.0): In wrapper mode, ssh-pass shall confirm that the entry exists in the backend before starting the target program. Exceptions: pass-through (FR-190); a 1Password entry, which gets the availability check instead (FR-216).
+- FR-103 [Must] (split from FR-08 in 2.0): In wrapper mode, ssh-pass shall not read the secret of any entry. For a 1Password entry this means that the wrapper never starts `op read` (FR-217).
 - FR-09 [Must]: In plain wrapper mode, ssh-pass shall replace its own process image with the `ssh` executable whose version passed FR-07. Exception: `--dry-run` (FR-155).
 - FR-56 [Must]: In plain wrapper mode, ssh-pass shall pass `-o` and `NumberOfPasswordPrompts=1` to `ssh` as its first two arguments. Exception: pass-through (FR-189).
 - FR-104 [Must] (split from FR-56 in 2.0): In plain wrapper mode with `--pass`, ssh-pass shall pass to `ssh`, after the two arguments of FR-56, every argument after the entry name, unchanged and in the original order.
@@ -348,7 +429,7 @@ Askpass mode
 - FR-106 [Must] (split from FR-66 in 2.0): ssh-pass shall exit 0 after every complete release of FR-66, also when the OpenSSH client closes the pipe directly after reading the 1023rd byte (C-07).
 - FR-22 [Must]: Before reading the secret from the backend for FR-21, ssh-pass shall create the release record for the requesting process (BR-05, BR-10).
 - FR-23 [Must]: If a password prompt arrives from a bound ssh process that already has a release record, then ssh-pass shall perform the abort action (BR-13).
-- FR-24 [Must]: If reading the secret for FR-21 fails (E-15 to E-18), then ssh-pass shall perform the abort action (BR-13) with a reason that names the failure.
+- FR-24 [Must] (changed in 3.0): If reading the secret for FR-21 fails (E-15 to E-18; for a 1Password entry E-75 to E-78), then ssh-pass shall perform the abort action (BR-13) with a reason that names the failure (for a 1Password entry the reasons of BR-46 f).
 - FR-58 [Must]: If creating the release record (FR-22) fails (E-19), then ssh-pass shall perform the abort action (BR-13).
 - FR-107 [Must] (split from FR-23 and FR-58 in 2.0): If FR-23 or FR-58 applies, then ssh-pass shall not read the backend.
 - FR-86 [Must]: If the process hardening (FR-48, FR-75) fails in askpass mode and the prompt is a password prompt from the bound ssh process, then ssh-pass shall perform the abort action (BR-13) with the reason of E-42. Precedence: BR-24.
@@ -388,7 +469,7 @@ Entry management
 - FR-32 [Must]: When `ssh-pass set <entry>` runs and the entry does not exist, ssh-pass shall store the secret read per FR-35/FR-36 as a new entry in the `ssh-pass` namespace.
 - FR-110 [Must] (split from FR-32 in 2.0): When `ssh-pass set <entry>` runs and the entry exists, ssh-pass shall replace its secret with the secret read per FR-35/FR-36.
 - FR-33 [Must]: When `ssh-pass rm <entry>` runs and the entry exists, ssh-pass shall delete the entry.
-- FR-34 [Must]: When `ssh-pass ls` runs, ssh-pass shall write the names of all entries in the `ssh-pass` namespace to stdout, one name per line terminated by LF, sorted in ascending byte order.
+- FR-34 [Must]: When `ssh-pass ls` runs, ssh-pass shall write the names of all entries in the `ssh-pass` namespace to stdout, one name per line terminated by LF, sorted in ascending byte order. (Revision 3.0: these are the native entries only; 1Password entries are not listed, FR-239, A-66.)
 - FR-35 [Must]: When `add` or `set` runs with stdin connected to a terminal, ssh-pass shall write `Secret for <entry>: ` to the terminal.
 - FR-177 [Must] (split from FR-35 in 2.0): After writing the prompt of FR-35, ssh-pass shall read one answer from the terminal.
 - FR-111 [Must] (split from FR-35 in 2.0): After reading the answer of FR-177, ssh-pass shall write `Repeat secret: ` to the terminal.
@@ -410,7 +491,7 @@ Backend
 - FR-65 [Must]: On Linux, when the Secret Service reports the default collection as locked, ssh-pass shall call the Secret Service `Unlock` method and wait for the resulting prompt to complete.
 - FR-74 [Must]: If `DBUS_SESSION_BUS_ADDRESS` fails the session-bus address rule (BR-23), then the Linux backend shall report the Secret Service as unavailable (E-11, E-17).
 - FR-116 [Must] (split from FR-74 in 2.0): If FR-74 applies, then the Linux backend shall not connect to any address named in `DBUS_SESSION_BUS_ADDRESS` (NFR-10).
-- FR-42 [Must]: ssh-pass shall create, read, modify, delete and list only items in the `ssh-pass` namespace (BR-01).
+- FR-42 [Must] (changed in 3.0: native backends only): In the native backend, ssh-pass shall create, read, modify, delete and list only items in the `ssh-pass` namespace (BR-01). The 1Password backend is bounded by FR-240.
 
 Secret hygiene
 - FR-43 [Must]: ssh-pass shall not place a secret in the arguments of any process it starts.
@@ -439,6 +520,55 @@ Secret hygiene
 - FR-119 [Must] (split from FR-90 in 2.0): If ssh-pass receives SIGHUP, SIGQUIT or SIGTERM as a handled signal (BR-20) during terminal delegation (BR-22 c), then ssh-pass shall exit with status 128 plus the signal number (SIGHUP 129, SIGQUIT 131, SIGTERM 143).
 - FR-99 [Must] (split from FR-90 in 1.8): If ssh-pass receives a handled signal (BR-20) during terminal delegation (BR-22 c), then ssh-pass shall write nothing to stdout.
 - FR-91 [Must]: If ssh-pass receives a handled signal (BR-20) during terminal delegation (BR-22 c), then ssh-pass shall zero the buffer that holds the terminal answer before exiting.
+
+1Password entries: entry names and backend selection (v0.3, revision 3.0)
+- FR-208 [Must] (A-56): ssh-pass shall accept as the `--pass` value a native entry name (BR-02) or a 1Password reference (BR-43), per BR-42.
+- FR-209 [Must] (A-56): ssh-pass shall accept as the `entry` value of a rule a native entry name or a 1Password reference (BR-28 f, BR-42).
+- FR-210 [Must] (A-56): ssh-pass shall accept as the `default` value of the config file a native entry name or a 1Password reference (BR-28 f, BR-42).
+- FR-211 [Must] (A-56): In askpass mode, ssh-pass shall accept as `SSH_PASS_ENTRY` a native entry name or a 1Password reference (BR-24 step 3, BR-42).
+- FR-212 [Must] (A-56): When the entry of an invocation, or `SSH_PASS_ENTRY` in askpass mode, is a 1Password reference, ssh-pass shall use only the 1Password backend for it (BR-44).
+- FR-213 [Must] (A-57): If the `--pass` value starts with `op://` and violates BR-43, then ssh-pass shall exit 2 (E-72).
+- FR-214 [Must] (A-57): If FR-213 applies, then ssh-pass shall write the usage message of BR-38 with the reason that starts `invalid 1Password reference:`.
+- FR-215 [Must] (A-57): If the `entry` value of a rule or the `default` value starts with `op://` and violates BR-43, then ssh-pass shall fail check f of BR-28 with the reason `'<key>' is not a valid 1Password reference` (exit 10, E-57).
+
+1Password entries: pre-flight, `explain` and `--dry-run` (v0.3, revision 3.0)
+- FR-216 [Must] (A-59): In wrapper mode without `--dry-run`, when the entry of the invocation is a 1Password reference, ssh-pass shall perform the availability check of BR-45 a and b at step 5 of BR-14 instead of the existence check of FR-08.
+- FR-217 [Must] (A-59; changed in the audit pass): In wrapper mode without `--dry-run`, ssh-pass shall start `op` only as `op --version` (BR-45 b). With `--dry-run` it starts no `op` (FR-218).
+- FR-218 [Must] (A-59): When `explain` or `--dry-run` runs with a 1Password reference as the entry, ssh-pass shall perform the lookup of BR-45 a as step 5 without starting `op` (BR-45 c).
+- FR-219 [Must] (A-65): If the availability check fails (BR-45 d), then ssh-pass shall exit 5 (E-73, E-74), in mapping mode too, where pass-through is not chosen after it (BR-40 e).
+- FR-220 [Must]: If FR-219 applies, then ssh-pass shall write the stderr line `ssh-pass: 1Password unavailable: <cause>`, with the cause of BR-45 d.
+
+1Password entries: the read in askpass mode (v0.3, revision 3.0)
+- FR-221 [Must] (A-58): When BR-24 reaches step 5 for a 1Password entry, ssh-pass shall start `op`, found through the `PATH` of the askpass process, with exactly the arguments `read`, `--no-newline` and the reference (BR-46 a).
+- FR-222 [Must]: ssh-pass shall start the `op read` child with its stdin connected to `/dev/null` (BR-46 b).
+- FR-223 [Must]: ssh-pass shall connect the stdout and the stderr of every `op` child to pipes that only ssh-pass reads (BR-45 b, BR-46 b).
+- FR-224 [Must] (A-63): ssh-pass shall start every `op` child with the environment of BR-47.
+- FR-225 [Must] (contract change 27): ssh-pass shall hold the bytes read from the stdout of the `op read` child only in buffers that FR-47, FR-70 and FR-76 cover, with no transient copy outside them.
+- FR-226 [Must] (A-58; split in the audit pass, see FR-243): When the `op read` child exits 0 within the read timeout and its stdout reaches end of file after at most 1024 bytes, ssh-pass shall remove one trailing LF from those bytes, if present (BR-46 d).
+- FR-243 [Must] (A-58, split from FR-226): ssh-pass shall use the bytes that remain after FR-226 as the secret if they satisfy BR-07 (BR-46 d).
+- FR-227 [Must]: If the stdout of the `op read` child exceeds 1024 bytes, then ssh-pass shall end the child (BR-46 e) without reading its stdout further (E-78).
+- FR-228 [Must]: If FR-227 applies, or the bytes of FR-226 violate BR-07, then ssh-pass shall perform the abort action (BR-13) with the reason `invalid secret from 1Password` (E-78).
+- FR-229 [Must] (A-62): If the `op read` child has not exited, or its stdout has not reached end of file, when the read timeout ends, then ssh-pass shall end the child (BR-46 e) (E-77).
+- FR-230 [Must]: If FR-229 applies, then ssh-pass shall perform the abort action (BR-13) with the reason `1Password read timed out after 60 s` (E-77).
+- FR-231 [Must] (A-61; split in the audit pass, see FR-244): If the `op read` child exits with a non-zero status, then ssh-pass shall perform the abort action (BR-13) with the reason `1Password read failed: <cause>` (BR-46 f, E-76).
+- FR-244 [Must] (A-61, split from FR-231): If the `op read` child is ended by a signal that ssh-pass did not send, then ssh-pass shall perform the abort action (BR-13) with the reason `1Password read failed: killed by signal <n>` or, when its stderr has a non-empty first line, `1Password read failed: <that line>` (BR-46 f, E-76).
+- FR-232 [Must] (split in the audit pass, see FR-245; changed in 3.1): If no `op` is found through the absolute elements of the `PATH` of the askpass process (BR-46 a), then ssh-pass shall perform the abort action (BR-13) with the reason `1Password unavailable: op not found` (BR-46 f, E-75).
+- FR-245 [Must] (split from FR-232): If `op` is found but cannot be started, then ssh-pass shall perform the abort action (BR-13) with the reason `1Password unavailable: cannot run op: <OS error description>` (BR-46 f, E-75).
+- FR-233 [Must] (changed in the audit pass): ssh-pass shall have ended and reaped every `op read` child it started before it begins an abort action (BR-13) and before it exits. Exception: an `op` process that has not ended 2000 ms after SIGKILL (BR-46 e, A-78). The `op --version` child is ended per BR-45 b; on a handled signal in the wrapper it is left to end by itself (A-77).
+- FR-234 [Must] (changed in the audit pass; changed in 3.1): If ssh-pass receives a handled signal (BR-20) in the release state (BR-22 a) while an `op read` child runs, then ssh-pass shall send SIGKILL to that child and wait for it to end, for at most 2000 ms, before it sends SIGTERM to R (FR-94) and before exiting (BR-46 e, E-79).
+- FR-246 [Must] (added in 3.1, finding F1; A-79): If ssh-pass receives a handled signal (BR-20) in the release state (BR-22 a), then ssh-pass shall zero the buffers of FR-70 before it sends SIGKILL to a running `op read` child (FR-234) and before it sends SIGTERM to R (FR-94) (E-79).
+- FR-235 [Must] (C-04): ssh-pass shall start at most one `op read` child per askpass invocation.
+
+1Password entries: management commands (v0.3, revision 3.0)
+- FR-236 [Must] (A-68): If `add`, `set` or `rm` receives exactly one argument and that argument starts with `op://`, then ssh-pass shall exit 2 (E-80).
+- FR-237 [Must]: If FR-236 applies, then ssh-pass shall write the usage message of BR-38 with the reason `1Password entries are read-only; manage them in 1Password`.
+- FR-238 [Must]: If FR-236 applies, then ssh-pass shall exit before accessing the backend, before starting `op`, before writing a prompt and before reading input.
+- FR-239 [Must] (A-66): When `ssh-pass ls` runs, ssh-pass shall not start `op`.
+- FR-240 [Must] (A-56): ssh-pass shall start `op` only with one of the argument lists `--version` (BR-45 b) and `read`, `--no-newline`, `<reference>` (FR-221).
+
+Version and documentation (v0.3, revision 3.0)
+- FR-241 [Should] (A-67): When the only argument is `--version` or `-V`, ssh-pass shall write `ssh-pass 0.3.0` and LF to stdout (FR-05).
+- FR-242 [Should]: The README shall contain a section "1Password entries" that states points a. to g. of BR-48.
 
 Rationale (informative; moved out of the requirements in 1.7)
 - FR-48, FR-75, FR-180, FR-181: defence in depth against tools that read process memory or crash dumps, such as crash reporters, core-dump collectors and debuggers attached from the operator's session. They do not bring malicious same-user code into the threat model (A-02).
@@ -473,6 +603,18 @@ Rationale (informative; moved out of the requirements in 1.7)
 - FR-195, FR-205: with a broken config file, an `ssh -G` failure or a missing selected entry, ssh-pass cannot tell whether the destination is mapped; a silent fallback would make a mapped host lose its password without a message, so ssh-pass reports the error instead (A-50).
 - FR-198 (informative): a value such as `10.0.5.7/24` names one host and a range at once; refusing it makes the operator write `10.0.5.7/32` or `10.0.5.0/24`, so a whole range is not bound by mistake (A-51).
 - FR-200: a name can resolve to any address and can be registered by anyone who controls its DNS zone; only a printed numeric address is known to lie in the range (A-38 k).
+- FR-212, FR-240: ssh-pass reads one field per password prompt; writing to, or listing, the operator's password manager would make it a general 1Password client (A-56).
+- FR-213 to FR-215: a value that starts with `op://` was meant as a reference; reporting it as an invalid reference, not as an invalid native name, tells the operator which rule to fix.
+- FR-216 to FR-218: an item read at pre-flight costs a second authorisation prompt per connection and puts the secret into the wrapper process; `explain` and `--dry-run` must never cause a prompt (A-59).
+- FR-219: as in v0.2, pass-through is never a fallback after an error (A-50); a mapped host must not lose its password without a message because `op` is missing.
+- FR-221, FR-222: `--no-newline` returns the value without LF (C-24); stdin `/dev/null` keeps `op` from consuming the data stream of `scp`, `rsync` or `git`, which is ssh's stdin (C-19), as for `ssh -G` (FR-130).
+- FR-225: ssh-pass's own code reads the pipe, so the bytes can go straight into the signal-registered buffer; the A-18 window exists only because the native libraries return their own buffer.
+- FR-227 to FR-230: an `op` that writes without bound or never ends would hold ssh (C-12) until the server's login grace time; ending it and aborting keeps the one-attempt guarantee (A-04).
+- FR-231, FR-232: an exit 1 of askpass would make ssh send an empty password (C-07); the abort ends ssh before anything reaches the server (A-04, A-61).
+- FR-233, FR-234: an `op` left running after ssh-pass has exited could still show an authorisation prompt for a connection that no longer exists, and would keep the secret in a process that nobody reads.
+- FR-246: an `op` that does not die would keep the secret buffer of ssh-pass live for up to 2000 ms behind the SIGKILL wait; zeroing first ends that window at once, and ending `op` before SIGTERM to R still keeps `op` from outliving the connection (A-79).
+- FR-235: a second read after a failure would be a second attempt in another form (C-04).
+- FR-236 to FR-238: 1Password entries are managed in 1Password; refusing before any prompt keeps the operator from typing a password that would be thrown away (A-68).
 
 Retired IDs (kept for traceability; numbers are not reused)
 - FR-49, FR-50, FR-52, FR-54, FR-55, FR-59, FR-60, FR-61, FR-62: retired in 1.3, see BR-19 (success exits 0).
@@ -482,11 +624,13 @@ Retired IDs (kept for traceability; numbers are not reused)
 - A-13: retired in 1.2, see BR-10 and DN-04.
 - Revision 2.0 retires no ID. It narrows E-01 (contract change 1) and replaces the SC-04 rows `foo` and `get router` (now SC-113, SC-114).
 - FR-127 ("If, in mapping mode, BR-29 selects no entry, then ssh-pass shall exit 9 (E-52)"): retired in 2.1, replaced by FR-188 and BR-40 (contract change 11). Revision 2.1 changes E-52, SC-114, SC-115, SC-116 (row "an empty file"), SC-120 (last row) and SC-125 (row 2) in place.
+- Revision 3.0 retires no ID. The audit pass (2026-12-13) split FR-226, FR-231 and FR-232 (new FR-243 to FR-245) and changed FR-217, FR-233, FR-234, NFR-21, NFR-22, A-70, A-74, BR-35 b, BR-45 b, BR-46 e and f, BR-48 b and d, SC-183 to SC-185, SC-191, SC-192 and SC-201. It changes FR-06, FR-08, FR-24, FR-42, BR-01, BR-02, BR-09, BR-14, BR-21 h, BR-24, BR-28 f and g, BR-35, BR-36, BR-38, BR-40 e, E-02, E-09 to E-11, E-15 to E-18, E-57, SC-07 (note only), SC-66, NFR-04, NFR-06, NFR-10, NFR-11, NFR-12, NFR-14 and DN-12 in place (contract changes 20 to 28).
+- Revision 3.1 retires no ID. It adds FR-246, SC-206 to SC-214, A-79 to A-81 and DN-18 and changes FR-232, FR-234, A-59, A-80 (Q48, Q49 answered), BR-21 (introduction, f; new items i and j), BR-45 a, BR-46 a and f, E-38, E-73, E-75, E-79, SC-93, DN-10, DN-17, the Actors row `op`, step 3 of the 1Password walk-through, the Terms row `op`, the Inputs row `op` program, the Out of Scope list and the Verification rows of BR-21, BR-45, BR-46 and FR-233/FR-234 in place (contract changes 29 to 31).
 - A-18 (b): closed in 1.5, moved here in 1.7. In `add`/`set` the secret stays in the signal-registered input buffer until the backend write returns, including any unlock wait of FR-41/FR-65 inside the write; the only other copy is the backend's own (memory inside OS libraries, FR-47, Out of Scope).
 
 ### Business Rules
-- BR-01: Every entry is stored with service attribute `ssh-pass` and account attribute equal to the entry name. Items with any other service attribute are invisible to ssh-pass.
-- BR-02: An entry name is valid if and only if it is 1 to 128 bytes long, consists only of the characters `A-Z a-z 0-9 . _ @ / + -`, and does not start with `-`. `:` is rejected so that v0.3 URI-style names (`op://...`, `pass:...`) stay unambiguous. Invalid name -> exit 2.
+- BR-01 (changed in 3.0: native entries only): Every native entry is stored with service attribute `ssh-pass` and account attribute equal to the entry name. Items with any other service attribute are invisible to ssh-pass. 1Password entries are not stored by ssh-pass (A-56).
+- BR-02 (changed in 3.0: defines the native entry name): A native entry name is valid if and only if it is 1 to 128 bytes long, consists only of the characters `A-Z a-z 0-9 . _ @ / + -`, and does not start with `-`. `:` is rejected so that URI-style names (`op://...`, `pass:...`) stay unambiguous; since 3.0 an entry name that starts with `op://` is a 1Password reference and is checked against BR-43 instead (BR-42). Invalid name -> exit 2.
 - BR-03: A prompt is a password prompt if and only if all of the following hold, otherwise it is an other prompt:
   a. `SSH_ASKPASS_PROMPT` is unset or empty.
   b. Let P be the prompt with trailing space, tab, CR and LF removed and, if present, one leading prefix of the form `(<X>) ` removed, where X contains `@` and no `)`.
@@ -510,11 +654,11 @@ Retired IDs (kept for traceability; numbers are not reused)
   | Code | Meaning | Emitted by |
   |---|---|---|
   | 0 | Success (BR-19) | management commands, `--help`, `--version`, askpass release and terminal delegation, `explain`, `--dry-run` (also when pass-through applies) |
-  | 1 | Askpass failure or abort, including SIGINT during terminal delegation (FR-90); any failure not covered by another row | askpass mode; any mode |
-  | 2 | Usage error (including the argument forms of BR-26), invalid entry name, surplus arguments | all modes |
-  | 3 | Entry not found | wrapper pre-flight (also `--dry-run`), `explain`, `rm` |
-  | 4 | Backend locked and not unlocked, or access denied (E-10) | wrapper pre-flight, `explain`, management commands |
-  | 5 | Backend unavailable (E-11) | wrapper pre-flight, `explain`, management commands |
+  | 1 | Askpass failure or abort, including SIGINT during terminal delegation (FR-90) and every failed 1Password read (E-75 to E-78; changed in 3.0); any failure not covered by another row | askpass mode; any mode |
+  | 2 | Usage error (including the argument forms of BR-26), invalid entry name, surplus arguments; since 3.0 also an invalid 1Password reference after `--pass` (E-72) and `add`, `set` or `rm` with a 1Password reference (E-80) | all modes |
+  | 3 | Entry not found (native entries only; never for a 1Password entry, A-59) | wrapper pre-flight (also `--dry-run`), `explain`, `rm` |
+  | 4 | Backend locked and not unlocked, or access denied (E-10; native entries only) | wrapper pre-flight, `explain`, management commands |
+  | 5 | Backend unavailable (E-11); since 3.0 also 1Password unavailable: `op` not found or not executable (E-73), `op --version` failed, timed out, unrecognised or below 2 (E-74; A-65) | wrapper pre-flight, `explain` and `--dry-run` (for 1Password the lookup only), management commands (native backend) |
   | 6 | `ssh` not found, version unrecognised, version below 8.4, or `ssh -V` timed out | wrapper pre-flight, `explain` |
   | 7 | Entry already exists | `add` |
   | 8 | Invalid secret input (BR-07, confirmation mismatch, end of input before a secret) | `add`, `set` |
@@ -561,6 +705,8 @@ Retired IDs (kept for traceability; numbers are not reused)
   | 6 with `--dry-run` | Report (FR-156) | Report | Command lookup (FR-170, E-12, E-13), then report | not allowed (E-50) |
 
   With `--dry-run`, step 6 is the row "6 with `--dry-run`". In mapping mode the exec carries the binding data of the matched rule (FR-168); in mapping mode with a matched rule and in generic mode, each release additionally needs the host check at the prompt (BR-32), so steps 1 to 5 predict the release but do not decide it. In mapping mode, pass-through applies (BR-40 a) when step 4 is skipped (FR-193, FR-194), when `ssh -G` reports no destination (BR-27 e) or when BR-29 selects no entry; step 5 is then not performed, and step 6 is the pass-through exec or, with `--dry-run`, the report. A failure at steps 1 to 4 ends the run with its status before pass-through is decided (FR-195); a selected entry that does not exist ends it at step 5 with exit 3 (FR-205).
+
+  Changed in 3.0: for a 1Password entry (BR-44), step 5 is the availability check of BR-45 instead of the existence check: without `--dry-run`, in plain wrapper mode, mapping mode and generic mode, the lookup and the version check (BR-45 a, b; FR-216); with `--dry-run` and in `explain`, the lookup only (BR-45 c; FR-218). Step 5 never reads the item and never causes an unlock request or a 1Password authorisation prompt. A failed availability check ends the run with exit 5 (FR-219), also where mapping mode would otherwise pass through (BR-40 e).
 - BR-15: Start time of a process: the creation time of the process as reported by the operating system, at the operating system's native resolution, in a textual form fixed per platform (DN-01). A process keeps its start time across exec, so the wrapper's start time equals the target program's. Two start times are equal if and only if their textual forms are byte-identical. Both are always produced the same way on the same platform, so no unit conversion occurs.
 - BR-16: Process information:
   - The executable path of a process is the path of its executable file as reported by the operating system (sources: DN-02). If the operating system marks the file as deleted, the marker is removed. The executable file name is the last path component of that path.
@@ -573,15 +719,17 @@ Retired IDs (kept for traceability; numbers are not reused)
   a. SIGINT, SIGTERM, SIGHUP and SIGQUIT are handled signals, except a signal whose disposition was "ignore" (SIG_IGN) when ssh-pass started. Such a signal stays ignored for the whole run: it does not end ssh-pass and does not trigger FR-70 to FR-72, FR-80, FR-81, FR-90, FR-91 or FR-119.
   b. When a signal-protected state (BR-22) ends, ssh-pass restores the disposition each handled signal had before that state began.
   c. The stderr line of FR-80 is `ssh-pass: terminated by SIGHUP`, `ssh-pass: interrupted by SIGINT`, `ssh-pass: terminated by SIGTERM` or `ssh-pass: terminated by SIGQUIT`, matching the signal.
-- BR-21: Display form of a prompt (FR-29, FR-53) and of the entry name in the abort line (BR-13 a). The prompt text can come from the remote server (keyboard-interactive), and `SSH_PASS_ENTRY` is not validated before the abort line (E-18), so control characters that could move the cursor, clear or overwrite text already on the screen, or start a terminal control sequence are made visible. TAB and LF are kept in prompts so that a prompt keeps its layout; a server can therefore still start a new line that looks like a local prompt, but cannot change or hide text already shown:
+- BR-21: Display form of a prompt (FR-29, FR-53) and of the entry name in the abort line (BR-13 a). The prompt text can come from the remote server (keyboard-interactive), and `SSH_PASS_ENTRY` is not validated before the abort line (E-18), so control characters that could move the cursor, clear or overwrite text already on the screen, or start a terminal control sequence are made visible; since 3.1 so are format characters that can reorder, hide or join text (i.) and the line and paragraph separators (j.). TAB and LF are kept in prompts so that a prompt keeps its layout; a server can therefore still start a new line that looks like a local prompt, but cannot change or hide text already shown:
   a. A byte sequence that is not valid UTF-8 is replaced by U+FFFD, one per maximal invalid subsequence.
   b. TAB (U+0009) and LF (U+000A) are kept.
   c. Every other C0 control (U+0000 to U+001F) is shown in caret form: `^` followed by the character whose code is the control's code plus 0x40 (NUL `^@`, BEL `^G`, CR `^M`, ESC `^[`).
   d. DEL (U+007F) is shown as `^?`.
   e. A C1 control (U+0080 to U+009F) is shown as `?`.
-  f. Every other character is kept.
+  f. (changed in 3.1) Every other character is kept, except the characters of i. and j.
   g. In the abort line (BR-13 a), LF is also shown in caret form (`^J`), so that the diagnostic stays one line.
-  h. The diagnostics, debug lines and reports of v0.2 (FR-145, FR-146, BR-27 d, BR-28 g, BR-35, BR-36) show entry names, paths, patterns, users, hostnames, prompts and causes in display form, including g.
+  h. The diagnostics, debug lines and reports of v0.2 (FR-145, FR-146, BR-27 d, BR-28 g, BR-35, BR-36) show entry names, paths, patterns, users, hostnames, prompts and causes in display form, including g. Changed in 3.0: so do the diagnostics, abort reasons and debug lines of the 1Password backend (FR-220, BR-45 d, BR-46 f, BR-35), including the `op` path, the `op --version` text and the first line of `op`'s stderr.
+  i. (added in 3.1; A-80) A character of Unicode general category Cf (format), as assigned in Unicode 17.0, is shown as `?`, like a C1 control (Q48). These are the 170 code points U+00AD, U+0600 to U+0605, U+061C, U+06DD, U+070F, U+0890 to U+0891, U+08E2, U+180E, U+200B to U+200F, U+202A to U+202E, U+2060 to U+2064, U+2066 to U+206F, U+FEFF, U+FFF9 to U+FFFB, U+110BD, U+110CD, U+13430 to U+1343F, U+1BCA0 to U+1BCA3, U+1D173 to U+1D17A, U+E0001 and U+E0020 to U+E007F. They include the bidi controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069), the zero-width characters (U+200B to U+200D, U+2060, U+FEFF), the soft hyphen U+00AD and the tag characters. Examples: `a` U+202E `b` -> `a?b`; U+2065 (unassigned) and U+202F (a space separator) are kept.
+  j. (added in 3.1; A-80) The line separator U+2028 and the paragraph separator U+2029 (general categories Zl and Zp) are shown as `?`, like the characters of i. (Q49), because some terminals start a new line at them. TAB and LF are C0 controls (Cc), not Cf, Zl or Zp: b., c. and g. still decide them.
   Prompt classification (BR-03, BR-06) and the argument passed to the original askpass (FR-25) use the raw prompt bytes, never the display form.
 - BR-22: Signal-protected states, in which ssh-pass catches handled signals (BR-20):
   a. Release: from the successful signal-handler setup that follows the binding decision (FR-20) for a password prompt from the bound ssh process and precedes the release-record creation (FR-22), until the release (FR-21) has completed or an abort (BR-13) begins. In this state a handled signal also ends R (FR-94).
@@ -592,9 +740,9 @@ Retired IDs (kept for traceability; numbers are not reused)
 - BR-24: Order of the askpass checks for a password prompt from the bound ssh process. The binding decision, including the host check of BR-04 g when BR-32 a applies (generic mode, mapping mode with a matched rule), precedes these checks (FR-148). The first check that fails decides; no later step runs:
   1. Process hardening (FR-48, FR-75): failure -> FR-86 (E-42).
   2. Signal-handler setup (BR-22 a): failure -> FR-88 (E-45).
-  3. `SSH_PASS_ENTRY` against BR-02: violation -> FR-24 (E-18). When BR-32 a applies, an invalid name fails the host check first (E-59), unless a release record already exists (BR-32 g); only in that case does this step decide.
+  3. `SSH_PASS_ENTRY` against BR-42 (changed in 3.0; was BR-02): violation -> FR-24 (E-18). When BR-32 a applies, an invalid name fails the host check first (E-59), unless a release record already exists (BR-32 g); only in that case does this step decide.
   4. Release-record creation (FR-22): an existing record -> FR-23 (E-14); a failed lookup of BR-32 g (FR-184) or any other failure -> FR-58 (E-19).
-  5. Backend read: failure -> FR-24 (E-15 to E-17).
+  5. Backend read: failure -> FR-24 (E-15 to E-17). Changed in 3.0: for a 1Password entry the backend read is the 1Password read of BR-46 (at most one `op read` child, FR-235); failure -> FR-24 with the reasons of BR-46 f (E-75 to E-78).
   Then the release (FR-21).
 - BR-25: Config file location: `$XDG_CONFIG_HOME/ssh-pass/config.toml` when `XDG_CONFIG_HOME` is set and starts with `/`; otherwise `$HOME/.config/ssh-pass/config.toml` when `HOME` is set and starts with `/`; otherwise there is no location and BR-28 a applies. The rule is the same on macOS and Linux; no option or other variable changes the location.
 - BR-26: Argument forms when FR-01 does not apply. The ssh-pass options are the leading arguments that are `-v` or `--dry-run`, each at most once; A is the first argument after them.
@@ -617,7 +765,7 @@ Retired IDs (kept for traceability; numbers are not reused)
   c. The opened file can be read and is at most 65536 bytes long.
   d. The content is valid UTF-8.
   e. The content is a valid TOML 1.0 document.
-  f. Schema: the top level holds at most the key `default` (a string) and the key `host` (an array of tables); each `host` table holds exactly the keys `match` and `entry`, both strings; `match` is 1 to 255 bytes long and contains no control character (U+0000 to U+001F, U+007F); `default` and every `entry` are valid entry names (BR-02); there are at most 1000 `host` tables; a `match` value whose host part contains `/` satisfies BR-39 a and b. Any other key, table or value type fails the check. An empty file and a file without `host` tables pass.
+  f. Schema: the top level holds at most the key `default` (a string) and the key `host` (an array of tables); each `host` table holds exactly the keys `match` and `entry`, both strings; `match` is 1 to 255 bytes long and contains no control character (U+0000 to U+001F, U+007F); `default` and every `entry` are valid entry names (BR-42; changed in 3.0: a native entry name per BR-02 or a 1Password reference per BR-43, FR-209, FR-210); there are at most 1000 `host` tables; a `match` value whose host part contains `/` satisfies BR-39 a and b. Any other key, table or value type fails the check. An empty file and a file without `host` tables pass.
   g. Diagnostic for b. to f.: one stderr line `ssh-pass: <path>:<line>: <reason>` when the reason has a line, otherwise `ssh-pass: <path>: <reason>`. `<path>` is the location of BR-25. `<reason>` is one of the texts below; it contains no value, no key name other than the four schema keys, and no other text taken from the file.
 
   | Check | `<reason>` | Line |
@@ -634,7 +782,8 @@ Retired IDs (kept for traceability; numbers are not reused)
   | f. wrong value type | `'<key>' has the wrong type` (`<key>`: `default`, `host`, `match` or `entry`) | line of the key |
   | f. `[[host]]` without `match` or `entry` | `[[host]] without '<key>'` | line of the `[[host]]` header |
   | f. `match` empty, longer than 255 bytes, or with a control character | `'match' is empty`, `'match' is longer than 255 bytes`, `'match' contains a control character` | line of the key |
-  | f. `entry` or `default` violates BR-02 | `'<key>' is not a valid entry name` | line of the key |
+  | f. `entry` or `default` does not start with `op://` and violates BR-02 | `'<key>' is not a valid entry name` | line of the key |
+  | f. `entry` or `default` starts with `op://` and violates BR-43 (added in 3.0, FR-215) | `'<key>' is not a valid 1Password reference` | line of the key |
   | f. more than 1000 rules | `more than 1000 [[host]] rules` | line of the 1001st `[[host]]` header |
   | f. CIDR rule: the text before the first `/` of the host part is not an address of BR-39 a | `'match' is not a valid address range` | line of the key |
   | f. CIDR rule: the text after the first `/` of the host part is not a valid prefix length (BR-39 a) | `'match' has an invalid prefix length` | line of the key |
@@ -670,6 +819,7 @@ Retired IDs (kept for traceability; numbers are not reused)
      5. the `warning:` line of BR-36, unchanged after the `ssh-pass: debug: ` prefix (FR-172)
      6. `entry: <entry>`, or `entry: none` in pass-through (A-50)
      7. `host check: <value of the host check: line of BR-36>`, written when an entry is selected
+     7a. (added in 3.0) for a 1Password entry, when the availability check of BR-45 has passed: `op: <op path>: version <first line of op --version>` (wrapper mode without `--dry-run`) or `op: <op path>: found, not started` (`explain`, `--dry-run`)
      8. `exec: <words as in the command: line of BR-36>` (wrapper mode without `--dry-run`, before the exec, including the pass-through exec)
   b. Askpass mode (FR-161), in this order; items 2 to 5 only for a password prompt:
      1. `prompt: password prompt: <prompt>` or `prompt: other prompt: <prompt>`
@@ -677,6 +827,7 @@ Retired IDs (kept for traceability; numbers are not reused)
      3. when BR-32 a applies: `release record: exists`, `release record: none` or `release record: lookup failed: <cause>` (BR-32 g)
      4. when the host check runs `ssh -G`: `destination of <pid>: <user>@<hostname>: rule <n> '<pattern>' names '<entry>'`, `destination of <pid>: <user>@<hostname>: no rule matches`, or `destination of <pid>: undeterminable: <cause>` (`<n>` counts the rules of the binding data from 1)
      5. when a. to f. hold: `requester <pid>: bound` or `requester <pid>: not bound: BR-04 g`
+     5a. (added in 3.0) for a 1Password entry, when the 1Password read (BR-46) has ended: one of `1Password: <op path>: exit status <n> after <ms> ms`, `1Password: <op path>: killed by signal <n> after <ms> ms`, `1Password: <op path>: timed out after 60 s`, `1Password: op not found` or `1Password: cannot run <op path>: <OS error description>`; then, when the child's stderr is not empty, `1Password: stderr: <first line of op's stderr, cut at 200 raw bytes, then in display form>`. `<ms>` is the run time of the child in whole milliseconds. No line holds the value, its length or any other byte of the child's stdout (FR-163, FR-174).
      6. `action: release`, `action: abort: <reason>`, `action: delegate: original askpass`, `action: delegate: terminal`, `action: notify: terminal`, or `action: exit 1: <reason>`
 - BR-36: Report of `explain` and `--dry-run` on stdout: one `<key>: <value>` line each, values in display form (BR-21 h), in this order. A line is written only when its value was determined before the run ended; nothing is written when the run ends at step 1, 2 or 3 of BR-14, or at step 4 with an `ssh -G` failure. The report is a prediction made when the command runs: in mapping mode with a matched rule and in generic mode, the release is decided again by the host check at each password prompt (BR-32), which can differ, for example after a change of the OpenSSH configuration (A-40).
   1. `destination:` line: `destination: <user>@<hostname>` (mapping mode, `explain`), written when `ssh -G` determined the destination.
@@ -685,8 +836,8 @@ Retired IDs (kept for traceability; numbers are not reused)
   4. `binding:` line: `binding: <path>:<line> <pattern>`, generic mode only, one line per rule that names the entry, in file order.
   5. `entry:` line: `entry: <entry>`, or `entry: none` when pass-through applies.
   6. `host check:` line: `host check: each password prompt` (mapping mode with a matched rule, generic mode), `host check: none (--pass)` (plain wrapper mode with `--pass`) or `host check: none (default entry)`; written when an entry is selected.
-  7. `backend:` line: `backend: macOS Keychain`, `backend: Secret Service` or `backend: test` (fake backend), written after the existence check.
-  8. `entry status:` line: `entry status: exists`, `entry status: not found`, `entry status: locked` (E-10) or `entry status: unavailable` (E-11), written after the existence check.
+  7. `backend:` line: `backend: macOS Keychain`, `backend: Secret Service`, `backend: test` (fake backend) or, changed in 3.0, `backend: 1Password` (a 1Password entry, BR-44), written after the existence check or the availability check (BR-45).
+  8. `entry status:` line: `entry status: exists`, `entry status: not found`, `entry status: locked` (E-10) or `entry status: unavailable` (E-11), written after the existence check. Changed in 3.0: for a 1Password entry, written after the availability check: `entry status: not checked (1Password)` when `op` was found (the item is not read, A-59), or `entry status: unavailable` when it was not (E-73).
   9. `command:` line: `command: <word> <word> ...`, `--dry-run` only, written when steps 1 to 5 passed, or pass-through applies, and, in generic mode, the command lookup of FR-170 succeeded. The words are those the wrapper would execute: in plain wrapper mode the `ssh` executable path, `-o`, `NumberOfPasswordPrompts=1` and the ssh arguments; in pass-through the `ssh` executable path and the ssh arguments (FR-189); in generic mode the command and its arguments as given. A word that is empty or contains a space, TAB, `"`, `'` or `\` is enclosed in `"`, with `"` and `\` preceded by `\`.
 - BR-37: README text for mapping mode and generic mode (FR-165; revision 2.1 adds the first section, and adds one sentence to and changes one sentence of the second, A-55). The two README sections read exactly, one directly after the other (line breaks as shown):
 ```markdown
@@ -759,7 +910,9 @@ your user account: they can change the configuration or start `ssh` with ssh-pas
   | `--` without `--pass` (E-51, FR-124) | `generic mode needs --pass <entry>` |
   | `--pass` without a value (E-01) | `--pass needs an entry name` |
   | `-h`, `--help`, `-V` or `--version` followed by another argument (E-01) | `unrecognised arguments` |
-  | Invalid entry name (E-02) | `invalid entry name: use 1 to 128 characters from A-Z a-z 0-9 . _ @ / + -, not starting with '-'` |
+  | Invalid entry name (E-02): a value that does not start with `op://` and violates BR-02 | `invalid entry name: use 1 to 128 characters from A-Z a-z 0-9 . _ @ / + -, not starting with '-'` |
+  | `--pass` value that starts with `op://` and violates BR-43 (E-72; added in 3.0) | `invalid 1Password reference: use op://<vault>/<item>/<field> or op://<vault>/<item>/<section>/<field>, each part made of A-Z a-z 0-9 - _ . and single spaces between them, at most 512 bytes` |
+  | `add`, `set` or `rm` with one argument that starts with `op://` (E-80; added in 3.0) | `1Password entries are read-only; manage them in 1Password` |
   | No argument after the entry name (E-03) | `no ssh arguments after the entry name` |
   | No argument after `--` (E-04) | `no command after --` |
   | `add`, `set` or `rm` without or with more than one entry name (E-49, E-30) | `<command> takes exactly one entry name` |
@@ -777,25 +930,58 @@ your user account: they can change the configuration or start `ssh` with ssh-pas
   b. Target: the `ssh` executable that passed the version check (FR-07, FR-09), with the ssh arguments unchanged and nothing added (FR-189).
   c. Environment: the environment of ssh-pass, unchanged; no variable is set, changed or removed, including `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE` and every `SSH_PASS_*` variable (FR-191, FR-203, FR-204). Started under another ssh-pass wrapper, the `ssh` keeps that wrapper's variables and is subject to its binding like any other `ssh` process (BR-04, BR-32; E-70).
   d. No backend access (FR-190, FR-202, FR-103); no `SSH_PASS_BINDING` is written; nothing is written to stdout or stderr without `-v` (FR-192).
-  e. Never a fallback: a failure at steps 1 to 4 of BR-14 ends ssh-pass with its status (2, 6, 10 or 11), and an entry that a rule or the default selected but that does not exist ends it with 3 (E-09); pass-through is not chosen after a failure (FR-195, FR-205, E-71).
+  e. Never a fallback: a failure at steps 1 to 4 of BR-14 ends ssh-pass with its status (2, 6, 10 or 11), and an entry that a rule or the default selected but that does not exist ends it with 3 (E-09); changed in 3.0: a selected 1Password entry whose availability check fails ends it with 5 (FR-219, E-73, E-74); pass-through is not chosen after a failure (FR-195, FR-205, E-71).
 - BR-41 (A-55; content, not exact text; checked by inspection): The README guidance for devices with changing addresses (FR-201) covers these points:
   a. Situation: devices, such as embedded Linux on DHCP, whose addresses are not known in advance, that share one user and password and cannot hold SSH keys.
   b. Prefer names: when the devices announce a name through mDNS (`<name>.local`) or register it in DNS through DHCP, write a suffix rule with the user, such as `root@*.local` or `root@*.lab.example`. Any machine on the local network can claim an mDNS name, so the host-key check of d. is still needed.
   c. Otherwise write an address range with the user that is not wider than the DHCP pool, such as `root@10.0.5.0/24`, not `root@10.0.5.*`.
   d. Host keys for reused addresses: give the range an OpenSSH `Host` block (for example `Host 10.0.5.* *.local`) with `UserKnownHostsFile` set to a separate file for these devices and `CheckHostIP no`; when a device is replaced, remove its old key from that file with `ssh-keygen -R <address> -f <file>`; never set `StrictHostKeyChecking no` or `accept-new` for the range, because then any machine that obtains an address in the range receives the password (A-38 e, k).
+- BR-42 (A-56; revision 3.0): Entry names. An entry name is valid if and only if it is a valid native entry name (BR-02) or a valid 1Password reference (BR-43). A value that starts with the five bytes `op://` is checked against BR-43 only; every other value against BR-02 only. The two forms cannot overlap, because BR-02 excludes `:`. Places that take an entry name: `--pass` (FR-208), `entry` and `default` of the config file (FR-209, FR-210), `SSH_PASS_ENTRY` (FR-211), the entry of a binding record (DN-12). `add`, `set` and `rm` take native entry names only (FR-236).
+- BR-43 (A-57; revision 3.0): 1Password reference grammar, a subset of `op`'s (C-23):
+  a. It starts with the five bytes `op://` (lowercase).
+  b. The rest consists of 3 or 4 segments separated by `/`: `<vault>/<item>/<field>` or `<vault>/<item>/<section>/<field>`.
+  c. Each segment is 1 or more characters from `A-Z a-z 0-9 - _ .` and the space (0x20); a space is allowed only between two characters that are not spaces, so a segment neither starts nor ends with a space and holds no two consecutive spaces.
+  d. Any other byte makes the reference invalid, in particular `?` (query parameters), `$` (variable expansion), `%`, `:` after the scheme, `@`, TAB and every other control character, and every byte above 0x7E.
+  e. The whole reference, `op://` included, is at most 512 bytes long.
+  f. ssh-pass compares references byte for byte, without case folding, wherever it compares entry names (BR-31, BR-32 c, E-58), although `op` treats them case-insensitively (C-23).
+  Valid: `op://Infra/router/password`, `op://a/b/c` (10 bytes, the shortest), `op://Private/Core switch/admin/password`, `op://xg4r2kq7vmtc3ahzbn5duj6wpe/ycm3ahdqkzf7nb2xstw5p4gjre/password` (IDs), a reference of exactly 512 bytes. Invalid: `op://Infra/router` (2 segments), `op://Infra/router/admin/x/password` (5 segments), `op://Infra//password` (empty segment), `op://Infra/ router/password` (leading space), `op://Infra/router /password` (trailing space), `op://Infra/core  switch/password` (two spaces), `op://Infra/router/password?attribute=otp`, `op://$VAULT/router/password`, `op://Infra/rötuer/password` (non-ASCII), `op://Infra/router/pass\tword`, a reference of 513 bytes. `OP://Infra/router/password` and `op:/Infra/router/password` do not start with `op://`, so they are checked against BR-02, which they violate (`:`).
+- BR-44 (A-56; revision 3.0): Backend selection. A 1Password reference selects the 1Password backend; a native entry name selects the native backend of the platform (the fake backend in a `test-backend` build when `SSH_PASS_TEST_BACKEND` is set, NFR-05). The selection depends on the entry name alone, is made once per invocation (FR-140) and has no fallback to the other backend. Pass-through selects none (BR-40).
+- BR-45 (A-59, A-60, A-65; revision 3.0): Availability check of a 1Password entry (step 5 of BR-14):
+  a. Lookup (changed in 3.1; A-81): ssh-pass searches the elements of the `PATH` of the ssh-pass process in their order, and only the absolute ones (starting with `/`); an empty element (a leading, trailing or doubled `:`) and a relative element (for example `.` or `bin`) are skipped, so the working directory never decides which `op` is found. The first absolute element that holds a regular file named `op` (symbolic links followed) gives the path `<element>/op`. With `PATH` unset, no `op` is found. This lookup is not the lookup of the target command (FR-10, FR-170), which stays unchanged. Examples: `PATH` `:/opt/op/bin` and `.:/opt/op/bin` find `/opt/op/bin/op` when that file exists, never `./op`; `PATH` `bin:.` finds no `op`. Failure: no `op` found (cause `op not found`), or the file found is not executable (cause `op is not executable: <path>`).
+  b. Version (wrapper mode without `--dry-run` only): ssh-pass runs the found `op` with the single argument `--version`, stdin `/dev/null`, stdout and stderr on pipes (FR-223) and the environment of BR-47. It passes when the child exits 0 within 5 s and the first line of its stdout (up to the first LF; at most 4096 bytes of stdout are read, and when those hold no LF, the 4096 bytes are the first line) starts with `<major>.<minor>.<patch>` (decimal integers) with major >= 2. Failures and causes, the first applicable: not exited after 5 s (ssh-pass sends SIGKILL and reaps the child; cause `op --version timed out`); cannot be started (cause `cannot run op: <OS error description>`); non-zero exit or a signal (cause `op --version failed: <first line of its stderr, or exit status <n>, or killed by signal <n>>`); the first line does not start with that form (cause `unrecognised op version '<first line>'`); major below 2 (cause `op <major>.<minor>.<patch> is older than 2.0.0`). Every quoted text from the child (its first stdout or stderr line) is cut at 200 raw bytes first and then converted to display form, as in BR-46 f. The child runs in its own process group (like the `ssh -V` and `ssh -G` children); at the 5 s deadline ssh-pass sends SIGKILL to that group and reaps the child. Examples: `2.41.1` passes; `2.0.0` passes; `2.30.0-beta.01` passes; `10.1.0` passes; `1.12.4` fails as older; `op version 2` and empty output fail as unrecognised.
+  c. `explain` and `--dry-run` perform a. only and start no `op` (FR-218).
+  d. A failure of a. or b. ends the run with exit 5 (FR-219; A-65) and the stderr line `ssh-pass: 1Password unavailable: <cause>` (FR-220), cause in display form (BR-21 h); the target is not started; `explain` and `--dry-run` write the report up to `entry status: unavailable` (BR-36).
+  e. The check never reads an item, never runs `op read` and never causes an authorisation prompt (A-59). It therefore never reports "not found" or "locked" (no exit 3 or 4 for a 1Password entry).
+- BR-46 (A-58, A-61, A-62, A-64; revision 3.0): The 1Password read in askpass mode (step 5 of BR-24):
+  a. Program and arguments (changed in 3.1): `op` resolved through the absolute elements of the `PATH` of the askpass process (which ssh passes on from the wrapper or the wrapped command, C-19) by the lookup of BR-45 a, empty and relative elements skipped, except that askpass makes no separate executable check: a found `op` that is not executable fails at the start and gives the start-failure reason of f (`cannot run op: <OS error description>`), not BR-45 a's `op is not executable`; the arguments after the program name are exactly `read`, `--no-newline` and the reference from `SSH_PASS_ENTRY` (FR-221). No version check runs at this point.
+  b. Child setup: stdin `/dev/null` (FR-222); stdout and stderr on pipes that ssh-pass reads concurrently (FR-223); no other file descriptor of ssh-pass open in the child; working directory that of the askpass process; environment of BR-47 (FR-224); the child stays in the session and process group of the askpass process (A-64).
+  c. Bounds: ssh-pass reads stdout until end of file, up to 1024 bytes (FR-225); a 1025th byte ends the read (FR-227). It keeps the first 4096 bytes of stderr and reads and discards the rest until end of file, so that a full stderr pipe never blocks `op`.
+  d. Success: the child exits 0 within the read timeout, its stdout reaches end of file, and the stdout bytes, after removal of one trailing LF if present, satisfy BR-07 (FR-226). These bytes are the secret; it is released per FR-21 and FR-66.
+  e. Ending the child: ssh-pass sends SIGKILL to the `op` process only, never to its process group (A-78), when the read timeout of 60 s after the child's start ends first (FR-229; A-62), when stdout exceeds 1024 bytes (FR-227), and on a handled signal in the release state (FR-234). It then stops reading the pipes and waits for the `op` process to end, polling for at most 2000 ms, and reaps it; an `op` process still running after 2000 ms is left unreaped (A-78). A process that `op` started is never signalled: if it keeps stdout open after `op` exits, stdout does not reach end of file, the read ends at the read timeout with the reason `1Password read timed out after 60 s`, and nothing is released (FR-229). Apart from that exception no `op` child is running when the abort begins or ssh-pass exits (FR-233).
+  f. Abort reasons (the `<reason>` of BR-13 a), the first applicable: no `op` found -> `1Password unavailable: op not found`; start failure -> `1Password unavailable: cannot run op: <OS error description>`; read timeout -> `1Password read timed out after 60 s`; stdout over 1024 bytes -> `invalid secret from 1Password`; non-zero exit or a signal that ssh-pass did not send -> `1Password read failed: <cause>`, where `<cause>` is the first line of the child's stderr when that line is not empty: ssh-pass first cuts the raw line at 200 bytes and then converts the cut bytes to display form (BR-21, including g), so the shown text can exceed 200 characters (a control byte becomes two characters, a cut UTF-8 sequence becomes U+FFFD; changed in 3.1: a character of BR-21 i or j, two to four bytes, becomes one `?`, so it never makes the text longer), otherwise `exit status <n>` or `killed by signal <n>`; exit 0 with bytes that violate BR-07 after d. -> `invalid secret from 1Password`. No reason contains a byte of the child's stdout.
+  g. Every failure of a. to f. is an abort (FR-24, BR-13): the prompt is never delegated, `op` is never started a second time (FR-235), and no other backend is tried (BR-44).
+- BR-47 (A-63; revision 3.0): Environment of every `op` child (BR-45 b, BR-46 b): the environment of the ssh-pass process with `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE` and every variable whose name starts with `SSH_PASS_` removed. Every other variable, including every variable whose name starts with `OP_` (C-27), is passed unchanged. No variable is added.
+- BR-48 (revision 3.0; content, not exact text; checked by inspection): The README section "1Password entries" (FR-242) states:
+  a. The two reference forms `op://<vault>/<item>/<field>` and `op://<vault>/<item>/<section>/<field>`, the allowed characters and the 512-byte limit of BR-43, that a name with other characters is written as its 1Password ID, that a reference with spaces is quoted in the shell, and that ssh-pass compares references with their letter case as written.
+  b. Where a reference can be used: after `--pass`, as `entry` of a rule and as `default`; that the host binding and the host check work for references as for other entry names; and that, as for native entries, the `default` entry is unbound and gets no host check (A-31).
+  c. The prerequisites: `op` version 2 or later on `PATH`, and the 1Password desktop app with the CLI integration turned on (or another `op` sign-in that the operator has set up); the `OP_*` variables reach `op` unchanged (BR-47).
+  d. When 1Password is asked: at the password prompt only. `explain` and `--dry-run` do not ask 1Password: they check only that `op` is on `PATH`, and the wrapper additionally checks its version (exit 5 otherwise); neither checks that the reference names an existing field or that 1Password is unlocked, so the report shows `entry status: not checked (1Password)`.
+  e. What happens on a failure: a 1Password read that fails, is dismissed or takes longer than 60 s aborts the connection with a line that gives the reason; ssh-pass never sends an empty password instead.
+  f. That ssh-pass only reads 1Password: `add`, `set` and `rm` refuse references, and `ls` lists only the entries stored by ssh-pass.
+  g. That an authorised 1Password session lets other programs of the same user read items too (A-69), with the advice to lock 1Password before leaving the machine.
 
 ### Inputs
 | Name | Type | Required | Constraints |
 |---|---|---|---|
-| `--pass <entry>` / `--pass=<entry>` | CLI argument, string | Yes (plain wrapper mode with `--pass`, generic mode) | First argument after the ssh-pass options (BR-26); entry name per BR-02 |
+| `--pass <entry>` / `--pass=<entry>` | CLI argument, string | Yes (plain wrapper mode with `--pass`, generic mode) | First argument after the ssh-pass options (BR-26); entry name per BR-42 (changed in 3.0: a native entry name per BR-02 or a 1Password reference per BR-43) |
 | ssh-pass options `-v`, `--dry-run` | CLI arguments | No | Leading position only, each at most once (BR-26) |
 | `--ssh` | CLI argument | No | First argument after the ssh-pass options; every following argument is an ssh argument (proxy form, BR-26 f, FR-186, FR-187); reserved word (BR-12) |
 | ssh arguments (mapping mode, `explain`) | CLI arguments, strings | Yes, >= 1 (bare mapping form, `explain`); >= 0 (proxy form) | Passed unchanged to `ssh -G` (BR-27) and, in mapping mode, to `ssh` (FR-129; in pass-through FR-189) |
 | ssh arguments | CLI arguments, strings | Yes, >= 1 (plain wrapper mode) | Passed to `ssh` unchanged after the injected option (FR-56, FR-104) |
 | `--` and command | CLI arguments, strings | Yes, >= 1 after `--` (generic mode) | First argument after `--` resolved through `PATH` |
-| Management command | CLI arguments | Yes (management) | `add <entry>`, `set <entry>`, `rm <entry>`, `ls`; a missing entry name -> E-49, surplus arguments -> E-30 |
+| Management command | CLI arguments | Yes (management) | `add <entry>`, `set <entry>`, `rm <entry>`, `ls`; a missing entry name -> E-49, surplus arguments -> E-30; native entry names only, an argument that starts with `op://` -> E-80 (revision 3.0) |
 | Prompt | argv[1], byte string | Yes (askpass mode) | Supplied by `ssh`; classified per BR-03 |
-| `SSH_PASS_ENTRY` | Environment, string | Yes (askpass mode) | Entry name per BR-02 |
+| `SSH_PASS_ENTRY` | Environment, string | Yes (askpass mode) | Entry name per BR-42 (changed in 3.0; was BR-02) |
 | `SSH_PASS_WRAPPER_PID` | Environment, decimal integer | No | Missing or non-numeric -> not bound (BR-04 b) |
 | `SSH_PASS_WRAPPER_START` | Environment, string (BR-15 textual form) | No | Missing or mismatching -> not bound (BR-04 b, d) |
 | `SSH_PASS_ORIG_ASKPASS` | Environment, path string | No | Used only when it is a usable original askpass |
@@ -804,7 +990,7 @@ your user account: they can change the configuration or start `ssh` with ssh-pas
 | `PATH` | Environment, string | Yes (wrapper mode) | Used to resolve `ssh`, the generic-mode command and BR-17 |
 | `XDG_RUNTIME_DIR`, `TMPDIR` | Environment, path strings | No | Select the record directory (BR-10 a) |
 | `XDG_CONFIG_HOME`, `HOME` | Environment, path strings | No | Select the config file location (BR-25); a value not starting with `/` is ignored |
-| Config file | File, UTF-8 TOML | No | Location BR-25; checks and schema BR-28; each `match` is a glob rule (BR-30) or a CIDR rule (BR-39); holds no secret |
+| Config file | File, UTF-8 TOML | No | Location BR-25; checks and schema BR-28; each `match` is a glob rule (BR-30) or a CIDR rule (BR-39); `entry` and `default` per BR-42 (a 1Password reference allowed since 3.0); holds no secret |
 | `ssh -G` output | stdout + stderr of child, text | Yes (mapping mode unless FR-193 or FR-194 applies, `explain`, host check) | BR-27 c; no-destination outcome BR-27 e (not in the host check); child must exit within 5 s; stdout at most 1 MiB |
 | `SSH_PASS_BINDING` | Environment, string | No (askpass mode: generic mode, mapping mode with a matched rule) | BR-34, encoding DN-12; removed in plain wrapper mode with `--pass` and for the default entry (FR-143) |
 | `SSH_PASS_VERBOSE` | Environment, string | No | `1` enables askpass debug lines (FR-161); any other value or unset: none |
@@ -814,7 +1000,11 @@ your user account: they can change the configuration or start `ssh` with ssh-pas
 | `ssh -V` output | stdout + stderr of child, text | Yes (wrapper mode) | Parsed per BR-08; child must exit within 5 s |
 | Backend items | OS secret store | n/a | Only `ssh-pass` namespace (BR-01) |
 | Process information | OS process table | Yes (askpass mode) | BR-15, BR-16; boot ID per BR-18; argument list of R per BR-33 (host check) |
-| Signals SIGINT, SIGTERM, SIGHUP, SIGQUIT | OS signals | No | Caught only in a signal-protected state (BR-22): FR-70 to FR-72, FR-80, FR-81, FR-90, FR-91, FR-119; a signal ignored when ssh-pass started stays ignored (BR-20 a) |
+| Signals SIGINT, SIGTERM, SIGHUP, SIGQUIT | OS signals | No | Caught only in a signal-protected state (BR-22): FR-70 to FR-72, FR-80, FR-81, FR-90, FR-91, FR-119; a signal ignored when ssh-pass started stays ignored (BR-20 a); in the release state also FR-234 (`op read` child) |
+| `op` program (revision 3.0) | Executable file found through the absolute elements of `PATH` (changed in 3.1) | Yes (1Password entry: wrapper pre-flight, `explain`, `--dry-run`, askpass release) | Resolved per BR-45 a and BR-46 a, absolute `PATH` elements only (changed in 3.1); version 2 or later (BR-45 b); in tests the fake `op` only (NFR-20) |
+| `op --version` output (revision 3.0) | stdout + stderr of child, text | Yes (1Password entry, wrapper pre-flight without `--dry-run`) | Child must exit 0 within 5 s; first stdout line starts `<major>.<minor>.<patch>`, major >= 2; at most 4096 bytes of stdout read (BR-45 b) |
+| `op read` output (revision 3.0) | stdout bytes + stderr text + exit status of child | Yes (askpass release of a 1Password entry) | Exit 0 within 60 s; stdout at most 1024 bytes, after removal of one trailing LF valid per BR-07; first 4096 bytes of stderr kept (BR-46 c, d) |
+| `OP_*` variables (revision 3.0) | Environment, strings | No | Passed to every `op` child unchanged (BR-47; A-63); ssh-pass reads none of them |
 
 ### Outputs
 | Name | Type | Constraints |
@@ -828,6 +1018,9 @@ your user account: they can change the configuration or start `ssh` with ssh-pas
 | Debug lines | stderr text | BR-35; only with `-v` or `SSH_PASS_VERBOSE=1`; never a secret, its length, a terminal answer or original-askpass output (FR-163) |
 | Report | stdout text (`explain`, `--dry-run`) | BR-36 |
 | `ssh -G` child | process | BR-27; stdin `/dev/null` (FR-130); output read by ssh-pass, never copied to its stdout (FR-131) |
+| `op --version` child (revision 3.0) | process | Wrapper pre-flight without `--dry-run`, 1Password entry only (BR-45 b); stdin `/dev/null`, stdout and stderr on pipes, environment BR-47; killed and reaped after 5 s |
+| `op read` child (revision 3.0) | process | Askpass mode, step 5 of BR-24 for a 1Password entry, at most one per invocation (BR-46, FR-235); arguments exactly `read`, `--no-newline`, `<reference>` (FR-240); ended and reaped before ssh-pass aborts or exits (FR-233). Never started by the wrapper, `explain`, `--dry-run`, `ls`, `add`, `set` or `rm` |
+| 1Password report values (revision 3.0) | stdout text (`explain`, `--dry-run`) | `backend: 1Password`; `entry status: not checked (1Password)` or `entry status: unavailable` (BR-36 items 7, 8) |
 | Exit status | integer | BR-09, BR-19 |
 | Entry list | stdout text | FR-34 |
 | Backend items | OS secret store | Created, replaced, deleted per FR-31 to FR-33 |
@@ -838,23 +1031,23 @@ your user account: they can change the configuration or start `ssh` with ssh-pas
 | ID | Condition | Expected behaviour |
 |---|---|---|
 | E-01 | FR-01 does not apply and `--pass` has no value, or `-h`, `--help`, `-V` or `--version` is followed by another argument. `add`, `set` or `rm` without an entry name is E-49; the other argument lists that violate BR-26 are E-50 and E-51 | Usage message of BR-38, exit 2; no backend access, no program started |
-| E-02 | Entry name violates BR-02 (wrapper, `add`, `set`, `rm`) | Exit 2 before version check and backend access |
+| E-02 | Entry name that does not start with `op://` violates BR-02 (wrapper, `add`, `set`, `rm`). Changed in 3.0: a `--pass` value that starts with `op://` and violates BR-43 is E-72; `add`, `set` or `rm` with an argument that starts with `op://` is E-80 | Exit 2 before version check and backend access |
 | E-03 | Plain wrapper mode with no argument after the entry name | Exit 2; `ssh` not started |
 | E-04 | Generic mode with no argument after `--` | Exit 2 |
 | E-05 | `ssh` not found through `PATH` | Exit 6, stderr names the missing `ssh` |
 | E-06 | `ssh -V` output contains no `OpenSSH_<major>.<minor>` | Exit 6, stderr quotes the first line of the output |
 | E-07 | OpenSSH version below 8.4 | Exit 6, stderr states the found version and the minimum 8.4 |
 | E-08 | `ssh -V` has not exited after 5 s | ssh-pass kills the child, exits 6 |
-| E-09 | Entry does not exist at pre-flight: the `--pass` entry, the entry of the matched rule, or the default entry | Exit 3, stderr names the entry; target not started; `explain` and `--dry-run` report `entry status: not found` (BR-36) |
-| E-10 | Backend locked and unlock not completed, or access denied (pre-flight, `explain`, management). Covers: the operator cancels or denies; interaction is not possible (macOS returns `errSecInteractionNotAllowed`; on Linux the unlock prompt completes as dismissed or cannot be created; see A-17 for a provider that waits instead); the operator denies access to the item (macOS `errSecAuthFailed` or `errSecUserCanceled`) | Exit 4, stderr line; nothing changed in the backend; target not started |
-| E-11 | Backend unavailable (pre-flight, `explain`, management). Linux: no D-Bus session bus, a `DBUS_SESSION_BUS_ADDRESS` that fails BR-23 (FR-74), no `org.freedesktop.secrets` service, or D-Bus error `org.freedesktop.DBus.Error.NoReply` / `org.freedesktop.DBus.Error.Timeout`. macOS: any keychain error other than item-not-found and the errors of E-10 | Exit 5, stderr names the backend |
+| E-09 | Entry does not exist at pre-flight: the `--pass` entry, the entry of the matched rule, or the default entry. Changed in 3.0: native entries only; a 1Password entry is not looked up at pre-flight (BR-45 e, A-59) | Exit 3, stderr names the entry; target not started; `explain` and `--dry-run` report `entry status: not found` (BR-36) |
+| E-10 | Native backend (changed in 3.0: never for a 1Password entry, BR-45 e) locked and unlock not completed, or access denied (pre-flight, `explain`, management). Covers: the operator cancels or denies; interaction is not possible (macOS returns `errSecInteractionNotAllowed`; on Linux the unlock prompt completes as dismissed or cannot be created; see A-17 for a provider that waits instead); the operator denies access to the item (macOS `errSecAuthFailed` or `errSecUserCanceled`) | Exit 4, stderr line; nothing changed in the backend; target not started |
+| E-11 | Native backend unavailable (pre-flight, `explain`, management; for `op` see E-73, E-74). Linux: no D-Bus session bus, a `DBUS_SESSION_BUS_ADDRESS` that fails BR-23 (FR-74), no `org.freedesktop.secrets` service, or D-Bus error `org.freedesktop.DBus.Error.NoReply` / `org.freedesktop.DBus.Error.Timeout`. macOS: any keychain error other than item-not-found and the errors of E-10 | Exit 5, stderr names the backend |
 | E-12 | Target program not found (exec, or the lookup of FR-170 with `--dry-run`) | Exit 127, stderr line `ssh-pass: <program>: not found` |
 | E-13 | Target program found but not executable (exec, or the lookup of FR-170 with `--dry-run`) | Exit 126, stderr line naming the program and the OS error |
 | E-14 | Second password prompt from a bound ssh process that already has a release record | Abort (BR-13); backend not read (FR-23, FR-107) |
-| E-15 | Askpass: entry not found at prompt time (deleted after the wrapper pre-flight, in any wrapper mode, for example while a long generic-mode command runs) | Abort with reason `entry not found` |
-| E-16 | Askpass: backend locked and unlock not completed, or access denied (E-10 definitions) | Abort with reason `backend locked or access denied` |
-| E-17 | Askpass: backend unavailable (E-11 definitions) | Abort with reason `backend unavailable` |
-| E-18 | Askpass: `SSH_PASS_ENTRY` violates BR-02 | Abort with reason `invalid entry name`, the entry shown in display form (BR-13 a, BR-21); backend not read. When BR-32 a applies (generic mode, mapping mode with a matched rule), the host check runs first: an invalid name is bound to no destination, so the prompt is delegated (E-59), unless a release record exists or its lookup fails (BR-32 g) |
+| E-15 | Askpass, native entry (changed in 3.0; a 1Password entry: E-75 to E-78): entry not found at prompt time (deleted after the wrapper pre-flight, in any wrapper mode, for example while a long generic-mode command runs) | Abort with reason `entry not found` |
+| E-16 | Askpass, native entry: backend locked and unlock not completed, or access denied (E-10 definitions) | Abort with reason `backend locked or access denied` |
+| E-17 | Askpass, native entry: backend unavailable (E-11 definitions) | Abort with reason `backend unavailable` |
+| E-18 | Askpass: `SSH_PASS_ENTRY` violates BR-42 (changed in 3.0; was BR-02), for example `op://Infra/router` (2 segments) | Abort with reason `invalid entry name`, the entry shown in display form (BR-13 a, BR-21); backend not read. When BR-32 a applies (generic mode, mapping mode with a matched rule), the host check runs first: an invalid name is bound to no destination, so the prompt is delegated (E-59), unless a release record exists or its lookup fails (BR-32 g) |
 | E-19 | Askpass: release record cannot be created (directory not writable, disk full, BR-10 b ownership/permission/symbolic-link violation, current boot ID unreadable (BR-18)) | Abort with reason `cannot record attempt`; backend not read (fail closed) (FR-58, FR-107) |
 | E-20 | Askpass: writing to stdout fails (pipe closed; EPIPE per C-11) | Secret buffer zeroed, stderr line, exit 1 |
 | E-21 | Askpass: original askpass program cannot be started | Stderr line, no stdout, exit 1; no terminal fallback |
@@ -874,7 +1067,7 @@ your user account: they can change the configuration or start `ssh` with ssh-pas
 | E-35 | Abort: R ignores or blocks SIGTERM | SIGKILL after 2000 ms (BR-13 f); askpass exits 1 |
 | E-36 | Abort: R is gone or its identity changed before a signal is sent | No signal sent, stderr line, exit 1 (BR-13 c) |
 | E-37 | Abort: sending SIGTERM or SIGKILL fails | Stderr line `could not stop ssh process`, exit 1; R continues with an empty answer (C-07) |
-| E-38 | A handled signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT; BR-20) in the signal-protected state of a release or of `add`/`set` (BR-22 a, b) | Buffers that hold a secret zeroed (except the A-18 transient copy), echo restored if disabled, stderr line of BR-20 c, nothing stored or released, exit 128 + signal number (FR-70 to FR-72, FR-80, FR-81). In the release state (BR-22 a), SIGTERM is first sent to R if R is still the parent process (FR-94; no SIGKILL, A-21). A signal that was ignored when ssh-pass started stays ignored (BR-20 a) |
+| E-38 | A handled signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT; BR-20) in the signal-protected state of a release or of `add`/`set` (BR-22 a, b) | Buffers that hold a secret zeroed (except the A-18 transient copy), echo restored if disabled, stderr line of BR-20 c, nothing stored or released, exit 128 + signal number (FR-70 to FR-72, FR-80, FR-81). In the release state (BR-22 a), after the buffers are zeroed (FR-246; changed in 3.1) and after a running `op read` child is ended (FR-234, E-79), SIGTERM is sent to R if R is still the parent process (FR-94; no SIGKILL, A-21). A signal that was ignored when ssh-pass started stays ignored (BR-20 a) |
 | E-39 | Askpass: the terminal answer for a delegated prompt is longer than 1023 bytes (FR-73) | The rest of the typed line up to its LF is read and discarded (FR-78), terminal echo state restored, stderr line, no stdout, exit 1. OpenSSH then uses an empty answer (C-07) |
 | E-40 | Askpass: the process lookup for a release record's PID fails for a reason other than "no such process" (permission denied, resource exhaustion, unparsable data) | Record kept unless its boot ID differs from the current one (BR-10 d); no stderr line; the invocation continues |
 | E-41 | `add` runs concurrently with another `add` for the same entry, each call with a valid secret (BR-07) and no other error case | At most one call stores and exits 0; every other call exits 7 and leaves no item of its own (FR-79, FR-84, FR-85). All calls exiting 7 with nothing stored is permitted (Linux, DN-09); a later `add` stores. A call that meets another error case exits with that case's status (for example 2, 4, 5, 8 or 130) |
@@ -893,7 +1086,7 @@ your user account: they can change the configuration or start `ssh` with ssh-pas
 | E-54 | `ssh -G` has not exited after 5 s | Child killed with SIGKILL and reaped; exit 11 with cause `timed out` (FR-128) |
 | E-55 | Config file cannot be opened (permission denied, I/O error), or the opened file is not a regular file, is owned by a user other than the operator and root, or is writable by group or others (BR-28 b) | Exit 10, BR-28 g line; file not used (FR-137, FR-138) |
 | E-56 | The opened config file cannot be read (I/O error) or is longer than 65536 bytes (BR-28 c) | Exit 10, BR-28 g line (FR-137, FR-138) |
-| E-57 | Config file content is not UTF-8, not TOML, or violates the schema: unknown key or table, wrong value type, `match` empty, longer than 255 bytes or containing a control character, `entry` or `default` violating BR-02, more than 1000 rules, a CIDR rule that is not a valid address range, has an invalid prefix length or has host bits set beyond the prefix length (BR-28 d to f, BR-39 a, b; FR-197, FR-198) | Exit 10, BR-28 g line with the line number where known and without any value from the file (FR-137, FR-138) |
+| E-57 | Config file content is not UTF-8, not TOML, or violates the schema: unknown key or table, wrong value type, `match` empty, longer than 255 bytes or containing a control character, `entry` or `default` violating BR-02, or starting with `op://` and violating BR-43 (changed in 3.0, FR-215), more than 1000 rules, a CIDR rule that is not a valid address range, has an invalid prefix length or has host bits set beyond the prefix length (BR-28 d to f, BR-39 a, b; FR-197, FR-198) | Exit 10, BR-28 g line with the line number where known and without any value from the file (FR-137, FR-138) |
 | E-58 | Generic mode, also with `--dry-run`: no rule names the `--pass` entry, including a missing config file | Exit 9; stderr line `ssh-pass: entry '<entry>' is bound to no host in <path>`, or `ssh-pass: entry '<entry>' is bound to no host: no config file location` when BR-25 yields no location; no backend access, target not started (FR-141) |
 | E-59 | Askpass, generic mode or mapping mode with a matched rule: the destination of R was determined and the entry is not bound to it (BR-32 c), including an invalid `SSH_PASS_ENTRY` and, in mapping mode, a destination that differs from the wrapper's (A-40); not when a release record for R exists (BR-32 g) | Stderr line of FR-145; prompt delegated (FR-25, FR-27); backend not read, no release record (FR-147, FR-30); exit status of the delegation. If FR-87 applies, exit 1 without the line (E-44) |
 | E-60 | Askpass, generic mode or mapping mode with a matched rule: R's arguments cannot be read, or R is no longer the parent process after the read (BR-33) | Stderr line of FR-146 with the cause of BR-32 d; prompt delegated; backend not read (FR-146, FR-147) |
@@ -908,6 +1101,16 @@ your user account: they can change the configuration or start `ssh` with ssh-pas
 | E-69 | Mapping mode, `explain` or `--dry-run`: `ssh -G` exits 0 within 5 s with neither a `user` nor a `hostname` line, for example for `-V` or `-Q cipher` (BR-27 e, C-21) | Pass-through (FR-188); `explain` and `--dry-run` report no `destination:` line, `rule: none (pass-through)`, `entry: none`, exit 0. In the host check the same output is undeterminable (E-61) |
 | E-70 | Pass-through started with an inherited `SSH_ASKPASS` that resolves to ssh-pass (under another ssh-pass wrapper, for example a generic-mode command that runs the `ssh` shell function) | Environment unchanged (BR-40 c); the prompts of that `ssh` reach ssh-pass in askpass mode with the outer wrapper's variables and are decided by BR-04 and BR-32 of that wrapper: released when bound, otherwise delegated (A-45) |
 | E-71 | A pre-flight step fails in a mapping-mode invocation that would otherwise pass through: usage error (E-50), version check (E-05 to E-08), config file (E-55 to E-57), `ssh -G` failure (E-53, E-54) | Exit with that step's status (2, 6, 10 or 11) and its stderr line; `ssh` not started; no pass-through (FR-195, A-47, A-50) |
+| E-72 | (revision 3.0) The `--pass` value starts with `op://` and violates BR-43 | Usage message of BR-38 with the reason `invalid 1Password reference: ...`, exit 2; before the version check; no `op` started, no backend access (FR-213, FR-214) |
+| E-73 | (revision 3.0) Wrapper pre-flight, `explain` or `--dry-run` with a 1Password entry: no `op` found through `PATH` (changed in 3.1: only absolute elements are searched, so an `op` reachable only through an empty or relative element is not found), or the file found is not executable (BR-45 a) | Exit 5 (A-65), stderr line `ssh-pass: 1Password unavailable: op not found` or `... op is not executable: <path>`; target not started; no pass-through in mapping mode (BR-40 e); `explain` and `--dry-run` report `backend: 1Password` and `entry status: unavailable` (FR-219, FR-220) |
+| E-74 | (revision 3.0) Wrapper pre-flight without `--dry-run`, 1Password entry: `op --version` cannot be started, has not exited after 5 s, exits non-zero or by a signal, prints an unrecognised version, or a version below 2 (BR-45 b) | A running child is killed with SIGKILL and reaped; exit 5 with the cause of BR-45 b in the line `ssh-pass: 1Password unavailable: <cause>`; target not started; no `op read` (FR-219, FR-220) |
+| E-75 | (revision 3.0) Askpass, 1Password entry, at step 5 of BR-24: no `op` in an absolute element of the `PATH` of the askpass process (changed in 3.1, BR-46 a; for example removed after the pre-flight, reachable only through an empty or relative element, or a wrapped command changed `PATH`), or `op` cannot be started | Abort (BR-13) with reason `1Password unavailable: op not found` or `1Password unavailable: cannot run op: <OS error description>`; not delegated; release record kept (FR-232, BR-46 f, g) |
+| E-76 | (revision 3.0) Askpass, 1Password entry: `op read` exits non-zero or is ended by a signal that ssh-pass did not send. Covers, indistinguishably (C-25, A-61): a vault, item, section or field that does not exist; 1Password locked; authorisation prompt dismissed or denied; app integration off; not signed in; a network or service error of `op` | Abort with reason `1Password read failed: <cause>` (first stderr line, display form, at most 200 bytes, or `exit status <n>` / `killed by signal <n>`); nothing released; not delegated; `op` not started again (FR-231, FR-235, BR-46 f) |
+| E-77 | (revision 3.0) Askpass, 1Password entry: the `op read` child has not exited, or its stdout has not reached end of file, 60 s after it started (for example an unanswered authorisation prompt) | SIGKILL to the child and reap; abort with reason `1Password read timed out after 60 s`; nothing released (FR-229, FR-230, FR-233) |
+| E-78 | (revision 3.0) Askpass, 1Password entry: the `op read` stdout exceeds 1024 bytes, or `op` exits 0 and its stdout, after removal of one trailing LF, is empty, longer than 1023 bytes, or contains NUL, CR or LF (BR-07) | For more than 1024 bytes the child is killed and reaped without further reading; abort with reason `invalid secret from 1Password`; nothing released; the read bytes are zeroed; no byte of them in any output (FR-227, FR-228, FR-225) |
+| E-79 | (revision 3.0) Askpass, 1Password entry: a handled signal (BR-20) arrives in the release state (BR-22 a) while the `op read` child runs | In this order (changed in 3.1): buffers zeroed (FR-246); SIGKILL to the child and wait for it at most 2000 ms (FR-234, BR-46 e); SIGTERM to R if R is still the parent process (FR-94); stderr line of BR-20 c; exit 128 + signal number. Nothing released (FR-246, FR-234, FR-233, FR-70 to FR-72, FR-80, FR-81) |
+| E-80 | (revision 3.0) `add`, `set` or `rm` with exactly one argument that starts with `op://` (valid reference or not) | Usage message of BR-38 with the reason `1Password entries are read-only; manage them in 1Password`, exit 2; no backend access, no `op` started, no prompt written, no input read (FR-236 to FR-238) |
+| E-81 | (audit pass 2026-12-13) Wrapper pre-flight, 1Password entry: a handled signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT) arrives while the `op --version` child runs | ssh-pass ends with its inherited signal disposition; no target started, no `op read`; the `op --version` child, in its own process group, is not stopped by ssh-pass and ends by itself. Accepted residual risk A-77 |
 
 ### Acceptance Criteria
 
@@ -929,6 +1132,14 @@ Test fixtures used below:
 - fake-ssh with `-G`: with `-G` (and without `-V`) fake-ssh records the invocation (argv, executable path, working directory, and whether its stdin is the null device), writes the lines `host <destination argument>`, `user <user>`, `hostname <hostname>` and `port 22` to stdout and exits 0. Default resolution: the destination argument is the first argument that does not start with `-` and is not the value of an option that takes a value (`-B -b -c -D -E -e -F -I -i -J -L -l -m -O -o -P -p -Q -R -S -W -w`); the user is the `-l` value if given, otherwise the part before the last `@` of the destination argument, otherwise `$USER`; the hostname is the part after the last `@`, ASCII-lowercased. Options: a table that maps a destination argument to a fixed user and hostname; exit status and stderr text; a sleep before the output; leaving out the `user` line, the `hostname` line or both, or printing one of them with an empty value; writing 2 MiB to stdout; ending itself with SIGKILL; writing an extra line `MARKER-G`; printing a second `user` line, or a hostname value that contains a CR; using a second table, or failing with exit 255, from its second -G invocation on.
 - ssh-runner: a compiled helper for generic mode. `ssh-runner [--wait <file>] [--chdir <dir>] [--unset <VAR>] [--set <VAR>=<value>] [--exe <path>] <args> [--next <args>]...` starts `ssh` through `PATH` (or the executable given by `--exe`) once per argument group, one after another, and waits for each to exit. `--wait` waits until `<file>` exists before the first start; `--chdir`, `--unset` and `--set` change the working directory and the environment of the started processes.
 - Config file: tests set `XDG_CONFIG_HOME` to a fresh temporary directory; config files that scenarios write have mode 0600 unless stated otherwise. Unless a scenario gives its own config file, every scenario that runs generic mode (including the v0.1 scenarios SC-11, SC-24, SC-25, SC-34, SC-46, SC-48, SC-66, SC-74 and SC-81) has a config file with the single rule `match = "*"`, `entry = "<the --pass entry of its generic-mode wrapper>"`, and fake-ssh resolves destinations by the default resolution. `<P>` stands for the config file's path.
+- fake-op (revision 3.0): a compiled test executable, built only with the `test-backend` feature like fake-ssh, whose file name is `op`. Scenarios of the 1Password sections have it in the sandbox's `bin/` unless they state "no `op` on PATH". It opens no network connection, starts no program and never reads a terminal. Configuration through the environment (the `FAKE_OP_*` variables hold no secret):
+  - Items: `FAKE_OP_ITEMS` names an items file with one line per item, `<reference>` TAB `<value in hexadecimal>`, so that any byte sequence, NUL, CR and LF included, can be a value. The default items file holds `op://Infra/router/password` with the value `op-canary-4b1d9e` (the 1Password canary). The items file is the test's 1Password; it is excluded from the file scan of SC-66.
+  - `op --version` (exactly that one argument): writes `FAKE_OP_VERSION` (default `2.41.1` + LF) to stdout. Knobs: `FAKE_OP_VERSION_EXIT=<n>`, `FAKE_OP_VERSION_STDERR=<text>`, `FAKE_OP_VERSION_SLEEP_MS=<ms>`, `FAKE_OP_VERSION_KILL=1` (end itself with SIGKILL before any output).
+  - `op read --no-newline <reference>`: when the reference is in the items file (byte for byte), writes its value to stdout without adding anything and exits 0; otherwise writes `[ERROR] fake-op: no item for <reference>` + LF to stderr and exits 1. Knobs, applied in this order: `FAKE_OP_READ_WAIT=<file>` (block until the file exists), `FAKE_OP_READ_SLEEP_MS=<ms>`, `FAKE_OP_READ_KILL=1` (end itself with SIGKILL), `FAKE_OP_READ_STDERR=<text>` (written to stderr as given), `FAKE_OP_READ_STDERR_BIG=1` (2 MiB to stderr), `FAKE_OP_READ_BIG=1` (2 MiB of the repeated 1Password canary to stdout instead of the value), `FAKE_OP_READ_EXIT=<n>` (exit status instead of 0, after the output), `FAKE_OP_READ_HOLD=1` (before the output, start a child process that keeps stdout open for 120 s and records its PID in `holder_pid`; then write the value and exit 0).
+  - Any other argument list: records it and exits 64.
+  - Recording: with `FAKE_OP_RECORD_DIR` set, every invocation appends `version`, `read` or `other` to `invocations` and writes `argv`, `env` (NUL-terminated lists), `pid`, `sid`, `pgid` and `fds` (lines `<fd> <kind>` for 0, 1 and 2 as for fake-ssh, then `max <n>`, the highest open descriptor) with the suffix `_<kind>`, and `.<n>` from the second invocation of that kind on. A `read` invocation appends `done` to `read_end` only after its output is complete, so a test can tell an `op` that was killed before it finished.
+- 1Password canary: `op-canary-4b1d9e`, the value of `op://Infra/router/password` in the default items file. SC-66 covers it like `canary-7f3a9c`.
+- Label `[harness self-test]` (revision 3.0): the scenario tests the test harness itself, in the style of `tests/fixtures_selftest.rs`; it starts no ssh-pass process unless it says so.
 - Label `[unit (design)]`: the scenario runs as a unit test through an internal seam. Its Given and When name design elements (types, routing decisions, replaced operating-system calls); its Then states the outcome that the seam reports.
 - E2E environment (NFR-11, NFR-14): a Linux container with three OpenSSH servers, all logging at `LogLevel VERBOSE` to files:
   - `sshd-pw` (port 2201: `UsePAM no`, password authentication only);
@@ -990,6 +1201,7 @@ Scenario Outline SC-07: Invalid entry name is rejected before anything else (FR-
   And fake-ssh records no -V invocation and the fake backend operation count = 0
   Examples: "ssh-pass --pass 'bad name' h" | "ssh-pass --pass -x h" | "ssh-pass --pass op://vault/x h"
           | "ssh-pass set ''" | "ssh-pass add <129 x 'a'>" | "ssh-pass rm 'tab\there'"
+  (Revision 3.0: "op://vault/x" is now an invalid 1Password reference with two segments, E-72; the outcome is unchanged. SC-178 checks its reason.)
 
 Scenario SC-08: Entry name boundary accepted (BR-02)
   When the operator runs "ssh-pass set <128 x 'a'>" with stdin "pw\n"
@@ -1356,11 +1568,11 @@ Scenario Outline SC-76: Stale or foreign records do not block a release (BR-05, 
     | fake-ssh's start time                   | a different boot ID |
     | fake-ssh's start time                   | macOS only: "1765400000.123456" (boot ID format of spec 1.4 and earlier, DN-03) |
 
-Scenario Outline SC-93: Control characters in a delegated prompt are shown in display form (FR-29, FR-53, BR-21)
+Scenario Outline SC-93: Control characters in a delegated prompt are shown in display form (FR-29, FR-53, BR-21; changed in 3.1: rows for BR-21 i and j)
   Given no SSH_PASS_ORIG_ASKPASS, SSH_ASKPASS_PROMPT = <hint> and the pty harness
   When fake-ssh runs askpass with the prompt bytes <prompt>, and the harness types "x\n" when <hint> is unset
   Then the terminal output contains <shown>
-  And the terminal output contains none of the bytes 0x00, 0x07, 0x1B, 0x7F, 0x9B, 0xFF
+  And the terminal output contains none of the bytes 0x00, 0x07, 0x1B, 0x7F, 0x9B, 0xFF, and none of the byte sequences E2 80 AE, E2 81 A6, E2 80 A8 (U+202E, U+2066, U+2028; added in 3.1)
   Examples:
     | <prompt> (bytes)                        | <hint> | <shown>                                        |
     | "a\x1b[2Jb\rc\x07d\x00e: "              | unset  | "a^[[2Jb^Mc^Gd^@e: "                           |
@@ -1368,6 +1580,8 @@ Scenario Outline SC-93: Control characters in a delegated prompt are shown in di
     | "a\x9bb\xffc: " (invalid UTF-8)         | unset  | "a" U+FFFD "b" U+FFFD "c: "                    |
     | "Code\tfor \xc3\xa9: "                  | unset  | "Code\tfor \xc3\xa9: " (TAB and UTF-8 kept)    |
     | "Touch\x1b[2J\x07 key"                  | none   | "Touch^[[2J^G key" followed by a line break    |
+    | "a\xe2\x80\xaeb\xe2\x81\xa6c: " (U+202E, U+2066; 3.1) | unset | "a?b?c: " (BR-21 i)                         |
+    | "x\xe2\x80\xa8y: " (U+2028; 3.1)        | unset  | "x?y: " (BR-21 j)                              |
 
 Scenario SC-94: The original askpass receives the raw prompt (FR-25, BR-21)
   Given SSH_PASS_ORIG_ASKPASS points to orig-askpass
@@ -1604,12 +1818,12 @@ Scenario SC-85: Prompt fixture recording (NFR-07)
 
 Secret hygiene
 ```
-Scenario SC-66: Canary never leaks (FR-43, FR-44, FR-45, FR-46, FR-117, FR-163, NFR-03)
-  Given the full integration test suite runs with the canary secret "canary-7f3a9c"
-  When every scenario of this document that runs ssh-pass with the fake backend has completed, including the `-v`, `explain` and `--dry-run` scenarios
-  Then the canary does not occur in any recorded argv (including the `ssh -G` invocations), any recorded environment, any ssh-pass stderr (including debug lines), any report
-  And the canary does not occur in any file created or modified under the test's HOME, TMPDIR and XDG_RUNTIME_DIR, except the fake backend state file
-  And the canary occurs on stdout only in askpass runs that FR-21 classifies as releases
+Scenario SC-66: Canaries never leak (FR-43, FR-44, FR-45, FR-46, FR-117, FR-163, NFR-03; changed in 3.0: second canary)
+  Given the full integration test suite runs with the canary secret "canary-7f3a9c" and the 1Password canary "op-canary-4b1d9e"
+  When every scenario of this document that runs ssh-pass with the fake backend or the fake op has completed, including the `-v`, `explain`, `--dry-run` and 1Password scenarios
+  Then neither canary occurs in any recorded argv (including the `ssh -G` and `op` invocations), any recorded environment (including the `op` children's), any ssh-pass stderr (including debug lines and abort lines), any report
+  And neither canary occurs in any file created or modified under the test's HOME, TMPDIR and XDG_RUNTIME_DIR, except the fake backend state file and the fake op items file
+  And each canary occurs on stdout only in askpass runs that FR-21 classifies as releases
 
 Scenario SC-67 [unit (design)]: Secret buffer type zeroes its contents (FR-47, FR-179, FR-70, FR-91)
   Given a value of the secret buffer type holding "canary-7f3a9c"
@@ -2426,26 +2640,479 @@ Scenario SC-176: Pass-through with real OpenSSH (FR-188, FR-189, FR-191, FR-192,
   Then exit status = 0, stderr contains no line starting with "ssh-pass: ", the sshd-jump log has exactly one "Accepted password for jumpuser", and the fake backend operation count = 0
 ```
 
+1Password entries: names, selection and configuration (v0.3, revision 3.0)
+```
+Scenario Outline SC-177 [unit]: Entry names and the 1Password reference grammar (BR-42, BR-43)
+  When the entry name <value> is checked against BR-42
+  Then the result is <result>
+  Examples:
+    | <value>                                          | <result>                                        |
+    | "op://Infra/router/password"                     | 1Password reference                             |
+    | "op://a/b/c"                                     | 1Password reference (shortest form, 10 bytes)   |
+    | "op://Private/Core switch/admin/password"        | 1Password reference (4 segments, inner space)   |
+    | "op://V-1_x.y/I.2/f_3-z"                         | 1Password reference (every allowed character class) |
+    | "op://" followed by 3 segments, 512 bytes in all | 1Password reference                             |
+    | "op://" followed by 3 segments, 513 bytes in all | invalid 1Password reference                     |
+    | "op://Infra/router"                              | invalid 1Password reference (2 segments)        |
+    | "op://Infra/router/admin/x/password"             | invalid 1Password reference (5 segments)        |
+    | "op://Infra//password"                           | invalid 1Password reference (empty segment)     |
+    | "op://Infra/router/password/"                    | invalid 1Password reference (empty last segment) |
+    | "op://Infra/ router/password"                    | invalid 1Password reference (leading space)     |
+    | "op://Infra/router /password"                    | invalid 1Password reference (trailing space)    |
+    | "op://Infra/core  switch/password"               | invalid 1Password reference (two spaces)        |
+    | "op://Infra/router/password?attribute=otp"       | invalid 1Password reference (query)             |
+    | "op://$VAULT/router/password"                    | invalid 1Password reference ($)                 |
+    | "op://Infra/r%C3%B6uter/password"                | invalid 1Password reference (%)                 |
+    | "op://Infra/admin@r/password"                    | invalid 1Password reference (@)                 |
+    | "op://Infra/rötuer/password"                     | invalid 1Password reference (non-ASCII)         |
+    | "op://Infra/router/pass\tword"                   | invalid 1Password reference (TAB)               |
+    | "OP://Infra/router/password"                     | invalid native entry name (BR-02)               |
+    | "op:/Infra/router/password"                      | invalid native entry name (BR-02)               |
+    | "router"                                         | native entry name                               |
+    | "op"                                             | native entry name                               |
+  And the references "op://infra/router/password" and "op://Infra/router/password" compare as different entry names (BR-43 f)
+
+Scenario Outline SC-178: An invalid reference after --pass is a usage error (FR-213, FR-214, BR-38, E-72)
+  Given SSH_PASS_ENTRY is unset
+  When the operator runs "ssh-pass <args> admin@h"
+  Then exit status = 2, stdout is empty and stderr starts with "ssh-pass: invalid 1Password reference: use op://<vault>/<item>/<field> or op://<vault>/<item>/<section>/<field>"
+  And stderr does not contain <value>, fake-ssh records no invocation (not even -V), fake-op records no invocation, and the fake backend operation count = 0
+  Examples:
+    | <args>                                              | <value>                                   |
+    | "--pass op://vault/x"                               | "op://vault/x"                            |
+    | "--pass=op://Infra/router"                          | "op://Infra/router"                       |
+    | "--pass op://Infra/router/password?attribute=otp"   | "?attribute=otp"                          |
+    | "--pass 'op://Infra/ router/password'"              | "op://Infra/ router"                      |
+    | "--pass op://Infra/router/admin/x/password"         | "router/admin/x"                          |
+    | "--pass <a reference of 513 bytes>"                 | that reference                            |
+
+Scenario Outline SC-188: Rules and the default select 1Password references (FR-209, FR-210, FR-212, FR-143, FR-168, BR-29, BR-34, BR-44, DN-12)
+  Given the fake backend holds "router", fake-ssh is configured with no prompts, and the config file is
+    default = "op://Private/fallback/password"
+    [[host]]
+    match = "admin@h"
+    entry = "op://Infra/router/password"
+    [[host]]
+    match = "root@h"
+    entry = "router"
+  When the operator runs "ssh-pass <dest>"
+  Then the connecting fake-ssh records SSH_PASS_ENTRY = <entry> and <binding>
+  And fake-op records <v> "version" invocations and no "read" invocation, and the fake backend exists count = <e>
+  Examples:
+    | <dest>    | <entry>                            | <binding>                                                                         | <v> | <e> |
+    | "admin@h" | "op://Infra/router/password"       | SSH_PASS_BINDING = "1\nop://Infra/router/password\tadmin@h"                       | 1   | 0   |
+    | "root@h"  | "router"                           | SSH_PASS_BINDING = "1\nop://Infra/router/password\tadmin@h\nrouter\troot@h"       | 0   | 1   |
+    | "bob@x"   | "op://Private/fallback/password"   | no SSH_PASS_BINDING (default entry, FR-143)                                       | 1   | 0   |
+
+Scenario Outline SC-189: References are compared byte for byte (BR-43 f, BR-31, FR-141, E-58)
+  Given the config file holds only the rule match = "*", entry = "op://Infra/router/password"
+  When the operator runs "ssh-pass --pass <value> -- scp f admin@h:/tmp/"
+  Then <outcome>
+  Examples:
+    | <value>                        | <outcome>                                                                                                                             |
+    | "op://Infra/router/password"   | fake-scp is started                                                                                                                   |
+    | "op://infra/router/password"   | exit 9, stderr contains "ssh-pass: entry 'op://infra/router/password' is bound to no host in <P>", fake-scp is not started, fake-op records no invocation |
+
+Scenario Outline SC-190: Invalid references in the config file (FR-215, FR-137, FR-138, BR-28 f, g, E-57)
+  Given the config file holds <content>
+  When the operator runs "ssh-pass admin@h"
+  Then exit status = 10, stderr contains the line "ssh-pass: <P>:<n>: <reason>", and stderr does not contain <value>
+  And fake-ssh records no -G invocation, fake-op records no invocation, and the fake backend operation count = 0
+  Examples:
+    | <content>                                                      | <value>                     | <n> | <reason>                                      |
+    | "[[host]]\nmatch = \"admin@h\"\nentry = \"op://Infra/router\"\n" | "op://Infra/router"       | 3   | 'entry' is not a valid 1Password reference    |
+    | "default = \"op://Infra/ x/password\"\n"                       | "op://Infra/ x"             | 1   | 'default' is not a valid 1Password reference  |
+    | "[[host]]\nmatch = \"admin@h\"\nentry = \"op:/Infra/r/p\"\n"   | "op:/Infra/r/p"             | 3   | 'entry' is not a valid entry name             |
+  And with entry = "op://Infra/router/password" in the first row's file, "ssh-pass admin@h" starts a connecting fake-ssh (FR-209)
+
+Scenario Outline SC-199 [unit]: Binding data carries references unchanged (BR-34, BR-42, DN-12, A-76)
+  When <action>
+  Then the result is <result>
+  Examples:
+    | <action>                                                                                                        | <result>                                                   |
+    | the wrapper encodes the rule (match "admin@h", entry "op://Private/Core switch/password")                       | "1\nop://Private/Core switch/password\tadmin@h"            |
+    | the wrapper encodes the rules ("root@10.0.5.0/24", "op://Infra/router/password") and ("*", "router")            | "2\nop://Infra/router/password\troot@10.0.5.0/24\nrouter\t*" |
+    | askpass mode parses "1\nop://Private/Core switch/password\tadmin@h" and looks up admin@h                         | rule 1 names "op://Private/Core switch/password"           |
+    | askpass mode parses "1\nop://Infra/router\tadmin@h" and looks up admin@h                                         | invalid binding data (the entry violates BR-42)            |
+    | askpass mode parses "1\nop://Infra/router/password?attr=otp\tadmin@h" and looks up admin@h                       | invalid binding data                                       |
+```
+
+1Password entries: pre-flight, explain, --dry-run and -v (v0.3, revision 3.0)
+```
+Scenario SC-179: The wrapper checks op without reading the item (FR-208, FR-212, FR-216, FR-217, FR-103, BR-44, BR-45 a, b)
+  Given fake-ssh is configured with no prompts
+  When the operator runs "ssh-pass --pass op://Infra/router/password -p 2222 admin@h"
+  Then the connecting fake-ssh records argv[1..] = ["-o", "NumberOfPasswordPrompts=1", "-p", "2222", "admin@h"], SSH_PASS_ENTRY = "op://Infra/router/password" and no SSH_PASS_BINDING
+  And fake-op records exactly one invocation, of kind "version", with argv[1..] = ["--version"], fd 0 the null device and fds 1 and 2 pipes
+  And the fake backend operation count = 0
+
+Scenario Outline SC-191: Availability check at pre-flight (FR-216, FR-219, FR-220, BR-45 a, b, d, BR-40 e, E-73, E-74)
+  Given <op>, and fake-ssh is configured with no prompts
+  When the operator runs "<command>"
+  Then the outcome is <outcome>
+  And for the exit-5 rows: stderr contains "ssh-pass: 1Password unavailable: " followed by <text>, no target was started, fake-op records no "read" invocation, and the fake backend operation count = 0
+  Examples:
+    | <op>                                                       | <command>                                                                                              | <outcome>                                                 | <text>                                   |
+    | no op on PATH                                              | "ssh-pass --pass op://Infra/router/password h"                                                         | exit 5                                                    | "op not found"                           |
+    | a file "op" with mode 0644 is the only "op" on PATH        | "ssh-pass --pass op://Infra/router/password h"                                                         | exit 5                                                    | "op is not executable: "                 |
+    | FAKE_OP_VERSION = "2.41.1\n"                               | "ssh-pass --pass op://Infra/router/password h"                                                         | connecting fake-ssh started                               | -                                        |
+    | FAKE_OP_VERSION = "2.0.0\n"                                | "ssh-pass --pass op://Infra/router/password h"                                                         | connecting fake-ssh started                               | -                                        |
+    | FAKE_OP_VERSION = "2.30.0-beta.01\n"                       | "ssh-pass --pass op://Infra/router/password h"                                                         | connecting fake-ssh started                               | -                                        |
+    | FAKE_OP_VERSION = "10.1.0\n"                               | "ssh-pass --pass op://Infra/router/password h"                                                         | connecting fake-ssh started                               | -                                        |
+    | FAKE_OP_VERSION = "1.12.4\n"                               | "ssh-pass --pass op://Infra/router/password h"                                                         | exit 5                                                    | "op 1.12.4 is older than 2.0.0"          |
+    | FAKE_OP_VERSION = "op version 2\n"                         | "ssh-pass --pass op://Infra/router/password h"                                                         | exit 5                                                    | "unrecognised op version 'op version 2'" |
+    | FAKE_OP_VERSION = "" (no output)                           | "ssh-pass --pass op://Infra/router/password h"                                                         | exit 5                                                    | "unrecognised op version ''"             |
+    | FAKE_OP_VERSION_EXIT = 3, FAKE_OP_VERSION_STDERR = "boom\n" | "ssh-pass --pass op://Infra/router/password h"                                                        | exit 5                                                    | "op --version failed: boom"              |
+    | FAKE_OP_VERSION_SLEEP_MS = 30000                           | "ssh-pass --pass op://Infra/router/password h"                                                         | exit 5 within 7 s; the op --version process no longer exists | "op --version timed out"              |
+    | the only "op" on PATH is a file with mode 0755 holding the text "not a program" (no "#!" line) | "ssh-pass --pass op://Infra/router/password h"                                  | exit 5                                                    | Linux: "cannot run op: " (the OS description of ENOEXEC); macOS: "op --version failed: " or "unrecognised op version " (the file runs as a shell script, C-28; clarified in implementation (V3-T5), 2026-12-13) |
+    | FAKE_OP_VERSION_KILL = 1                                   | "ssh-pass --pass op://Infra/router/password h"                                                         | exit 5                                                    | "op --version failed: killed by signal 9" |
+    | FAKE_OP_VERSION_EXIT = 3 and no stderr                     | "ssh-pass --pass op://Infra/router/password h"                                                         | exit 5                                                    | "op --version failed: exit status 3"    |
+    | FAKE_OP_VERSION = 300 x "x" + "\n"                         | "ssh-pass --pass op://Infra/router/password h"                                                         | exit 5; the stderr line holds 200 x "x" and not 201 x "x" | "unrecognised op version '" + 200 x "x" + "'" |
+    | FAKE_OP_VERSION = "2" + 5000 x "9" (no LF)                | "ssh-pass --pass op://Infra/router/password h"                                                         | exit 5; the quoted version text is exactly "2" followed by 199 x "9" (200 raw bytes) | "unrecognised op version '2"          |
+    | FAKE_OP_VERSION = "2.41.1" + 5000 x "x" (no LF)           | "ssh-pass --pass op://Infra/router/password h"                                                         | connecting fake-ssh started (the first 4096 bytes start with 2.41.1) | -                              |
+    | no op on PATH                                              | "ssh-pass admin@h" with the rule match = "admin@h", entry = "op://Infra/router/password"               | exit 5, no pass-through                                   | "op not found"                           |
+    | no op on PATH                                              | "ssh-pass --pass op://Infra/router/password -- scp f admin@h:/tmp/" (rule "*" for that reference)      | exit 5, fake-scp not started                              | "op not found"                           |
+    | no op on PATH                                              | "ssh-pass --pass router h" (native entry)                                                              | connecting fake-ssh started; `op` is not needed           | -                                        |
+
+Scenario Outline SC-192: explain and --dry-run never start op (FR-218, FR-151, FR-156, FR-152, FR-157, BR-36 items 7, 8, BR-45 c, E-73)
+  Given the config file <P> holds at line 1 the rule match = "admin@h", entry = "op://Infra/router/password", <op>, and <S> is the path of the fake-ssh executable on PATH
+  When the operator runs "ssh-pass <args>"
+  Then exit status = <code> and stdout = <report>
+  And fake-op records no invocation, no connecting fake-ssh was started, and the fake backend operation count = 0
+  Examples:
+    | <op>             | <args>                                                         | <code> | <report>                                                                                                                                                                                           |
+    | fake-op on PATH  | "explain admin@h"                                              | 0      | "destination: admin@h\nrule: <P>:1 admin@h\nentry: op://Infra/router/password\nhost check: each password prompt\nbackend: 1Password\nentry status: not checked (1Password)\n"                       |
+    | fake-op on PATH  | "--dry-run admin@h"                                            | 0      | "destination: admin@h\nrule: <P>:1 admin@h\nentry: op://Infra/router/password\nhost check: each password prompt\nbackend: 1Password\nentry status: not checked (1Password)\ncommand: <S> -o NumberOfPasswordPrompts=1 admin@h\n" |
+    | fake-op on PATH  | "--dry-run --pass 'op://Private/Core switch/password' admin@h" | 0      | "rule: --pass\nentry: op://Private/Core switch/password\nhost check: none (--pass)\nbackend: 1Password\nentry status: not checked (1Password)\ncommand: <S> -o NumberOfPasswordPrompts=1 admin@h\n" |
+    | no op on PATH    | "explain admin@h"                                              | 5      | "destination: admin@h\nrule: <P>:1 admin@h\nentry: op://Infra/router/password\nhost check: each password prompt\nbackend: 1Password\nentry status: unavailable\n"                                  |
+    | no op on PATH    | "--dry-run --pass op://Infra/router/password admin@h"          | 5      | "rule: --pass\nentry: op://Infra/router/password\nhost check: none (--pass)\nbackend: 1Password\nentry status: unavailable\n"                                                                      |
+    | fake-op on PATH  | "--dry-run --pass op://Infra/router/password -- scp f admin@h:/tmp/" | 0 | "rule: --pass\nbinding: <P>:1 admin@h\nentry: op://Infra/router/password\nhost check: each password prompt\nbackend: 1Password\nentry status: not checked (1Password)\ncommand: scp f admin@h:/tmp/\n" (generic mode; fake-scp is not started) |
+
+Scenario SC-193: -v with a 1Password entry logs the decisions, never the value (FR-158, FR-161, FR-162, FR-163, BR-35 a item 7a, BR-35 b item 5a, BR-46 f)
+  Given FAKE_OP_READ_STDERR = "warning: a newer version of op is available\n", fake-ssh asks "admin@h's password: ", and <O> is the path of fake-op on PATH
+  When the operator runs "ssh-pass -v --pass op://Infra/router/password admin@h"
+  Then the wrapper's stderr has the line "ssh-pass: debug: op: <O>: version 2.41.1" after the line "ssh-pass: debug: host check: none (--pass)" and before the line that starts with "ssh-pass: debug: exec: "
+  And the askpass run's stderr has, in this order, a line that starts with "ssh-pass: debug: 1Password: <O>: exit status 0 after ", the line "ssh-pass: debug: 1Password: stderr: warning: a newer version of op is available" and the line "ssh-pass: debug: action: release"
+  And fake-ssh records the answer "op-canary-4b1d9e", and no stderr line of the wrapper or the askpass run contains "op-canary"
+  And the same invocation without -v writes no stderr line that contains "newer version" (op's stderr after a successful read is shown only with -v)
+```
+
+1Password entries: the read in askpass mode (v0.3, revision 3.0)
+```
+Scenario SC-180: Release from 1Password (FR-21, FR-22, FR-211, FR-221, FR-222, FR-223, FR-226, FR-240, BR-24, BR-46 a, b, d)
+  Given plain wrapper mode "ssh-pass --pass op://Infra/router/password admin@h" and fake-ssh configured with the prompt "admin@h's password: "
+  When fake-ssh runs askpass
+  Then fake-ssh records the answer "op-canary-4b1d9e" and the askpass exit status = 0
+  And fake-op records exactly one "read" invocation with argv[1..] = ["read", "--no-newline", "op://Infra/router/password"], fd 0 the null device, fds 1 and 2 pipes and no open descriptor above 2
+  And the session ID that fake-op records for the "read" invocation equals the one fake-ssh records (A-64)
+  And the record directory holds exactly one release record, for fake-ssh's identity (BR-05), and the fake backend operation count = 0
+
+Scenario SC-181: Environment of the op children (FR-224, BR-47)
+  Given the operator environment holds OP_ACCOUNT = "acme.1password.com", OP_SERVICE_ACCOUNT_TOKEN = "ops-test-token", OP_CACHE = "true" and FOO = "bar", and fake-ssh asks "admin@h's password: "
+  When the operator runs "ssh-pass --pass op://Infra/router/password admin@h" and the askpass run completes
+  Then the environment that fake-op records for its "version" invocation equals the environment ssh-pass was started with, without SSH_ASKPASS, SSH_ASKPASS_REQUIRE and every variable whose name starts with "SSH_PASS_"
+  And the environment that fake-op records for its "read" invocation equals the environment fake-ssh records, without SSH_ASKPASS, SSH_ASKPASS_REQUIRE and every variable whose name starts with "SSH_PASS_"
+  And both contain OP_ACCOUNT = "acme.1password.com", OP_SERVICE_ACCOUNT_TOKEN = "ops-test-token", OP_CACHE = "true" and FOO = "bar"
+
+Scenario Outline SC-182: The read output at its limits (FR-225, FR-226, FR-227, FR-228, FR-233, BR-07, BR-46 c, d, f, E-78)
+  Given plain wrapper mode "ssh-pass --pass op://Infra/router/password admin@h", SSH_PASS_ORIG_ASKPASS points to orig-askpass, fake-ssh asks "admin@h's password: ", and the fake op output for the reference is <output>
+  When fake-ssh runs askpass
+  Then <outcome>
+  And fake-op records exactly one "read" invocation, orig-askpass is not started, and the fake op process no longer exists when the askpass run has exited
+  Examples:
+    | <output>                                         | <outcome>                                                     |
+    | 1023 x "a"                                       | fake-ssh records the answer 1023 x "a"; askpass exit 0        |
+    | 1023 x "a" + "\n"                                | fake-ssh records the answer 1023 x "a"; askpass exit 0 (one trailing LF removed) |
+    | "op-canary-4b1d9e\n"                             | fake-ssh records the answer "op-canary-4b1d9e"; askpass exit 0 |
+    | "a"                                              | fake-ssh records the answer "a"; askpass exit 0               |
+    | 1024 x "a"                                       | abort                                                         |
+    | 1024 x "a" + "\n" (1025 bytes)                   | abort                                                         |
+    | "" (no output)                                   | abort                                                         |
+    | "\n"                                             | abort                                                         |
+    | "op-canary-4b1d9e\n\n"                           | abort (an LF remains after one is removed)                    |
+    | "op-canary\r4b1d9e"                              | abort (CR)                                                    |
+    | "op-canary\x004b1d9e"                            | abort (NUL)                                                   |
+    | FAKE_OP_READ_BIG = 1 (2 MiB)                     | abort; fake-op's read_end has no "done"; the askpass run ends within 5 s |
+  Where "abort" means: the askpass stderr contains the line "ssh-pass: invalid secret from 1Password (entry 'op://Infra/router/password'); aborting connection", askpass stdout is empty, the harness observes fake-ssh terminated by SIGTERM, fake-ssh records no answer, and no stderr line of the askpass run contains "op-canary" or 16 consecutive "a"
+
+Scenario Outline SC-183: A failed read at the prompt aborts and is never delegated (FR-24, FR-231, FR-232, FR-235, BR-46 f, g, E-75, E-76)
+  Given the config file holds the rule match = "*", entry = "op://Infra/router/password", SSH_PASS_ORIG_ASKPASS points to orig-askpass, <setup>, and the fake-ssh started by ssh-runner asks "admin@h's password: "
+  When the operator runs "ssh-pass --pass op://Infra/router/password -- ssh-runner <runner options> admin@h" and fake-ssh runs askpass
+  Then the askpass stderr contains the line "ssh-pass: <reason> (entry 'op://Infra/router/password'); aborting connection"
+  And the harness observes fake-ssh terminated by SIGTERM, fake-ssh records no answer, orig-askpass is not started, and fake-op records <reads> "read" invocations
+  Examples:
+    | <setup>                                                                                            | <runner options>                           | <reason>                                                                                   | <reads> |
+    | FAKE_OP_READ_EXIT = 1, FAKE_OP_READ_STDERR = "[ERROR] 2026/12/13 10:00:00 authorization prompt dismissed\n" | (none)                    | "1Password read failed: [ERROR] 2026/12/13 10:00:00 authorization prompt dismissed"        | 1       |
+    | the items file has no line for the reference                                                       | (none)                                     | "1Password read failed: [ERROR] fake-op: no item for op://Infra/router/password"           | 1       |
+    | FAKE_OP_READ_EXIT = 6 and no stderr                                                                 | (none)                                     | "1Password read failed: exit status 6"                                                     | 1       |
+    | FAKE_OP_READ_EXIT = 1, FAKE_OP_READ_STDERR = 300 x "x" + "\nsecond\n"                               | (none)                                     | "1Password read failed: " + 200 x "x" (the line holds neither 201 x "x" nor "second")      | 1       |
+    | FAKE_OP_READ_EXIT = 1, FAKE_OP_READ_STDERR = "a\x1b[2Jb\n"                                          | (none)                                     | "1Password read failed: a^[[2Jb"                                                           | 1       |
+    | FAKE_OP_READ_KILL = 1                                                                               | (none)                                     | "1Password read failed: killed by signal 9"                                                | 1       |
+    | FAKE_OP_READ_EXIT = 1, FAKE_OP_READ_STDERR = 199 x "\x01" + "ZY" + "tail\n"                    | (none)                                     | "1Password read failed: " + 199 x "^A" + "Z" (cut at 200 raw bytes before the display form; the line holds neither "Y" nor "tail") | 1 |
+    | a directory D holds only a copy of fake-ssh named "ssh"                                             | --set PATH=D                               | "1Password unavailable: op not found"                                                      | 0       |
+    | a directory D holds a copy of fake-ssh named "ssh" and a file "op" with mode 0644                   | --set PATH=D                               | starts with "1Password unavailable: cannot run op: "                                       | 0       |
+  (The wrapper's pre-flight uses the sandbox PATH and passes; ssh-runner gives the ssh process another PATH, so the askpass run looks `op` up anew, BR-46 a.)
+
+Scenario Outline SC-184: The read times out after 60 s (FR-229, FR-230, FR-233, BR-46 e, A-78, E-77)
+  Given plain wrapper mode "ssh-pass --pass op://Infra/router/password admin@h", <knob>, and fake-ssh asks "admin@h's password: "
+  When fake-ssh runs askpass
+  Then the askpass stderr contains the line "ssh-pass: 1Password read timed out after 60 s (entry 'op://Infra/router/password'); aborting connection"
+  And that line is written no earlier than 59.5 s and no later than 62 s after fake-op recorded its "read" invocation
+  And fake-ssh records no answer, the fake op process no longer exists when the askpass run has exited, the harness observes fake-ssh terminated by SIGTERM, and <also>
+  Examples:
+    | <knob>                         | <also>                                                                                                                  |
+    | FAKE_OP_READ_SLEEP_MS = 120000 | fake-op's read_end has no "done"                                                                                        |
+    | FAKE_OP_READ_HOLD = 1          | fake-op's read_end has "done" (op exited 0 with the value, but stdout never reached end of file); the process in holder_pid still exists after the askpass run has exited (not signalled, A-78), and the test then kills it |
+  (Exception to the 30 s test timeout of the fixtures: this scenario runs under a test timeout of 90 s per row.)
+
+Scenario Outline SC-185: A handled signal during the read ends op too (FR-234, FR-233, FR-94, FR-72, FR-80, FR-81, BR-22 a, E-79)
+  Given plain wrapper mode "ssh-pass --pass op://Infra/router/password admin@h", fake-ssh catches SIGTERM and records its arrival, FAKE_OP_READ_WAIT names a file the test never creates, and fake-ssh asks "admin@h's password: "
+  When fake-op has recorded its "read" invocation and the harness sends <signal> to the askpass process
+  Then the askpass exit status = <code>, askpass stdout is empty and its stderr contains <notice>
+  And fake-ssh records exactly one SIGTERM arrival and an empty answer
+  And the fake op process no longer exists when the askpass run has exited, and fake-op's read_end has no "done"
+  Examples:
+    | <signal> | <code> | <notice>                          |
+    | SIGTERM  | 143    | "ssh-pass: terminated by SIGTERM" |
+    | SIGINT   | 130    | "ssh-pass: interrupted by SIGINT" |
+    | SIGHUP   | 129    | "ssh-pass: terminated by SIGHUP"  |
+    | SIGQUIT  | 131    | "ssh-pass: terminated by SIGQUIT" |
+
+Scenario SC-186: A second password prompt starts no second read (FR-23, FR-107, FR-235, BR-24, E-14)
+  Given plain wrapper mode "ssh-pass --pass op://Infra/router/password admin@h", and fake-ssh asks "(admin@h) Password: " and then "admin@h's password: "
+  When fake-ssh runs askpass for both prompts
+  Then the first run outputs "op-canary-4b1d9e\n" with exit 0
+  And the second run writes a stderr line that contains "op://Infra/router/password" and "aborting connection", and the harness observes fake-ssh terminated by SIGTERM
+  And fake-op records exactly one "read" invocation
+
+Scenario Outline SC-187: The host check applies to a 1Password entry (FR-144, FR-145, FR-147, BR-31, BR-32, E-59)
+  Given SSH_PASS_ORIG_ASKPASS points to orig-askpass, the config file holds only the rule match = "admin@good", entry = "op://Infra/router/password", and <setup>
+  When the operator runs "<command>" and fake-ssh asks "admin@good's password: "
+  Then fake-ssh records the answer <answer>, the askpass stderr <stderr>, and fake-op records <reads> "read" invocations
+  Examples:
+    | <command>                                                              | <setup>                                                                                     | <answer>           | <stderr>                                                                                                 | <reads> |
+    | "ssh-pass --pass op://Infra/router/password -- ssh-runner admin@good"  | (none)                                                                                      | "op-canary-4b1d9e" | is empty                                                                                                 | 1       |
+    | "ssh-pass --pass op://Infra/router/password -- ssh-runner admin@evil"  | (none)                                                                                      | "orig-answer"      | contains "ssh-pass: entry 'op://Infra/router/password' is not bound to admin@evil; prompt delegated"     | 0       |
+    | "ssh-pass t"                                                           | fake-ssh's -G resolves "t" to user "admin", hostname "good" first and to "admin", "evil" from the second invocation on | "orig-answer" | contains "ssh-pass: entry 'op://Infra/router/password' is not bound to admin@evil; prompt delegated" | 0 |
+
+Scenario SC-196: A large stderr from op does not block the read (BR-46 c, FR-226)
+  Given plain wrapper mode "ssh-pass --pass op://Infra/router/password admin@h", FAKE_OP_READ_STDERR_BIG = 1, and fake-ssh asks "admin@h's password: "
+  When fake-ssh runs askpass
+  Then fake-ssh records the answer "op-canary-4b1d9e", the askpass exit status = 0, and the askpass run ends within 5 s
+  And fake-op's read_end has "done"
+
+Scenario SC-197: The release record exists before op runs (FR-22, BR-24 step 4, BR-10 c)
+  Given plain wrapper mode "ssh-pass --pass op://Infra/router/password admin@h", FAKE_OP_READ_WAIT = <go>, and fake-ssh asks "admin@h's password: "
+  When fake-op has recorded its "read" invocation and the test has not yet created <go>
+  Then exactly one release record for fake-ssh's identity (BR-05) exists in the record directory, and it does not contain "op-canary"
+  And after the test creates <go>, fake-ssh records the answer "op-canary-4b1d9e"
+
+Scenario Outline SC-198: SSH_PASS_ENTRY forms in askpass mode (FR-211, BR-24 step 3, BR-42, E-18)
+  Given plain wrapper mode passed pre-flight with "--pass router" and then SSH_PASS_ENTRY is <value> (as in SC-32)
+  When fake-ssh runs askpass with "admin@h's password: "
+  Then <outcome>
+  Examples:
+    | <value>                                       | <outcome>                                                                                                                       |
+    | "op://Infra/router/password"                  | fake-ssh records the answer "op-canary-4b1d9e", fake-op records one "read" invocation, and the fake backend read count = 0       |
+    | "op://Infra/router"                           | abort with a stderr line that contains "invalid entry name" and "op://Infra/router"; fake-op records no "read"; fake backend read count = 0 |
+    | "op://Infra/router/password?attribute=otp"    | abort with a stderr line that contains "invalid entry name"; fake-op records no "read"; fake backend read count = 0             |
+```
+
+1Password entries: management commands and the test suite (v0.3, revision 3.0)
+```
+Scenario Outline SC-194: add, set and rm refuse 1Password references (FR-236, FR-237, FR-238, BR-38, E-80)
+  Given SSH_PASS_ENTRY is unset and stdin is a pipe that holds "pw\n", of which the test keeps its own read end
+  When the operator runs "ssh-pass <command> <arg>"
+  Then exit status = 2, stdout is empty and stderr starts with "ssh-pass: 1Password entries are read-only; manage them in 1Password\nUsage:"
+  And the fake backend operation count = 0, fake-op records no invocation, and a read from the test's read end of the stdin pipe returns "pw\n"
+  Examples:
+    | <command> | <arg>                          |
+    | add       | op://Infra/router/password     |
+    | set       | op://Infra/router/password     |
+    | rm        | op://Infra/router/password     |
+    | set       | op://Infra/router              |
+  And under the pty harness, "ssh-pass set op://Infra/router/password" exits 2 and the terminal shows no "Secret for" prompt
+
+Scenario SC-195: ls lists the native entries only and starts no op (FR-34, FR-239, A-66)
+  Given the fake backend holds only "router", and the config file holds default = "op://Private/fallback/password" and the rule match = "admin@h", entry = "op://Infra/router/password"
+  When the operator runs "ssh-pass ls"
+  Then stdout = "router\n", exit status = 0, and fake-op records no invocation
+
+Scenario SC-200: Version 0.3.0 (FR-241, FR-05)
+  When the operator runs "ssh-pass --version"
+  Then stdout = "ssh-pass 0.3.0\n" and exit status = 0
+
+Scenario Outline SC-201 [harness self-test]: No test PATH reaches a real op (NFR-20, NFR-21, A-75; extended in the audit pass)
+  Given the sandbox of the integration tests and the client environment of the E2E harness
+  When <path setting> and the PATH guard checks the resulting PATH before anything is started with it
+  Then <outcome>
+  Examples:
+    | <path setting>                                                                                 | <outcome>                                                                                   |
+    | the sandbox sets its default PATH                                                              | accepted: every directory on it that holds an entry named "op" lies inside the sandbox directory, and "op" resolves to fake-op or to nothing |
+    | a test adds a directory outside the sandbox that holds a file named "op"                        | the test fails before ssh-pass or any fake executable is started                            |
+    | a test passes "--set PATH=<dir outside the sandbox holding a file named op>" to ssh-runner      | the test fails before ssh-runner is started                                                 |
+    | a test sets PATH on a command directly (cmd.env("PATH", ...)) to a directory outside the sandbox holding "op" | the test fails before the command is started                                    |
+    | a test passes "--set PATH=D" to ssh-runner, with D inside the sandbox holding a test file named "op" (SC-183) | accepted                                                                       |
+    | the E2E harness on macOS sets the client PATH                                                  | accepted, and the PATH holds no "/opt/homebrew/bin"; "ssh" resolves to a symbolic link inside the sandbox |
+
+Scenario Outline SC-204: A handled signal during the wrapper's op --version (E-81, A-77, BR-22)
+  Given FAKE_OP_VERSION_SLEEP_MS = 3000 and fake-ssh is configured with no prompts
+  When the operator runs "ssh-pass --pass op://Infra/router/password admin@h" and, once fake-op has recorded its "version" invocation, the harness sends <signal> to the ssh-pass process
+  Then the harness observes ssh-pass terminated by <signal>, no connecting fake-ssh was started, and fake-op records no "read" invocation
+  And the fake op --version process is not killed by ssh-pass: it ends by itself within 4 s of its start (its record shows the version output was written)
+  Examples: <signal> = SIGTERM | SIGQUIT | SIGINT
+
+Scenario Outline SC-205 [harness self-test]: No automated test reaches the operator's keychain (NFR-24, NFR-25, A-75)
+  When <check>
+  Then <outcome>
+  Examples:
+    | <check>                                                                                                          | <outcome>                                                                                 |
+    | every test function in tests/native_keychain.rs and tests/native_secret_service.rs is listed                     | each is #[ignore] and its file is limited to its platform with #[cfg(target_os)]           |
+    | a native test is run with --ignored and SSH_PASS_NATIVE_TESTS unset (macOS: KeychainGuard::enter with a fake `security`) | it fails before any keychain or Secret Service call; the fake `security` records no invocation |
+    | the sandbox starts the ssh-pass executable under test                                                            | the harness has confirmed that the executable is a test-backend build (it holds the fake backend's selector SSH_PASS_TEST_BACKEND), otherwise the test fails before starting it |
+    | the sandbox environment of any test that starts ssh-pass                                                         | SSH_PASS_TEST_BACKEND names the test's own state file                                     |
+
+Scenario SC-203: Every op start of the suite uses one of the two allowed argument lists (FR-240, FR-217)
+  Given the full integration test suite with fake-op recording every invocation
+  When every scenario has completed
+  Then every recorded fake-op argv[1..] is ["--version"] or ["read", "--no-newline", <a reference>], and no invocation of kind "other" is recorded
+```
+
+Revision 3.1 (security findings F1 to F3; unit tests name their file, fake tests run in the fake harness)
+```
+Scenario SC-206 [unit, src/process_guard/tests.rs]: The handler zeroes the buffer, then ends the op child, then signals R (FR-246, FR-234, FR-94, BR-22 a, E-79, A-79)
+  Test: the_handler_zeroes_the_buffer_before_it_ends_the_op_child
+  Given the test forks an R stand-in that catches SIGTERM and records, in a MAP_SHARED page, that SIGTERM arrived and whether the op stand-in still existed at that moment
+  And the R stand-in forks an askpass stand-in that installs the handlers of the release state (BR-22 a) with R as the bound ssh process (its parent, so getppid() equals R), registers a MAP_SHARED page holding 64 non-zero bytes as a secret region, starts an op stand-in that does not exit by itself and publishes it as its `op read` child
+  And a test-only step log (a MAP_SHARED page, compiled only for tests) in which the handler records each step it performs
+  When the test sends SIGTERM to the askpass stand-in and waits for it and for the R stand-in
+  Then the askpass stand-in has exited with status 143
+  And the step log holds, in this order, "zero the registered regions", "SIGKILL to the op child" (followed by its reap), "SIGTERM to R"
+  And the registered page holds only zero bytes, the R stand-in recorded exactly one SIGTERM, and at that SIGTERM the op stand-in no longer existed
+  (op_is_gone_before_the_sigterm_reaches_ssh, tests/op_read_signals.rs, still pins the same op-before-R order end to end, unchanged in meaning.)
+
+Scenario SC-212 [unit, src/process_guard/tests.rs]: Without an op child the handler zeroes the buffer before it signals R (FR-246, FR-94, FR-70, BR-22 a, E-38)
+  Test: the_handler_zeroes_the_buffer_before_it_signals_the_requester
+  Given the setup of SC-206 without an op stand-in (a native entry: no `op read` child is published)
+  When the test sends SIGTERM to the askpass stand-in and waits for it and for the R stand-in
+  Then the askpass stand-in has exited with status 143
+  And the step log holds "zero the registered regions" before "SIGTERM to R" and holds no "SIGKILL to the op child"
+  And the registered page holds only zero bytes, and the R stand-in recorded exactly one SIGTERM
+
+Scenario SC-207 [unit, src/display.rs]: Every Unicode format character is made visible, its neighbours are kept (BR-21 i, f, g, h; A-80; DN-18)
+  Test: unicode_format_characters_are_made_visible
+  Given the 170 code points of BR-21 i, listed in the test independently of the implementation's table, and the 40 code points directly below and above each of its ranges that are not in BR-21 i or j: U+00AC, U+00AE, U+05FF, U+0606, U+061B, U+061D, U+06DC, U+06DE, U+070E, U+0710, U+088F, U+0892, U+08E1, U+08E3, U+180D, U+180F, U+200A, U+2010, U+202F, U+205F, U+2065, U+2070, U+FEFE, U+FF00, U+FFF8, U+FFFC, U+110BC, U+110BE, U+110CC, U+110CE, U+1342F, U+13440, U+1BC9F, U+1BCA4, U+1D172, U+1D17B, U+E0000, U+E0002, U+E001F, U+E0080
+  When display_safe converts "a" c "b" for each of these code points c (table-driven)
+  Then the result is "a?b" for each code point of BR-21 i
+  And the result is "a" c "b", unchanged, for each of the 40 neighbours
+  And display_one_line converts "x" U+202E "y" LF to "x?y^J"
+
+Scenario SC-208 [unit, src/display.rs]: Line and paragraph separators are made visible (BR-21 j, b; A-80)
+  Test: line_and_paragraph_separators_are_made_visible
+  When display_safe converts "a\u{2028}b\u{2029}c\u{2027}d\te\n"
+  Then the result is "a?b?c\u{2027}d\te\n" (U+2027 HYPHENATION POINT, the neighbour below U+2028, kept; TAB and LF kept)
+
+Scenario SC-209: A bidi override in op's stderr is made visible in the abort line (BR-21 h, i, BR-46 f, BR-13 a, FR-231)
+  Test: a_bidi_override_in_the_stderr_of_op_is_made_visible (tests/op_read_failures.rs)
+  Given plain wrapper mode "ssh-pass --pass op://Infra/router/password admin@h", FAKE_OP_READ_EXIT = 1, FAKE_OP_READ_STDERR = "[ERROR] " U+202E "dekcol" LF (UTF-8), and fake-ssh asks "admin@h's password: "
+  When fake-ssh runs askpass
+  Then the askpass stderr contains "ssh-pass: 1Password read failed: [ERROR] ?dekcol (entry 'op://Infra/router/password'); aborting connection"
+  And the askpass stderr contains no byte sequence E2 80 AE, and the askpass stdout is empty
+
+Scenario Outline SC-210 [unit, src/backend/onepassword/lookup_tests.rs]: find_op skips empty and relative PATH elements (BR-46 a, A-81)
+  Test: find_op_skips_empty_and_relative_path_entries
+  Given an absolute temporary directory D that holds a regular file "op", and Rel, a relative path that names D from the working directory of the test process (".." components followed by D without its leading "/")
+  When find_op is called with the PATH value <path>
+  Then the result is <result>
+  Examples:
+    | <path>            | <result>   |
+    | Rel               | none       |
+    | Rel ":" D         | D "/op"    |
+    | "bin:" D          | D "/op"    |
+    | ":" D             | D "/op"    |
+    | D ":"             | D "/op"    |
+    | ".::" D           | D "/op"    |
+    | ":.:"             | none       |
+    | PATH unset        | none       |
+  (Row 2 tells the 3.1 lookup from the 3.0 lookup, which returned Rel "/op".)
+
+Scenario Outline SC-211 [unit, src/backend/onepassword/lookup_tests.rs]: locate_op skips empty and relative PATH elements (BR-45 a, E-73, A-81)
+  Test: locate_op_skips_empty_and_relative_path_entries
+  Given D and Rel as in SC-210, the file D/op with mode 0755
+  When locate_op is called with the PATH value <path>
+  Then the result is <result>
+  Examples:
+    | <path>            | <result>                                  |
+    | Rel               | Err(NotFound), shown as "op not found"    |
+    | Rel ":" D         | Ok(D "/op")                               |
+    | "::" D ":"        | Ok(D "/op")                               |
+    | PATH unset        | Err(NotFound), shown as "op not found"    |
+
+Scenario Outline SC-213: At the prompt, an op reachable only through an empty or relative PATH element is not found (FR-232, BR-46 a, f, g, E-75, A-81)
+  Test: an_op_reachable_only_through_an_empty_or_relative_path_element_is_not_found_at_the_prompt (tests/op_read_failures.rs)
+  Given the setup of SC-183 (rule match = "*" for the reference, SSH_PASS_ORIG_ASKPASS points to orig-askpass), a sandbox directory C that holds a copy of fake-op named "op" (mode 0755) and a subdirectory "sub" that holds another such copy, and a sandbox directory E that holds no "op"
+  When the operator runs "ssh-pass --pass op://Infra/router/password -- ssh-runner --chdir C --exe <path of fake-ssh> --set PATH=<path> admin@h" and fake-ssh, with working directory C, runs askpass for "admin@h's password: "
+  Then the askpass stderr contains the line "ssh-pass: <reason> (entry 'op://Infra/router/password'); aborting connection" and fake-op records <reads> "read" invocations
+  And for the abort rows: the harness observes fake-ssh terminated by SIGTERM, fake-ssh records no answer and orig-askpass is not started
+  Examples:
+    | <path>            | <reason>                                         | <reads> |
+    | "."               | "1Password unavailable: op not found"            | 0       |
+    | ":" E             | "1Password unavailable: op not found"            | 0       |
+    | E ":"             | "1Password unavailable: op not found"            | 0       |
+    | "sub:" E          | "1Password unavailable: op not found"            | 0       |
+    | C                 | (no abort: fake-ssh records the answer "op-canary-4b1d9e") | 1 |
+  (The wrapper's pre-flight uses the sandbox PATH and passes. The NFR-21 guard checks every PATH value; C, sub and E lie in the sandbox, so the guard accepts them.)
+
+Scenario Outline SC-214: At pre-flight, an op reachable only through an empty or relative PATH element is exit 5 (FR-216, FR-218, FR-219, FR-220, BR-45 a, d, E-73, A-81)
+  Test: an_op_reachable_only_through_an_empty_or_relative_path_element_is_exit_5 (tests/op_preflight_failures.rs)
+  Given a sandbox directory S that holds fake-ssh named "ssh" and no "op", the working directory of ssh-pass is a sandbox directory C that holds a copy of fake-op named "op" (mode 0755) and a subdirectory "sub" with another such copy, and the PATH of ssh-pass is <path>
+  When the operator runs "<command>"
+  Then the outcome is <outcome>
+  And for the exit-5 rows: stderr contains "ssh-pass: 1Password unavailable: op not found", no target was started, fake-op records no invocation, and the fake backend operation count = 0
+  Examples:
+    | <path>     | <command>                                                   | <outcome>                    |
+    | ".:" S     | "ssh-pass --pass op://Infra/router/password h"              | exit 5                       |
+    | ":" S      | "ssh-pass --pass op://Infra/router/password h"              | exit 5                       |
+    | S ":"      | "ssh-pass --pass op://Infra/router/password h"              | exit 5                       |
+    | "sub:" S   | "ssh-pass --pass op://Infra/router/password h"              | exit 5                       |
+    | ".:" S     | "ssh-pass --dry-run --pass op://Infra/router/password h"    | exit 5                       |
+    | C ":" S    | "ssh-pass --pass op://Infra/router/password h"              | connecting fake-ssh started  |
+```
+
+End-to-end with real OpenSSH (v0.3; NFR-11, NFR-12, NFR-14)
+```
+Scenario SC-202: A 1Password entry with real OpenSSH and the fake op (FR-209, FR-221, FR-226, BR-46, C-07)
+  Given the E2E client with fake-op on its PATH, whose items file gives op://E2E/admin/password the value "canary-7f3a9c", and an ssh-pass config file that holds only the rule match = "admin@localhost", entry = "op://E2E/admin/password"
+  When the operator runs "ssh-pass -p 2201 admin@localhost echo ok"
+  Then stdout = "ok\n", exit status = 0, the sshd-pw log has exactly one "Accepted password for admin", fake-op records exactly one "read" invocation, and the fake backend operation count = 0
+```
+
 ### Non-Functional Requirements
 - NFR-01 [Should]: Wrapper pre-exec overhead (process start to exec of the target, backend unlocked, no operator prompt) p95 <= 150 ms over 50 consecutive runs on the macOS development machine with the native Keychain backend.
 - NFR-02 [Should]: Askpass release latency without a host check (plain wrapper mode with `--pass`, or the default entry in mapping mode; process start to exit 0 after the release, backend unlocked, no access prompt) p95 <= 150 ms over 50 consecutive runs on the macOS development machine with the native Keychain backend.
 - NFR-03 [Must]: The canary check of SC-66 finds 0 occurrences outside releases.
-- NFR-04 [Must]: The fake-backend test suite passes on macOS and on Linux CI runners with network access disabled, with no native keychain or Secret Service configured and no SSH server running. The suite is every test not marked native (NFR-13), E2E (NFR-11, NFR-14) or Linux-only.
+- NFR-04 [Must] (changed in 3.0: no real `op`): The fake-backend test suite passes on macOS and on Linux CI runners with network access disabled, with no native keychain or Secret Service configured, no SSH server running and no real `op` reachable (NFR-20); the 1Password scenarios use the fake `op`. The suite is every test not marked native (NFR-13), E2E (NFR-11, NFR-14) or Linux-only.
 - NFR-05 [Must]: A release build (`cargo build --release` with default features) contains no fake backend. The fake backend exists only with the cargo feature `test-backend`. A release binary started with `SSH_PASS_TEST_BACKEND` set uses the native backend.
-- NFR-06 [Must]: All secret-store operations go through one backend interface with exactly one native implementation per platform and one fake implementation for tests.
+- NFR-06 [Must] (changed in 3.0): All secret-store operations go through one backend interface with exactly one native implementation per platform, one fake implementation for tests and one 1Password implementation (the same on both platforms), which supports reading only (FR-240).
 - NFR-07 [Must]: Prompt classification (BR-03) is tested on every pull request against committed prompt fixtures (SC-27). The fixtures are recorded by SC-85 in the nightly and pre-release job (NFR-14), from OpenSSH 8.4p1 and from the distribution's client, for password and keyboard-interactive authentication. They are committed as text files whose names include the client version. Until the first nightly run's fixtures are committed, only the spec-examples fixture is tested (A-19).
 - NFR-08 [Must]: Target platforms: macOS 14 or later on arm64 and x86_64; Linux on x86_64 and aarch64 with glibc 2.31 or later and a Secret Service provider.
 - NFR-09 [Must]: The crate builds with stable Rust, edition 2024, minimum supported Rust version 1.85, and produces one executable named `ssh-pass`.
-- NFR-10 [Must]: ssh-pass opens no IP network sockets (D-Bus Unix-domain sockets on Linux are permitted; other bus transports are refused by FR-74 and FR-116).
-- NFR-11 [Must]: On every pull request, Linux CI runs SC-78 to SC-83, SC-142, SC-143, SC-154, SC-155, SC-175 and SC-176 in the E2E environment with the distribution's OpenSSH client.
-- NFR-12 [Should]: Before each release, the E2E scenarios SC-78 to SC-83, SC-142, SC-143, SC-154, SC-155, SC-175 and SC-176 run on the macOS development machine, with the local OpenSSH 10.6p1 client against the E2E server container.
+- NFR-10 [Must] (changed in 3.0: scope): The ssh-pass process opens no IP network sockets (D-Bus Unix-domain sockets on Linux are permitted; other bus transports are refused by FR-74 and FR-116). The `op` children are separate programs whose network use is `op`'s own (C-22); ssh-pass passes them no socket (BR-46 b).
+- NFR-11 [Must] (changed in 3.0: adds SC-202): On every pull request, Linux CI runs SC-78 to SC-83, SC-142, SC-143, SC-154, SC-155, SC-175, SC-176 and SC-202 in the E2E environment with the distribution's OpenSSH client.
+- NFR-12 [Should] (changed in 3.0: adds SC-202 and the PATH rule of NFR-20): Before each release, the E2E scenarios SC-78 to SC-83, SC-142, SC-143, SC-154, SC-155, SC-175, SC-176 and SC-202 run on the macOS development machine, with the local OpenSSH 10.6p1 client against the E2E server container. The client is reached through a symbolic link in a sandbox directory, never by putting `/opt/homebrew/bin` (which also holds the real `op`, C-22) on the test `PATH` (NFR-20).
 - NFR-13 [Must]: Native-backend tests run in CI on every pull request: SC-64 and SC-86 on a macOS runner with a temporary default keychain; SC-65, SC-87 and SC-99 on a Linux runner under `dbus-run-session` with `gnome-keyring-daemon --unlock --components=secrets`.
-- NFR-14 [Must]: Nightly and before each release, Linux CI builds OpenSSH 8.4p1 from source and runs SC-78 to SC-85, SC-142, SC-143, SC-154, SC-155, SC-175 and SC-176 with it, and runs SC-85 with the distribution's client.
+- NFR-14 [Must] (changed in 3.0: adds SC-202): Nightly and before each release, Linux CI builds OpenSSH 8.4p1 from source and runs SC-78 to SC-85, SC-142, SC-143, SC-154, SC-155, SC-175, SC-176 and SC-202 with it, and runs SC-85 with the distribution's client.
 - NFR-15 [Must]: On every pull request, Linux CI on x86_64 and aarch64 runs the NFR-04 suite together with every Linux-only test (including SC-68, SC-75, SC-91, SC-92, SC-97, SC-98, SC-101 and the Linux row of SC-46), as a non-root user with network access disabled.
 - NFR-16 [Should] (the host check at the prompt is measured by NFR-17): Mapping-mode pre-exec overhead (process start to exec of `ssh`, including `ssh -V`, the config file and `ssh -G`; backend unlocked, no operator prompt) p95 <= 200 ms over 50 consecutive runs on the macOS development machine with the native Keychain backend, a config file of 100 rules of which only the last matches, and an OpenSSH client configuration without `Match exec` and without hostname canonicalisation.
 - NFR-17 [Should]: Askpass release latency with the host check (generic mode, and mapping mode with a matched rule; process start to exit 0 after the release, including the release-record lookup, the argument read and `ssh -G`) p95 <= 200 ms over 50 consecutive runs under the conditions of NFR-16.
 - NFR-18 [Should] (including the warning check of FR-171): `explain` run time (process start to exit 0) p95 <= 200 ms over 50 consecutive runs under the conditions of NFR-16, with no unlock dialog.
 - NFR-19 [Should] (A-44; budget of NFR-16): Pass-through pre-exec overhead (process start to exec of `ssh`, including `ssh -V`, the config file and `ssh -G`; no backend access) p95 <= 200 ms over 50 consecutive runs on the macOS development machine, with a config file of 100 rules of which none matches the destination and no `default`, and an OpenSSH client configuration without `Match exec` and without hostname canonicalisation.
+- NFR-20 [Must] (A-75; owner instruction 2026-12-13): Every automated test (unit, integration, harness self-test, E2E and native CI) starts every process with an environment whose `PATH` the test sets explicitly, after clearing the inherited environment, so that `op` resolves to the fake `op` or to nothing: 0 starts of a real `op`, and 0 accesses to the operator's keychain or 1Password, per test run. A test that needs a program from a directory that also holds a real `op` (Homebrew's `ssh` in `/opt/homebrew/bin` on the development Mac, NFR-12) reaches it through a symbolic link in a sandbox directory and never puts that directory on `PATH`.
+- NFR-21 [Must] (A-75; extended in the audit pass): Every `PATH` value that a test, the sandbox, a test helper (`ssh-runner --set PATH=`, a direct `Command::env("PATH", ...)`) or the E2E harness gives to a process is checked by the test harness before that process starts: every directory on it that holds an entry named `op` lies inside the test's own sandbox directory. Otherwise the test fails without starting the process (SC-201).
+- NFR-22 [Must] (A-73, A-74; changed to [Must] in the audit pass, to be confirmed at Gate A): Operator demonstration on the owner's Mac (macOS, the real `op` 2.x, the 1Password desktop app with the CLI integration on, a dedicated 1Password test item that holds the password of the E2E user `admin`, the E2E server container), run before Gate C of v0.3 and recorded in the release checklist. It records: (1) `ssh-pass --pass <reference of the test item> -p 2201 admin@localhost true` exits 0 and the sshd-pw log has exactly one "Accepted password for admin"; (2) the number of authorisation prompts for two consecutive runs of (1) from the same terminal tab within 10 minutes, and for one run from a new tab; (3) with the prompt dismissed: the abort line `1Password read failed: ...` with `op`'s text, ssh ended by SIGTERM, and no "Failed password" line in the sshd-pw log; (4) with 1Password locked and the unlock dismissed: the abort line; (5) during the read no text from `op` appears on the terminal and `op` consumes no typed input (A-64); (6) a run without a controlling terminal, as a Git GUI application starts it through `GIT_SSH_COMMAND='ssh-pass --ssh'`, with these actions per outcome: (6a) a prompt appears and the read succeeds: recorded in A-73, no change; (6b) the read fails at once with an `op` error: A-73 and the README section of BR-48 state that 1Password entries need a terminal context, not release-blocking; (6c) no prompt and the read ends at the read timeout: same as (6b), and the README names the 60 s wait; (6d) `op` writes to or reads from a terminal: counts as a failure of (5); (7) `explain` and `--dry-run` with the reference cause no authorisation prompt; (8) the first line of `op --version` has the form of BR-45 b (A-60); (9) the measurement of NFR-23; (10) with `OP_FORMAT=json` and with `OP_DEBUG=true` in the environment, `op read --no-newline <reference>` writes the same stdout bytes as without them (A-63, C-27). A failure of (1), (3), (5), (7) or (8) blocks the v0.3 release (item 8 added in the audit pass, A-74). A changed stdout in (10) goes to the owner before the release, who decides whether BR-47 removes that variable. The observations update A-60, A-63, A-64 and A-73.
+- NFR-23 [Should]: Wrapper pre-exec overhead with a 1Password entry (process start to exec of `ssh`, plain wrapper mode with `--pass <reference>`, including the `op` lookup and `op --version`) p95 <= 300 ms over 50 consecutive runs on the macOS development machine with the real `op` 2.x, measured by the operator during NFR-22 (`op --version` reads no item and causes no prompt; this run is not an automated test, NFR-20).
+- NFR-24 [Must] (A-75; audit pass, existing mechanism): Every test that can reach a native backend (the native keychain or a Secret Service) is in `tests/native_keychain.rs` or `tests/native_secret_service.rs`, is limited to its platform with `#[cfg(target_os)]`, is `#[ignore]`, and refuses to run, before any keychain or Secret Service call, unless `SSH_PASS_NATIVE_TESTS=1` (environment gate EG-2; on macOS `KeychainGuard`, which also works on a temporary default keychain and restores the previous default afterwards). Only the CI workflow `native.yml` sets the variable (NFR-13). SC-205.
+- NFR-25 [Must] (A-75; audit pass): Every test that starts ssh-pass starts a `test-backend` build with `SSH_PASS_TEST_BACKEND` naming the test's own state file; the harness confirms before the first start that the executable under test holds the fake backend selector and fails the test otherwise, so a build without the fake backend (README developer note) never reaches the keychain from a test. SC-205.
 
 ### Verification
 | Requirement | Method |
@@ -2455,7 +3122,7 @@ Scenario SC-176: Pass-through with real OpenSSH (FR-188, FR-189, FR-191, FR-192,
 | FR-19 | test (unit, table-driven): SC-27 with NFR-07 fixtures |
 | FR-20 | test (fake): SC-46 to SC-48, SC-74, SC-75; test (E2E): SC-82 |
 | FR-21 to FR-24, FR-30, FR-58, FR-66, FR-105 to FR-107 | test (fake): SC-28 to SC-36, SC-49, SC-69, SC-72 (FR-105), SC-76, SC-90; test (E2E): SC-78 to SC-81, SC-83 |
-| FR-25 to FR-29, FR-183, FR-51, FR-53, FR-68, FR-101, FR-102, FR-109, BR-21 | test (fake + pty harness): SC-01, SC-37 to SC-45, SC-93, SC-94; test (unit): display form of BR-21 a to f, including a kept LF |
+| FR-25 to FR-29, FR-183, FR-51, FR-53, FR-68, FR-101, FR-102, FR-109, BR-21 | test (fake + pty harness): SC-01, SC-37 to SC-45, SC-93, SC-94; test (unit): display form of BR-21 a to f, including a kept LF; (3.1) test (unit): SC-207, SC-208 (BR-21 i, j); test (fake): SC-93 (rows for i and j), SC-209 |
 | FR-73, FR-78, FR-82, FR-83 | test (pty harness, Linux): SC-91; test (unit, both platforms): line reader accepts 1023 bytes, refuses 1024 bytes, and discards the rest of a refused line but not the following line |
 | FR-31 to FR-38, FR-42, FR-63, FR-64, FR-110 to FR-112, FR-177, FR-178 | test (fake + pty harness): SC-50 to SC-63; test (native CI): SC-64, SC-65 |
 | FR-113 to FR-115 (E-49) | test (fake): SC-109; test (unit): argument parsing of `add`, `set`, `rm` without an entry name |
@@ -2473,7 +3140,7 @@ Scenario SC-176: Pass-through with real OpenSSH (FR-188, FR-189, FR-191, FR-192,
 | FR-88, FR-95, FR-96 (E-45) | test (unit (design)): SC-104 (FR-88 path); inspection (FR-86 path: the abort is chosen before the release starts) |
 | FR-89, FR-98, FR-108 (E-46) | test (unit (design)): SC-105 |
 | FR-93 (E-48) | test (fake): SC-107 |
-| FR-94 | test (fake): SC-108; inspection: R is signalled only while it is the parent process, through the pidfd of DN-05 where one exists |
+| FR-94, E-38 (3.1 order) | test (fake): SC-108; test (unit): SC-206, SC-212 (SIGTERM to R only after the zeroing, 3.1); inspection: R is signalled only while it is the parent process, through the pidfd of DN-05 where one exists |
 | FR-76 | test (Linux): SC-101; inspection: every signal-registered secret buffer is submitted for locking (DN-08) |
 | FR-77 | test (Linux): SC-98 |
 | FR-71, FR-72, FR-80, FR-81 | test (pty harness): SC-89 (`add`/`set`, all four handled signals), SC-102 (terminal delegation: FR-71, FR-80); test (fake): SC-108 (release state, SIGTERM: FR-72, FR-80, FR-81); test (unit): exit status 128 + signal number and BR-20 c line per handled signal. The other three signals in the release state: inspection |
@@ -2522,6 +3189,24 @@ Scenario SC-176: Pass-through with real OpenSSH (FR-188, FR-189, FR-191, FR-192,
 | NFR-16 to NFR-19 | analysis (benchmark script, 50 runs, p95 reported) |
 | DN-05, DN-06 (design checks, not requirements) | test (design-level, Linux, run manually with `--ignored`; needs strace and ptrace permission; not run in CI): the strace checks described in DN-05 and DN-06 |
 | NFR-12 | demonstration (release checklist run) |
+| FR-208 to FR-212, BR-42 to BR-44 (revision 3.0) | test (unit): SC-177 (grammar), SC-199 (binding data); test (fake): SC-179, SC-180, SC-188, SC-189, SC-198 |
+| FR-213 to FR-215, BR-28 f, g (reference rows), BR-38 (reference rows), E-57 (changed), E-72 | test (fake): SC-07, SC-178, SC-190 |
+| FR-216 to FR-220, BR-45, BR-14 (3.0 note), BR-40 e (3.0), E-73, E-74 | test (fake): SC-179, SC-191, SC-192; (3.1) test (unit): SC-211 (BR-45 a, E-73); test (fake): SC-214 |
+| BR-35 items 7a and 5a, BR-36 items 7 and 8 (3.0 values) | test (fake): SC-192, SC-193 |
+| FR-221 to FR-224, FR-226 to FR-232, FR-235, BR-24 (3.0), BR-46, BR-47, E-75 to E-78 | test (fake): SC-180 to SC-187, SC-196, SC-197, SC-198; test (E2E): SC-202; (3.1) test (unit): SC-210 (BR-46 a, E-75); test (fake): SC-213 |
+| FR-225 (no transient copy) | test (unit (design)): SC-67 for the buffer type + inspection: the `op read` stdout is read straight into the signal-registered secret buffer type, and every error path zeroes it; the security inspection records that the A-18 window does not apply to 1Password entries |
+| FR-233, FR-234, FR-246 (3.1), E-79 | test (fake): SC-182 (2 MiB row), SC-184, SC-185 (four signals), SC-191 (`op --version` timeout row), `op_is_gone_before_the_sigterm_reaches_ssh` (`tests/op_read_signals.rs`; FR-234: `op` reaped before R receives SIGTERM); test (unit): SC-206 (FR-246, FR-234 with an op child), SC-212 (FR-246 without an op child); inspection (changed in 3.1): the signal handler of the release state zeroes the registered buffers, then sends SIGKILL to the recorded `op` child and waits for it, then performs the remaining steps of DN-10 |
+| FR-236 to FR-240, E-80 | test (fake): SC-194, SC-195, SC-203 |
+| FR-241 | test (fake): SC-200 |
+| FR-242, BR-48 | inspection: the README covers points a. to g. of BR-48 |
+| NFR-24, NFR-25 | test (harness self-test): SC-205; inspection: `native.yml` is the only workflow that sets `SSH_PASS_NATIVE_TESTS` |
+| FR-243 to FR-245 (audit-pass splits), E-81, A-77, A-78 | test (fake): SC-180, SC-182 (FR-243), SC-183 (FR-244: kill row; FR-245: mode 0644 row), SC-184 (HOLD row, A-78), SC-204 (E-81) |
+| NFR-20, NFR-21 | test (harness self-test): SC-201; inspection: every test, test helper and CI job that starts a process sets `PATH` through the sandbox (or the E2E harness) after clearing the environment, and no CI image installs `op` |
+| NFR-22 | demonstration (operator run on the owner's Mac, recorded in the release checklist) |
+| NFR-23 | analysis (operator benchmark during NFR-22, 50 runs, p95 reported) |
+| C-23 to C-27 | inspection (documentation reading, 2026-12-13); demonstration: NFR-22 items 2, 5, 6 and 8 for the unverified points of C-26 |
+
+Safety rule for every automated test (revision 3.0; owner instruction 2026-12-13; NFR-20, NFR-21, A-75): the real `op` is installed on the development Mac at `/opt/homebrew/bin/op`, next to Homebrew's OpenSSH. Every automated test runs with a `PATH` that the test sets explicitly and that cannot reach a real `op`: the sandbox's `bin/` (with the fake `op`, or without any `op` for the "no op on PATH" rows) followed only by system directories that hold no `op` (`/usr/bin`, `/bin`), checked by the PATH guard (SC-201, NFR-21) before anything starts, for every PATH a test sets, including `ssh-runner --set PATH=` and a direct `Command::env("PATH", ...)`. `/opt/homebrew/bin` is never on a test `PATH`; the E2E run on macOS (NFR-12) links Homebrew's `ssh` into a sandbox directory instead. No automated test touches the operator's keychain or the real 1Password vault: tests run only in `test-backend` builds with the fake backend (`SSH_PASS_TEST_BACKEND`) and the fake `op`; the native-backend tests (NFR-13) are `#[ignore]`, platform-limited and refuse to run without `SSH_PASS_NATIVE_TESTS=1`, which only `native.yml` sets, on CI runners with a temporary keychain or a throwaway Secret Service collection (NFR-24); every other test starts a `test-backend` build that the harness has confirmed (NFR-25). The real `op` is used only by the operator in the demonstration of NFR-22 and the measurement of NFR-23.
 
 ### Design notes (informative)
 These notes record mechanisms chosen while specifying the behaviour above. They are not requirements; the design may replace them as long as the referenced BR/FR behaviour holds and the tests that locate records (DN-04) are updated with it.
@@ -2534,20 +3219,22 @@ These notes record mechanisms chosen while specifying the behaviour above. They 
 - DN-07 (FR-48, FR-75): the core-dump limit is the soft `RLIMIT_CORE` set to 0 with `setrlimit`. On Linux, `prctl(PR_SET_DUMPABLE, 0)` additionally makes the process non-dumpable, which blocks ptrace attach and reads of `/proc/<pid>/mem` by non-root processes of the same user. macOS: no counterpart is set in v0.1; FR-75 applies to Linux only. Both are set at the start of every askpass invocation and in `add`/`set` before the first input byte. In askpass mode a failure of either call is kept until the prompt is classified (BR-03) and the binding is decided (BR-04), and is then handled per FR-86 (abort for a password prompt from the bound ssh process, E-42) or FR-87 (exit 1 for every other prompt, E-44).
 - DN-08 (FR-76, FR-77): the signal-registered secret buffers are fixed 1024-byte heap buffers, each locked with `mlock` when allocated. Any `mlock` error (for example a low `RLIMIT_MEMLOCK`) is ignored. There is no `munlock`: a locked page can be shared with another live buffer, and the process is short-lived.
 - DN-09 (FR-79, Linux): the Secret Service has no atomic create-only operation (the `replace` flag only replaces an item with identical attributes; without it a second item is created). `add` therefore searches first, creates the item, searches again, and if any other item of the entry exists, deletes the item it just created and reports "entry exists" (exit 7). Of two racing calls both can withdraw, so both exit 7; one never overwrites the other. macOS: `add` relies on the Keychain to refuse a duplicate item (`errSecDuplicateItem`); that this also holds between concurrent calls is assumption A-20.
-- DN-10 (BR-20): handlers are installed with `sigaction` and each previous action is saved; if the previous action was `SIG_IGN`, it is put back before the setup returns, and no handler stays installed for that signal. The handler blocks all signals while it runs; in BR-22 a it first sends SIGTERM to R, through the pidfd of DN-05 where one exists and otherwise with `kill`, and only while `getppid()` equals R (FR-94). It then zeroes the registered buffers, restores the ECHO flag, writes the BR-20 c line with one `write` and ends the process with `_exit` (SIGINT: 130 in BR-22 a and b, FR-72; 1 in BR-22 c, FR-90). Leaving the protected state reinstalls the saved actions. The abort blocks the four signals with `pthread_sigmask` before BR-13 a; its final `exit` discards any held signal (FR-93).
+- DN-10 (BR-20): handlers are installed with `sigaction` and each previous action is saved; if the previous action was `SIG_IGN`, it is put back before the setup returns, and no handler stays installed for that signal. The handler blocks all signals while it runs. Changed in 3.1 (FR-246): it first zeroes the registered buffers; in BR-22 a it then ends a recorded `op read` child (DN-17) and then sends SIGTERM to R, through the pidfd of DN-05 where one exists and otherwise with `kill`, and only while `getppid()` equals R (FR-94). It then restores the ECHO flag, writes the BR-20 c line with one `write` and ends the process with `_exit` (SIGINT: 130 in BR-22 a and b, FR-72; 1 in BR-22 c, FR-90). Leaving the protected state reinstalls the saved actions. The abort blocks the four signals with `pthread_sigmask` before BR-13 a; its final `exit` discards any held signal (FR-93).
 
 - DN-11 (BR-33; verified 2026-12-11): Linux: read `/proc/<pid>/cmdline` until end of file and split it at NUL bytes; the last argument ends with a NUL. The file has mode 0444 and no ptrace-access check (`fs/proc/base.c` `get_mm_cmdline`), so the arguments of a non-dumpable process of the same user are readable; the content is empty for a process without memory (zombie). The `hidepid` mount option hides only processes of other users. macOS: `sysctl` `{CTL_KERN, KERN_PROCARGS2, pid}` with a buffer of `KERN_ARGMAX` bytes. Layout: an `int` argc; the executable path with its NUL; NUL padding; argc NUL-terminated argument strings; then environment strings (xnu `bsd/kern/kern_sysctl.c` `sysctl_procargsx`; observed on the development machine: an empty argument is a single NUL, and a process of another user or a missing PID gives `EINVAL`). The parser skips the executable path and the padding up to the first non-NUL byte, which is argv[0] (the argv[0] of ssh is never empty), then takes argc strings; fewer strings than argc is unreadable. On both platforms `getppid()` is compared with R after the read.
-- DN-12 (BR-34; format version `2` added in 2.1, A-54): encoding of `SSH_PASS_BINDING`: the format version, `2` when at least one rule of the binding data is a CIDR rule (BR-39) and `1` otherwise, then one record per rule (in mapping mode the rules up to and including the matched rule): LF, the entry name, TAB, the pattern. Entry names contain no TAB or LF (BR-02) and patterns no control character (BR-28 f), so the encoding is unambiguous. A value that does not start with `1` or `2`, a version `1` value with a pattern whose host part contains `/`, a record without TAB, an entry name that violates BR-02 or a pattern that violates BR-28 f cannot be parsed. Every pattern and entry name also occurs in the config file, which is at most 65536 bytes (TOML escapes never decode to more bytes than their source), so the value is at most 65536 + 2 x 1000 + 1 bytes, below the Linux limit of 131072 bytes for one environment string. A CIDR rule is written as its unchanged `match` value; the parser applies BR-39 a and b to it, as BR-28 f does. A version `2` value without a CIDR rule is accepted (the wrapper never writes one).
+- DN-12 (BR-34; format version `2` added in 2.1, A-54): encoding of `SSH_PASS_BINDING`: the format version, `2` when at least one rule of the binding data is a CIDR rule (BR-39) and `1` otherwise, then one record per rule (in mapping mode the rules up to and including the matched rule): LF, the entry name, TAB, the pattern. Entry names contain no TAB or LF (BR-02) and patterns no control character (BR-28 f), so the encoding is unambiguous. A value that does not start with `1` or `2`, a version `1` value with a pattern whose host part contains `/`, a record without TAB, an entry name that violates BR-42 (changed in 3.0; was BR-02) or a pattern that violates BR-28 f cannot be parsed. A 1Password reference (BR-43) holds no TAB, no LF and no other control character, so it travels in either format version unchanged; no new version is needed, because an askpass of 2.1 rejects a record with a reference as unparsable (fail closed, A-76). Every pattern and entry name also occurs in the config file, which is at most 65536 bytes (TOML escapes never decode to more bytes than their source), so the value is at most 65536 + 2 x 1000 + 1 bytes, below the Linux limit of 131072 bytes for one environment string. A CIDR rule is written as its unchanged `match` value; the parser applies BR-39 a and b to it, as BR-28 f does. A version `2` value without a CIDR rule is accepted (the wrapper never writes one).
 - DN-13 (BR-27): start the child with stdin opened on `/dev/null` and stdout and stderr on pipes that are read concurrently (poll) until end of file or the 5 s deadline, so that a full pipe cannot block the child; at the deadline send SIGKILL and reap the child. Keep at most 1 MiB + 1 byte of stdout and the first 4 KiB of stderr. In askpass mode the child is started after the classification and BR-04 a to f, before the release state (BR-22 a), while no secret is in memory (FR-148).
 - DN-14 (FR-169, FR-164): the Rust standard library runtime connects closed descriptors 0 to 2 to `/dev/null` before `main` on Linux and macOS and ignores SIGPIPE in ssh-pass, so a debug line written to a closed pipe returns EPIPE instead of ending the process; `std::process::Command` restores the default SIGPIPE disposition in the exec'd target. Both are behaviours of the standard library that SC-150 checks at run time; if a toolchain changes them, ssh-pass does both itself.
 - DN-15 (BR-28 a to c): open the config path with `O_RDONLY | O_NONBLOCK | O_CLOEXEC` (no `O_NOFOLLOW`, symbolic links are followed), take `fstat` of the returned descriptor for the checks of BR-28 b, and read at most 65537 bytes from the same descriptor. `ENOENT` from the open is BR-28 a. The non-blocking open keeps a FIFO at the path from blocking ssh-pass; `fstat` then reports it as not a regular file.
 - DN-16 (BR-39): parse the address before `/` with `std::net::Ipv4Addr` or `std::net::Ipv6Addr` (`FromStr`), which accept neither a zone index nor brackets, and the prefix length only after checking that it consists of 1 to 3 digits without a leading zero (Rust's integer parser alone also accepts a leading `+`); then compare as `u32` or `u128` with the mask of the prefix length. The same parser classifies the `ssh -G` hostname (BR-39 c) and, in askpass mode, decides whether a rule of the binding data is a CIDR rule, which sets the format version of DN-12 on the wrapper side and is rejected in version `1` data on the askpass side. SC-168 and SC-169 pin the leading-zero, zone, bracket and `::ffff:` rows, so a parser that differs from BR-39 fails these tests.
+- DN-17 (BR-45, BR-46, FR-225, FR-233, FR-234; revision 3.0): find `op` by splitting `PATH` with `std::env::split_paths`, skipping every element for which `Path::is_absolute` is false (the empty element included), and taking the first `<element>/op` that is a regular file (changed in 3.1, BR-45 a); FR-10 and FR-170 keep their own lookup of the target command. Start each `op` child with `std::process::Command`: `env_clear` followed by the filtered variables of BR-47, stdin `Stdio::null()`, stdout and stderr `Stdio::piped()`; the standard library opens its descriptors with close-on-exec, so no other descriptor reaches the child. Read both pipes with `poll` until both reach end of file and the child has exited, or until the deadline (5 s for `--version`, 60 s for `read`); at the deadline send SIGKILL and `waitpid`: for `op --version` to its own process group (as `preflight::kill_group` does for `ssh -V`), for `op read` to the `op` PID only (A-78), followed by `waitpid` with `WNOHANG` every 10 ms for at most 2000 ms. Read the `op read` stdout straight into the 1024-byte signal-registered secret buffer of DN-08, then try to read one more byte into a 1-byte buffer that is zeroed at once: if that read returns a byte, the output is too large (FR-227). Keep the first 4096 bytes of stderr in an ordinary buffer and discard the rest. Before the release state starts the child, store its PID where the signal handler of DN-10 can read it; the handler sends SIGKILL to that PID and polls `waitpid` with `WNOHANG` every 10 ms for at most 2000 ms (`kill`, `waitpid` and `nanosleep` are async-signal-safe) after it has zeroed the registered buffers and before it sends SIGTERM to R (changed in 3.1; DN-10, FR-246). Version text: take stdout up to the first LF and match `^[0-9]+\.[0-9]+\.[0-9]+` with the major part parsed as a decimal integer.
+- DN-18 (BR-21 i, j; revision 3.1): `display_safe` checks each character against a sorted, fixed table of the code-point ranges of BR-21 i and j (Unicode 17.0, taken from `DerivedGeneralCategory.txt`) before it keeps the character; the Rust standard library has no general-category query (only `char::is_control`, which is Cc) and no crate is added. The table shall be checked by SC-207 and SC-208, which test every code point of BR-21 i and j and the code points directly below and above every range against a list kept in the test, independent of the table.
 
 ### Out of Scope
 - [Won't, v0.2] An option or environment variable that changes the config file location - the fixed location of BR-25 suffices (A-37).
 - [Won't, v0.2] OpenSSH-style conditions in rules (`Match`, negation `!`, pattern lists) - an earlier rule gives the exception, first match wins (A-33).
 - [Won't, v0.2] Rules on the port, on the alias typed on the command line or on `HostKeyAlias` - the destination is user and hostname only (A-34).
-- [Won't, v0.2] A backend per rule - deferred to the v0.3 entry URIs (item 13).
+- [Won't, v0.2; for 1Password in scope since v0.3] A backend per rule - since 3.0 a rule's `entry` (and `default`) can be a 1Password reference, which selects the 1Password backend for that rule (FR-209, FR-210, BR-44); other backends per rule stay out with the rest of item 13.
 - [Won't, v0.2] Shell completion of hosts from the config file - nice-to-have with item 16.
 - [Won't, v0.2] `explain` for a generic-mode command (which hosts a command would reach) - `--dry-run` lists the binding rules instead (A-37).
 - [Won't, v0.2] A host check in plain wrapper mode with `--pass`, and for the default entry in mapping mode - the destination is the one the operator gave, and the default entry is unbound by design (A-05, A-31, A-42).
@@ -2559,8 +3246,20 @@ These notes record mechanisms chosen while specifying the behaviour above. They 
 - [Won't, v0.2] Dispatch on argv[0] (ssh-pass installed or linked under the name `ssh`) - the shell function with `--ssh` covers this use (A-48).
 - [Won't, v0.2] Matching a CIDR rule against the addresses a name resolves to - a CIDR rule matches only the numeric address that `ssh -G` prints (A-52); ssh-pass performs no name lookups (NFR-10).
 - [Won't, v0.2] IPv6 zone indexes in CIDR rules, and IPv4-mapped IPv6 addresses matching IPv4 ranges - A-52.
-- [Won't, v0.2] Exec-adapter backends `pass`/gopass, Bitwarden (`rbw`), 1Password (`op read`), KeePassXC (`keepassxc-cli`) selected by entry URI scheme (item 13) - deferred to v0.3. BR-02 rejects `:` in names to keep this syntax free.
-- [Won't, v0.2] Answering OTP prompts (`Verification code:`) from `op` or `pass otp` (item 14) - deferred to v0.3; v0.1 delegates them to the operator.
+- [Won't, v0.3] Exec-adapter backends `pass`/gopass, Bitwarden (`rbw`) and KeePassXC (`keepassxc-cli`), the rest of item 13 - not scheduled; v0.3 brings only the 1Password part of item 13 (A-56). BR-02 keeps rejecting `:`, so URI-style names such as `pass:...` stay free for them.
+- [Won't, v0.3] Answering OTP prompts (`Verification code:`) from `op` or `pass otp` (item 14) - not scheduled; such prompts stay delegated to the operator, and BR-43 refuses `?attribute=otp` in a reference (A-57).
+- [Won't, v0.3] Creating, changing, deleting or listing 1Password items (`add`, `set`, `rm` with a reference; references in `ls`) - ssh-pass only reads 1Password (A-56, A-68); 1Password's own tools manage items. `ls` scope decided, Q40 (A-66).
+- [Won't, v0.3] Reading the 1Password item at pre-flight, in `explain` or with `--dry-run` - one vault access and at most one authorisation prompt per connection; decided, Q39 (A-59).
+- [Won't, v0.3] The full `op` reference grammar: query parameters (`?attribute=`, `?attr=`, `?ssh-format=`), `$VAR` expansion, names with characters outside BR-43 other than through their IDs, and case-insensitive comparison - A-57.
+- [Won't, v0.3] A config key, option or environment variable that names the `op` program or adds `op` arguments - `op` is found through the absolute elements of `PATH` (BR-45 a, BR-46 a; changed in 3.1).
+- [Won't, 3.1] Passing the `op` path that the wrapper pre-flight checked on to askpass mode, so that both use the same `op` (finding F4) - accepted by the owner on 2026-12-13 (A-81).
+- [Won't, 3.1] Making visible characters outside BR-21 c to e, i and j that render invisibly or look like other characters (combining marks, variation selectors, space separators such as U+3000, U+3164 HANGUL FILLER, homoglyphs) - BR-21 covers characters that move, reorder, hide or break text (A-80).
+- [Won't, v0.3] A 1Password SDK, the Connect API or any network access by ssh-pass itself - C-22, NFR-10.
+- [Won't, v0.3] Sorting `op` failures into "not found", "locked" and "unavailable" (exit 3 or 4, E-15 to E-17 for a 1Password entry) - `op` documents neither its exit statuses nor its messages (C-25, A-61).
+- [Won't, v0.3] Keeping a 1Password secret between prompts or connections - every release runs `op read` anew; caching inside `op` is `op`'s own (C-27).
+- [Won't, v0.3] `op run`, `op inject` and the 1Password SSH agent - SSH key handling is a non-goal; ssh-pass supplies passwords only.
+- [Won't, v0.3] A read timeout per rule or per entry - one fixed read timeout (A-62).
+- [Won't, v0.3] A demonstration of the 1Password desktop-app integration on Linux - the real `op` is demonstrated on the owner's Mac only (A-71).
 - [Won't, v0.2] Unlock gating with Touch ID / user presence (item 15) - nice-to-have, unscheduled.
 - [Won't, v0.2] Shell completions for fish, zsh, bash (item 16) - nice-to-have, unscheduled.
 - [Won't, v0.2] Audit log of host, entry, timestamp and result (item 17) - nice-to-have, unscheduled.
@@ -2577,12 +3276,12 @@ These notes record mechanisms chosen while specifying the behaviour above. They 
 - A command that prints a stored secret (`get`, `show`) - not provided, so that ssh-pass is not a general secret-dump tool; the OS keychain tools already offer this.
 - Answering key passphrases, FIDO PINs, host-key confirmations and password-change prompts (`New password:`) - always delegated to the operator.
 - Checking the version of an `ssh` that a wrapped command selects itself (`rsync -e`, `GIT_SSH_COMMAND`) - only the `ssh` found through `PATH` is checked.
-- Protection against malicious code running as the same OS user - outside the v0.1 and v0.2 threat model (decisions A-02, A-38; residual risk documented there).
+- Protection against malicious code running as the same OS user - outside the v0.1 to v0.3 threat model (decisions A-02, A-38, A-69; residual risk documented there).
 - Zeroing memory inside OS libraries (Security.framework, libsecret, D-Bus) - out of reach of ssh-pass's own code (FR-47).
-- Automated tests of interactive unlock dialogs - verified by demonstration only (FR-41, FR-65).
-- Renaming entries, import and export of entries - not needed for v0.1 or v0.2.
+- Automated tests of interactive unlock dialogs and of 1Password authorisation prompts - verified by demonstration only (FR-41, FR-65, NFR-22); automated tests never start a real `op` (NFR-20).
+- Renaming entries, import and export of entries, and copying entries between the native backend and 1Password - not needed for v0.1 to v0.3.
 
 ### Open Questions
 None.
 
-History: Q1-Q9 (v0.1) were answered on 2026-12-11 (all defaults accepted) and are recorded as decisions A-02 to A-10. Q10-Q25 (v0.2) were answered on 2026-12-11 (all proposed defaults accepted) and are recorded as decisions A-22 to A-37. Q31-Q38 (revision 2.1: no-destination invocations, pass-through environment, version check, proxy form, skipping `ssh -G` without rules, host bits, numeric address forms, `/` in `match`) were answered by the owner on 2026-12-12 and are recorded, with the owner's feature decisions of the same day, as A-44 to A-55; C-21 was observed with the 10.6p1 client the same day. Revision 2.1 stays `draft` until Gate A. After the audit of revision 2.0 the owner accepted A-38 to A-41 as Q26 to Q29, decided F-04 as Q30 (host check in mapping mode, A-42) and decided F-01 (wildcard caveat: warn and document, A-38 h). C-07 and C-08 were checked against the OpenSSH 10.6p1 and 8.4p1 sources, and C-17 to C-20 for revision 2.0; the E2E suites (NFR-11, NFR-14) re-check them at run time. The gnome-keyring behaviour without a prompter (SC-87) is accepted with its fallback (A-17). Revision 2.0 passed the requirements audit and was approved by the owner at Gate A on 2026-12-11.
+History: Q1-Q9 (v0.1) were answered on 2026-12-11 (all defaults accepted) and are recorded as decisions A-02 to A-10. Q10-Q25 (v0.2) were answered on 2026-12-11 (all proposed defaults accepted) and are recorded as decisions A-22 to A-37. Q31-Q38 (revision 2.1: no-destination invocations, pass-through environment, version check, proxy form, skipping `ssh -G` without rules, host bits, numeric address forms, `/` in `match`) were answered by the owner on 2026-12-12 and are recorded, with the owner's feature decisions of the same day, as A-44 to A-55; C-21 was observed with the 10.6p1 client the same day. Revision 2.1 stays `draft` until Gate A. After the audit of revision 2.0 the owner accepted A-38 to A-41 as Q26 to Q29, decided F-04 as Q30 (host check in mapping mode, A-42) and decided F-01 (wildcard caveat: warn and document, A-38 h). C-07 and C-08 were checked against the OpenSSH 10.6p1 and 8.4p1 sources, and C-17 to C-20 for revision 2.0; the E2E suites (NFR-11, NFR-14) re-check them at run time. The gnome-keyring behaviour without a prompter (SC-87) is accepted with its fallback (A-17). Revision 2.0 passed the requirements audit and was approved by the owner at Gate A on 2026-12-11. Revision 3.0 (2026-12-13) extends the approved 2.1 with the v0.3 1Password backend from the orchestrator brief and the `op` research; Q39 to Q47 (revision 3.0: pre-flight scope, `ls` scope, `op` environment, read timeout, exit status for an unavailable `op`, crate version, session of the `op` child, minimum `op` version, timing of the operator demonstration) were answered by the owner on 2026-12-13, every proposed default accepted, and are recorded as A-59, A-60, A-62 to A-67 and A-74. Revision 3.0 was approved by the owner at Gate A on 2026-12-13 (status ready). Revision 3.1 (2026-12-13) applies the owner's Gate C input on findings F1 to F3 of the v0.3 security inspection (F4 accepted unchanged); Q48 and Q49 (shown form of format characters; U+2028 and U+2029) were answered by the owner at Gate A on 2026-12-13, both proposed defaults accepted, and are recorded as A-80. Revision 3.1, with the audit fixes M2 to M5 and m6 to m8 applied, was approved by the owner at Gate A on 2026-12-13 (status ready). TAB and LF are not affected by BR-21 i and j (they are Cc), so no question is needed for them. Clarification 3.0 (implementation V3-T5, 2026-12-13): C-28 added and the SC-191 row with a mode 0755 file without a `#!` line annotated as Linux-only with the macOS expected cause. The clarification records platform behaviour found while implementing; it changes no required behaviour (exit codes and abort rules are unchanged), so no new Gate A is needed. The version stayed 3.0 for that clarification.

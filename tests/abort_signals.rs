@@ -13,7 +13,7 @@ use std::path::Path;
 
 use abort_support::assert_ended_by_signal;
 use common::Sandbox;
-use support::{PASSWORD_PROMPT, only_child_of, wait_until, wrapper};
+use support::{PASSWORD_PROMPT, default_dispositions, only_child_of, wait_until, wrapper};
 
 /// Sends `signal` to the askpass process of the fake ssh that recorded its PID in `records`.
 /// Returns kill's result.
@@ -36,6 +36,7 @@ fn a_signal_during_the_abort_does_not_stop_sigkill_from_reaching_ssh() {
     let prompts = format!("{PASSWORD_PROMPT}\n{PASSWORD_PROMPT}");
     let mut cmd = wrapper(&sandbox, "router", &prompts);
     cmd.env("FAKE_SSH_SIGTERM", "catch");
+    default_dispositions(&mut cmd);
     let arrival = sandbox.records_dir().join("sigterm_arrival");
     let records = sandbox.records_dir();
     // The record file exists from the start; it holds a line once SIGTERM has arrived.
@@ -59,6 +60,7 @@ fn sigterm_while_the_backend_read_is_pending_ends_ssh_and_exits_143() {
     sandbox.fake_store().configure().block_read().save();
     let mut cmd = wrapper(&sandbox, "router", PASSWORD_PROMPT);
     cmd.env("FAKE_SSH_SIGTERM", "catch");
+    default_dispositions(&mut cmd);
     let store = sandbox.fake_store();
     let records = sandbox.records_dir();
     let watcher = std::thread::spawn(move || {

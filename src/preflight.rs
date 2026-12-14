@@ -1,5 +1,6 @@
-//! Wrapper pre-flight (BR-14 steps 2 and 3): the OpenSSH version check (FR-07, BR-08) and the
-//! entry-existence check (FR-08). Nothing here reads a secret.
+//! Wrapper pre-flight (BR-14 steps 2 and 5): the OpenSSH version check (FR-07, BR-08), the
+//! entry-existence check (FR-08) and the availability check of a 1Password entry (BR-45).
+//! Nothing here reads a secret.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -11,9 +12,14 @@ use crate::backend::{Backend, EntryName};
 use crate::error::{Failure, code};
 use crate::selfpath::is_executable_file;
 
+mod checked;
+mod op;
 mod plan;
 mod probe;
 
+pub use checked::Checked;
+pub use op::OpCheck;
+use op::check_op;
 #[cfg(test)]
 pub(crate) use plan::HostCheck;
 pub use plan::{Choice, Plan, Purpose, Route, Trace};

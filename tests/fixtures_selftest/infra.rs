@@ -81,6 +81,8 @@ fn sandbox_environment_contains_exactly_the_documented_variables() {
     keys.sort();
     let mut expected = vec![
         "FAKE_GIT_RECORD_DIR",
+        "FAKE_OP_RECORD_DIR",
+        "FAKE_OP_TABLE_FILE",
         "FAKE_ORIG_ASKPASS_RECORD_DIR",
         "FAKE_SCP_RECORD_DIR",
         "FAKE_SSH_CHILD_RECORD_DIR",

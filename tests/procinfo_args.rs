@@ -52,8 +52,12 @@ fn spawn_fake_ssh_as(exe: &Path, arg0: Option<&str>, record_dir: &Path, args: &[
     if let Some(arg0) = arg0 {
         command.arg0(arg0);
     }
+    // Not through `common` (this crate shares none of it): the environment is cleared and the
+    // PATH holds system directories only, so no `op` can be found (NFR-20).
     let child = command
         .args(args)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
         .env("FAKE_SSH_RECORD_DIR", record_dir)
         .env("FAKE_SSH_PROMPT", "hold")
         .env("SSH_ASKPASS", slow_askpass(record_dir))

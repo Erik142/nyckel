@@ -2,48 +2,26 @@
 //! BR-14 steps 2 to 5 decided, a selected entry or pass-through (BR-40). Exec, `--dry-run` and
 //! `explain` all read it, so they cannot disagree.
 
-use std::ffi::{OsStr, OsString};
-use std::fmt;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use super::{SshCheck, check_entry_exists, check_ssh};
-use crate::backend::{Backend, EntryName};
+use super::checked::{Checked, entry_status, op_status};
+use super::{OpCheck, check_entry_exists, check_op};
+use crate::backend::onepassword;
+use crate::backend::{Backend, EntryName, Source};
 use crate::cli::Target;
 use crate::config::{self, Config, Selection, binding_data};
 use crate::debug::DebugLog;
-use crate::destination::{self, Destination};
+use crate::destination::Destination;
 use crate::display::display_one_line;
 use crate::error::{Failure, code};
+pub use host_check::HostCheck;
+use inputs::{Env, Live, Probe};
 
-/// Whether the host check runs at each password prompt (BR-36 item 6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostCheck {
-    /// A rule matched: BR-32 decides each release.
-    EachPrompt,
-    /// The default entry was used: no binding data, no host check.
-    DefaultEntry,
-    /// Plain wrapper mode with `--pass`: the requester is the wrapper itself.
-    PassOption,
-}
-
-impl fmt::Display for HostCheck {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::EachPrompt => "each password prompt",
-            Self::DefaultEntry => "none (default entry)",
-            Self::PassOption => "none (--pass)",
-        })
-    }
-}
-
-impl From<&Selection<'_>> for HostCheck {
-    fn from(selection: &Selection<'_>) -> Self {
-        match selection {
-            Selection::Rule { .. } => Self::EachPrompt,
-            Selection::Default(_) => Self::DefaultEntry,
-        }
-    }
-}
+mod host_check;
+mod inputs;
+#[cfg(test)]
+mod tests;
 
 /// The entry, host check and binding data that BR-29 (or `--pass`) picks.
 #[derive(Debug)]
@@ -85,46 +63,9 @@ pub enum Purpose {
 #[derive(Debug, Default)]
 pub struct Trace {
     pub lines: Vec<String>,
-    /// The existence check (step 5) ran, so BR-36 items 7 and 8 are known.
-    pub entry_checked: bool,
-}
-
-/// What the pre-flight reads from the process environment: `PATH` (BR-14 step 2) and the config
-/// file location (BR-25).
-struct Env {
-    path: Option<OsString>,
-    config_location: Option<PathBuf>,
-}
-
-impl Env {
-    fn of_process() -> Self {
-        Self {
-            path: std::env::var_os("PATH"),
-            config_location: config::location_from_env(),
-        }
-    }
-}
-
-/// The two `ssh` runs of the pre-flight (IO boundary: tests answer without spawning `ssh`).
-trait Probe {
-    /// Step 2 of BR-14: finds `ssh` in `path_var` and checks its version.
-    fn check_ssh(&self, path_var: Option<&OsStr>) -> Result<SshCheck, Failure>;
-    /// Step 4 of BR-14: `ssh -G` with `ssh` and `args`; `None` when the arguments name no
-    /// destination (BR-27 e).
-    fn resolve(&self, ssh: &Path, args: &[OsString]) -> Result<Option<Destination>, Failure>;
-}
-
-/// The real `ssh`.
-struct Live;
-
-impl Probe for Live {
-    fn check_ssh(&self, path_var: Option<&OsStr>) -> Result<SshCheck, Failure> {
-        check_ssh(path_var)
-    }
-
-    fn resolve(&self, ssh: &Path, args: &[OsString]) -> Result<Option<Destination>, Failure> {
-        destination::resolve(ssh, args)
-    }
+    /// The outcome of the check of step 5 (existence, or availability of `op`), so BR-36 items
+    /// 7 and 8 are known; `None` when it did not run or its failure is not reportable.
+    pub checked: Option<Checked>,
 }
 
 /// The debug log, the inputs and the trace of one pre-flight run; a line goes to both log and
@@ -133,15 +74,18 @@ struct Run<'a> {
     log: &'a DebugLog,
     env: &'a Env,
     probe: &'a dyn Probe,
+    /// How far step 5 goes for a 1Password entry.
+    op_check: OpCheck,
     trace: Trace,
 }
 
 impl<'a> Run<'a> {
-    fn new(log: &'a DebugLog, env: &'a Env, probe: &'a dyn Probe) -> Self {
+    fn new(log: &'a DebugLog, env: &'a Env, probe: &'a dyn Probe, op_check: OpCheck) -> Self {
         Self {
             log,
             env,
             probe,
+            op_check,
             trace: Trace::default(),
         }
     }
@@ -167,6 +111,34 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// Step 5 of BR-14: the existence check, or the availability check for a 1Password entry
+    /// (BR-45: `op` is looked up, never asked for the item, A-59). The result is recorded in the
+    /// trace also when it fails.
+    fn check_entry(&mut self, entry: &EntryName, backend: &dyn Backend) -> Result<(), Failure> {
+        type StatusOf = fn(Option<&Failure>) -> Option<&'static str>;
+        let (label, outcome, status_of) = match entry.source() {
+            Source::OnePassword => (
+                onepassword::LABEL,
+                self.op_available(),
+                op_status as StatusOf,
+            ),
+            Source::Native => (
+                backend.label(),
+                check_entry_exists(entry, backend),
+                entry_status as StatusOf,
+            ),
+        };
+        self.trace.checked =
+            status_of(outcome.as_ref().err()).map(|status| Checked { label, status });
+        outcome
+    }
+
+    fn op_available(&self) -> Result<(), Failure> {
+        let found = check_op(self.env.path.as_deref(), self.op_check)?;
+        self.log.line(&found);
+        Ok(())
+    }
+
     /// Step 2 of BR-14 with its debug line.
     fn checked_ssh(&self) -> Result<PathBuf, Failure> {
         let ssh = self.probe.check_ssh(self.env.path.as_deref())?;
@@ -182,10 +154,11 @@ impl<'a> Run<'a> {
 /// Runs one planning step with a fresh `Run` on the process environment and the real `ssh`.
 fn traced(
     log: &DebugLog,
+    op_check: OpCheck,
     plan_in: impl FnOnce(&mut Run<'_>) -> Result<Plan, Failure>,
 ) -> (Result<Plan, Failure>, Trace) {
     let env = Env::of_process();
-    let mut run = Run::new(log, &env, &Live);
+    let mut run = Run::new(log, &env, &Live, op_check);
     let planned = plan_in(&mut run);
     (planned, run.trace)
 }
@@ -247,17 +220,43 @@ fn log_bindings(config: &Config, entry: &EntryName, run: &mut Run<'_>) -> usize 
 impl Plan {
     /// BR-14 for a wrapper run: plain wrapper mode with `--pass` for an ssh target, generic mode
     /// for another command. Also returns the report lines determined on the way (also when it
-    /// fails).
+    /// fails). A 1Password entry is only looked up, `op` is not started (FR-218): this is the
+    /// plan of `--dry-run`.
     pub fn for_target(
         target: &Target,
         entry: &EntryName,
         backend: &dyn Backend,
         log: &DebugLog,
     ) -> (Result<Self, Failure>, Trace) {
-        traced(log, |run| match target {
+        traced(log, OpCheck::Lookup, |run| {
+            Self::target_in(target, entry, backend, run)
+        })
+    }
+
+    /// `for_target` for a run that execs the target: a 1Password entry also gets its
+    /// `op --version` check (FR-216).
+    pub fn for_exec(
+        target: &Target,
+        entry: &EntryName,
+        backend: &dyn Backend,
+        log: &DebugLog,
+    ) -> Result<Self, Failure> {
+        traced(log, OpCheck::Version, |run| {
+            Self::target_in(target, entry, backend, run)
+        })
+        .0
+    }
+
+    fn target_in(
+        target: &Target,
+        entry: &EntryName,
+        backend: &dyn Backend,
+        run: &mut Run<'_>,
+    ) -> Result<Self, Failure> {
+        match target {
             Target::Ssh { .. } => Self::pass_in(entry, backend, run),
             Target::Command { .. } => Self::generic_in(entry, backend, run),
-        })
+        }
     }
 
     /// BR-14 for mapping mode: version check, config file, `ssh -G` with entry selection,
@@ -271,7 +270,22 @@ impl Plan {
         backend: &dyn Backend,
         log: &DebugLog,
     ) -> (Result<Self, Failure>, Trace) {
-        traced(log, |run| Self::mapping_in(ssh_args, purpose, backend, run))
+        traced(log, OpCheck::Lookup, |run| {
+            Self::mapping_in(ssh_args, purpose, backend, run)
+        })
+    }
+
+    /// `mapping_traced` for a run that execs the target: a 1Password entry also gets its
+    /// `op --version` check (FR-216).
+    pub fn mapping_for_exec(
+        ssh_args: &[OsString],
+        backend: &dyn Backend,
+        log: &DebugLog,
+    ) -> Result<Self, Failure> {
+        traced(log, OpCheck::Version, |run| {
+            Self::mapping_in(ssh_args, Purpose::Run, backend, run)
+        })
+        .0
     }
 
     /// Plain wrapper mode with `--pass` (steps 2 and 5): the config file is never read
@@ -342,7 +356,8 @@ impl Plan {
         }
     }
 
-    /// Step 5 of BR-14 after the `entry:` and `host check:` debug lines.
+    /// Step 5 of BR-14 after the `entry:` and `host check:` debug lines: the existence check, or
+    /// the availability check for a 1Password entry.
     fn confirmed(
         ssh: PathBuf,
         choice: Choice,
@@ -351,14 +366,10 @@ impl Plan {
     ) -> Result<Self, Failure> {
         run.line(format!("entry: {}", choice.entry));
         run.line(format!("host check: {}", choice.host_check));
-        run.trace.entry_checked = true;
-        check_entry_exists(&choice.entry, backend)?;
+        run.check_entry(&choice.entry, backend)?;
         Ok(Self {
             ssh,
             route: Route::Entry(choice),
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -53,6 +53,8 @@
 //!   optionally followed by TAB and the value of `SSH_ASKPASS_PROMPT` for that run (the
 //!   variable is removed otherwise).
 //! - `FAKE_SSH_SIGTERM=ignore|catch`: ignore SIGTERM, or record its arrival and carry on.
+//! - `FAKE_SSH_SIGTERM_PROBE_PID_FILE=<path>` (with `catch`): at each SIGTERM also appends
+//!   `alive` or `gone` to `sigterm_probe`: whether the PID in that file still exists then.
 //! - `FAKE_SSH_CHILD=<program>`: run a child first and wait for it; with
 //!   `FAKE_SSH_CHILD_VIA_SH=1` as `/bin/sh -c "<program>; true"`. The child's environment is
 //!   ours without `FAKE_SSH_CHILD*`, and every `FAKE_SSH_CHILD_<X>` replaces `FAKE_SSH_<X>`.
@@ -77,6 +79,8 @@
 
 #[path = "fake_ssh_g.rs"]
 mod resolution;
+#[path = "fake_ssh_sigterm.rs"]
+mod sigterm;
 #[path = "support.rs"]
 mod support;
 
@@ -94,57 +98,6 @@ const DEFAULT_VERSION: &str = "OpenSSH_10.6p1, OpenSSL 4.1.0 23 Oct 2026";
 const CHILD_PREFIX: &str = "FAKE_SSH_CHILD_";
 /// Arguments of the child (like ssh's own `ProxyCommand` helper); never `-V`.
 const CHILD_ARGS: &str = "-W child-host:22";
-
-mod sigterm {
-    use std::ffi::c_int;
-    use std::io;
-    use std::os::fd::IntoRawFd;
-    use std::path::Path;
-    use std::sync::atomic::{AtomicI32, Ordering};
-
-    static ARRIVAL_FD: AtomicI32 = AtomicI32::new(-1);
-
-    /// Async-signal-safe: clock_gettime and write only, no allocation.
-    extern "C" fn record_arrival(_signal: c_int) {
-        let mut now = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: `now` is a valid timespec for the duration of the call.
-        unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut now) };
-        let mut nanos = now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64;
-        let mut buf = [0u8; 21];
-        let mut at = buf.len();
-        at -= 1;
-        buf[at] = b'\n';
-        while nanos > 0 {
-            at -= 1;
-            buf[at] = b'0' + (nanos % 10) as u8;
-            nanos /= 10;
-        }
-        // SAFETY: the descriptor stays open for the life of the process; `buf[at..]` is valid.
-        unsafe {
-            libc::write(
-                ARRIVAL_FD.load(Ordering::SeqCst),
-                buf[at..].as_ptr().cast(),
-                buf.len() - at,
-            )
-        };
-    }
-
-    pub fn ignore() {
-        // SAFETY: SIG_IGN is a valid disposition for SIGTERM.
-        unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
-    }
-
-    pub fn catch_and_record(record_file: &Path) -> io::Result<()> {
-        let file = std::fs::File::create(record_file)?;
-        ARRIVAL_FD.store(file.into_raw_fd(), Ordering::SeqCst);
-        // SAFETY: the handler only calls async-signal-safe functions.
-        unsafe { libc::signal(libc::SIGTERM, record_arrival as libc::sighandler_t) };
-        Ok(())
-    }
-}
 
 /// One askpass run to perform: the prompt and the value of `SSH_ASKPASS_PROMPT`.
 struct Prompt {
@@ -276,6 +229,10 @@ fn apply_process_options(dir: &Path) -> Result<(), String> {
         Ok("catch") => sigterm::catch_and_record(&dir.join("sigterm_arrival"))
             .map_err(|e| format!("cannot record SIGTERM: {e}"))?,
         _ => {}
+    }
+    if let Some(pid_file) = env::var_os("FAKE_SSH_SIGTERM_PROBE_PID_FILE") {
+        sigterm::probe_pid_file(Path::new(&pid_file), &dir.join("sigterm_probe"))
+            .map_err(|e| format!("cannot set up the SIGTERM probe: {e}"))?;
     }
     linux_options()
 }

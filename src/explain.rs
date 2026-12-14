@@ -12,5 +12,5 @@ use crate::report;
 pub fn run(verbose: bool, ssh_args: &[OsString], backend: &dyn Backend) -> Result<(), Failure> {
     let log = DebugLog::new(verbose);
     let (outcome, trace) = Plan::mapping_traced(ssh_args, Purpose::Explain, backend, &log);
-    report::explain(&trace, backend, outcome)
+    report::explain(&trace, outcome)
 }

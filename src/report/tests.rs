@@ -1,48 +1,15 @@
 use super::*;
-use crate::backend::{BackendError, WriteRequest};
-use crate::preflight::{Choice, HostCheck, Route};
-use crate::secret::Secret;
+use crate::preflight::Route;
 
-/// Backend that only names itself: `render` must not call anything else.
-struct Named;
-
-impl Backend for Named {
-    fn exists(&self, _entry: &EntryName) -> Result<bool, BackendError> {
-        unreachable!("the report does not look the entry up itself")
-    }
-    fn read(&self, _entry: &EntryName) -> Result<Secret, BackendError> {
-        unreachable!("the report must not read a secret")
-    }
-    fn write(&self, _request: &WriteRequest<'_>) -> Result<(), BackendError> {
-        unreachable!()
-    }
-    fn delete(&self, _entry: &EntryName) -> Result<(), BackendError> {
-        unreachable!()
-    }
-    fn list(&self) -> Result<Vec<String>, BackendError> {
-        unreachable!()
-    }
-    fn label(&self) -> &'static str {
-        "test store"
-    }
-}
-
-fn trace(lines: &[&str], entry_checked: bool) -> Trace {
+fn trace(lines: &[&str], checked: Option<Checked>) -> Trace {
     Trace {
         lines: lines.iter().map(|line| (*line).to_owned()).collect(),
-        entry_checked,
+        checked,
     }
 }
 
-fn plan() -> Plan {
-    Plan {
-        ssh: PathBuf::from("/usr/bin/ssh"),
-        route: Route::Entry(Choice {
-            entry: EntryName::parse(OsStr::new("router")).unwrap(),
-            host_check: HostCheck::PassOption,
-            binding: None,
-        }),
-    }
+fn checked(label: &'static str, status: &'static str) -> Option<Checked> {
+    Some(Checked { label, status })
 }
 
 fn pass_through_plan() -> Plan {
@@ -54,9 +21,9 @@ fn pass_through_plan() -> Plan {
 
 #[test]
 fn pass_through_reports_no_backend_or_entry_status_line() {
-    let trace = trace(&["rule: none (pass-through)", "entry: none"], false);
+    let trace = trace(&["rule: none (pass-through)", "entry: none"], None);
 
-    let text = render(&trace, &Named, &Ok(pass_through_plan()));
+    let text = render(&trace);
 
     assert_eq!(text, "rule: none (pass-through)\nentry: none\n");
 }
@@ -75,9 +42,12 @@ fn the_pass_through_command_line_has_no_prompt_limit() {
 
 #[test]
 fn a_passed_check_adds_the_backend_label_and_the_exists_status_after_the_trace() {
-    let trace = trace(&["rule: --pass", "entry: router"], true);
+    let trace = trace(
+        &["rule: --pass", "entry: router"],
+        checked("test store", "exists"),
+    );
 
-    let text = render(&trace, &Named, &Ok(plan()));
+    let text = render(&trace);
 
     assert_eq!(
         text,
@@ -86,44 +56,31 @@ fn a_passed_check_adds_the_backend_label_and_the_exists_status_after_the_trace()
 }
 
 #[test]
-fn backend_failures_and_a_missing_entry_map_to_their_status_words() {
-    let cases = [
-        (code::ENTRY_NOT_FOUND, "entry status: not found\n"),
-        (code::BACKEND_LOCKED, "entry status: locked\n"),
-        (code::BACKEND_UNAVAILABLE, "entry status: unavailable\n"),
-    ];
-    for (exit, expected) in cases {
-        let outcome = Err(Failure::new(exit, "x"));
-
-        let text = render(&trace(&["entry: router"], true), &Named, &outcome);
-
-        assert_eq!(
-            text,
-            format!("entry: router\nbackend: test store\n{expected}")
-        );
-    }
-}
-
-#[test]
 fn e58_has_no_host_check_backend_or_status_line() {
     // E-58 ends before step 5: the trace holds `rule:` and `entry:` only.
-    let outcome = Err(Failure::new(
-        code::NO_ENTRY_FOR_DESTINATION,
-        "entry 'router' is bound to no host",
-    ));
-    let trace = trace(&["rule: --pass", "entry: router"], false);
+    let trace = trace(&["rule: --pass", "entry: router"], None);
 
-    let text = render(&trace, &Named, &outcome);
+    let text = render(&trace);
 
     assert_eq!(text, "rule: --pass\nentry: router\n");
     assert!(!text.contains("host check:"), "{text}");
 }
 
+// BR-36 items 7 and 8 for a 1Password entry: the trace carries them, the report does not branch.
 #[test]
-fn a_failure_that_does_not_come_from_the_existence_check_adds_no_status() {
-    let outcome = Err(Failure::new(code::CONFIG_ERROR, "bad file"));
+fn a_1password_check_is_reported_with_the_backend_and_status_it_carries() {
+    let trace = trace(
+        &["entry: op://a/b/c"],
+        checked("1Password", "not checked (1Password)"),
+    );
 
-    let text = render(&trace(&["entry: router"], true), &Named, &outcome);
+    assert_eq!(
+        render(&trace),
+        "entry: op://a/b/c\nbackend: 1Password\nentry status: not checked (1Password)\n"
+    );
+}
 
-    assert_eq!(text, "entry: router\n");
+#[test]
+fn a_trace_without_a_check_outcome_adds_no_status() {
+    assert_eq!(render(&trace(&["entry: router"], None)), "entry: router\n");
 }

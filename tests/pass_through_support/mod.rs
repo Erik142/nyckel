@@ -36,10 +36,12 @@ pub fn g_count(sandbox: &Sandbox) -> usize {
     invocations(sandbox).iter().filter(|l| *l == "G").count()
 }
 
-/// The `K=V` lines of the variables a command was given (the sandbox clears the rest), sorted.
+/// The `K=V` lines of the variables a command was given (the sandbox clears the rest), sorted;
+/// the harness's own record of the clearing is not one of them (it is removed at the start).
 pub fn env_lines(cmd: &Command) -> Vec<String> {
     let mut lines: Vec<String> = cmd
         .get_envs()
+        .filter(|(k, _)| *k != crate::common::op_guard::CLEARED_MARKER)
         .map(|(k, v)| format!("{}={}", k.to_string_lossy(), v.unwrap().to_string_lossy()))
         .collect();
     lines.sort();
@@ -48,12 +50,10 @@ pub fn env_lines(cmd: &Command) -> Vec<String> {
 
 /// Runs `cmd` and returns its output and the PID of the started process.
 pub fn run_with_pid(cmd: &mut Command) -> (Output, u32) {
-    let child = cmd
-        .stdin(Stdio::null())
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    let child = crate::common::guarded(cmd).spawn().unwrap();
     let pid = child.id();
     (child.wait_with_output().unwrap(), pid)
 }

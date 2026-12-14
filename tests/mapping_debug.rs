@@ -122,7 +122,7 @@ fn a_closed_stderr_does_not_change_the_outcome() {
     let mut cmd = sandbox.ssh_pass(&["-v", "admin@h"]);
     cmd.stderr(std::process::Stdio::null());
 
-    let status = cmd.status().unwrap();
+    let status = common::guarded(&mut cmd).status().unwrap();
 
     assert_eq!(status.code(), Some(0));
 }

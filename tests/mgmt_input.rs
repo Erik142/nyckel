@@ -223,7 +223,7 @@ fn core_dump_limit_is_zero_while_the_secret_is_awaited() {
             }
         });
     }
-    let mut child = cmd.spawn().expect("spawn ssh-pass");
+    let mut child = common::guarded(&mut cmd).spawn().expect("spawn ssh-pass");
     let limits = format!("/proc/{}/limits", child.id());
 
     let zero = common::pty::poll_until(WAIT, || {

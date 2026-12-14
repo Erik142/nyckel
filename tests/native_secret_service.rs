@@ -14,6 +14,11 @@
 // The package is a binary crate, so the backend is compiled into this test crate directly.
 #[path = "../src/backend/mod.rs"]
 mod backend;
+#[path = "../src/display.rs"]
+mod display;
+#[allow(dead_code, reason = "the backend module is shared whole")]
+#[path = "common/process_guard_standin.rs"]
+mod process_guard;
 #[allow(
     dead_code,
     reason = "only part of the shared runner is used by this test crate"

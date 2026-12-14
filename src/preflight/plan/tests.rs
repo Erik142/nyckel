@@ -1,11 +1,12 @@
 use std::cell::{Cell, RefCell};
+use std::ffi::OsStr;
 use std::fs;
 
 use tempfile::TempDir;
 
 use super::*;
 use crate::backend::{BackendError, WriteRequest};
-use crate::preflight::Version;
+use crate::preflight::{SshCheck, Version};
 use crate::secret::Secret;
 
 mod no_destination;
@@ -117,7 +118,7 @@ fn mapping_for(
     backend: &Exists,
 ) -> (Result<Plan, Failure>, Trace) {
     let log = DebugLog::new(false);
-    let mut run = Run::new(&log, env, probe);
+    let mut run = Run::new(&log, env, probe, OpCheck::Lookup);
     let planned = Plan::mapping_in(&["admin@h".into()], purpose, backend, &mut run);
     (planned, run.trace)
 }
@@ -136,7 +137,7 @@ fn chosen(plan: Plan) -> Choice {
 
 fn generic(env: &Env, probe: &FakeProbe, backend: &Exists) -> (Result<Plan, Failure>, Trace) {
     let log = DebugLog::new(false);
-    let mut run = Run::new(&log, env, probe);
+    let mut run = Run::new(&log, env, probe, OpCheck::Lookup);
     let planned = Plan::generic_in(&router(), backend, &mut run);
     (planned, run.trace)
 }
@@ -193,7 +194,7 @@ fn mapping_without_a_matching_rule_or_default_passes_through_without_a_backend_c
             "entry: none"
         ]
     );
-    assert!(!trace.entry_checked);
+    assert_eq!(trace.checked, None);
     assert_eq!(backend.asked.get(), 0);
 }
 
@@ -270,7 +271,7 @@ fn generic_mode_for_an_entry_no_rule_names_is_e58_and_names_the_entry_in_the_rep
         )
     );
     assert_eq!(trace.lines, ["rule: --pass", "entry: router"]);
-    assert!(!trace.entry_checked);
+    assert_eq!(trace.checked, None);
     assert_eq!(backend.asked.get(), 0);
     assert_eq!(
         probe.calls(),
@@ -316,7 +317,13 @@ fn mapping_reports_destination_rule_entry_and_host_check_in_that_order() {
             "host check: each password prompt".to_owned(),
         ]
     );
-    assert!(trace.entry_checked);
+    assert_eq!(
+        trace.checked,
+        Some(Checked {
+            label: "fake",
+            status: "exists"
+        })
+    );
     assert_eq!(probe.calls(), ["check_ssh", "resolve"]);
 }
 
@@ -350,7 +357,7 @@ fn the_pass_plan_reports_its_three_lines_without_reading_the_config() {
     };
     let (probe, backend) = (FakeProbe::answering(), Exists::answering(true));
     let log = DebugLog::new(false);
-    let mut run = Run::new(&log, &env, &probe);
+    let mut run = Run::new(&log, &env, &probe, OpCheck::Lookup);
 
     let planned = Plan::pass_in(&router(), &backend, &mut run);
 
@@ -422,6 +429,12 @@ fn a_missing_entry_is_reported_after_the_trace_is_complete() {
 
     assert_eq!(planned.unwrap_err().code, code::ENTRY_NOT_FOUND);
     assert_eq!(trace.lines.len(), 4);
-    assert!(trace.entry_checked);
+    assert_eq!(
+        trace.checked,
+        Some(Checked {
+            label: "fake",
+            status: "not found"
+        })
+    );
     assert_eq!(backend.asked.get(), 1);
 }

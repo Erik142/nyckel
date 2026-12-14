@@ -2,9 +2,9 @@
 //! file in a temporary directory, the real `ssh` from `PATH`, and the canary guard at the end.
 
 use std::cell::RefCell;
-use std::env;
+use std::ffi::OsStr;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -12,9 +12,13 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use tempfile::TempDir;
 
 use super::log::SshdLog;
-use super::{E2eEnv, Server};
+use super::{E2eEnv, Server, find_in_path};
 use crate::common::canary::{self, ScanTargets};
-use crate::common::{FakeStore, run, ssh_pass_exe};
+use crate::common::{FAKE_OP_EXE, FakeStore, op_audit, op_guard, run, ssh_pass_exe};
+
+/// The OpenSSH programs the scenarios start; each is linked into the world's `bin/` when the
+/// caller's `PATH` has it.
+const CLIENT_PROGRAMS: [&str; 2] = ["ssh", "scp"];
 
 /// The servers' logs are shared, so two tests must not run against them at once.
 static ONE_TEST_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -37,10 +41,37 @@ impl World {
             stderr_log: RefCell::new(Vec::new()),
             _serial: serial,
         };
-        for dir in ["home", "tmp", "xdg", "config"] {
+        for dir in ["bin", "home", "tmp", "xdg", "config", "op-records"] {
             fs::create_dir(world.path(dir)).unwrap();
         }
+        op_guard::register_sandbox(world.root.path());
+        world.link_client_programs();
         world
+    }
+
+    /// Links the client programs found on the caller's `PATH` into `bin/` (NFR-12, NFR-20).
+    fn link_client_programs(&self) {
+        let found = CLIENT_PROGRAMS
+            .iter()
+            .filter_map(|name| find_in_path(name).map(|real| (name, real)));
+        for (name, real) in found {
+            symlink(real, self.path("bin").join(name)).expect("link the client program");
+        }
+    }
+
+    /// Installs the fake `op` into this world's `bin/` (SC-202): `op` resolves to it and
+    /// serves `rows` (`(reference, value)`). Without this call `op` resolves to nothing.
+    pub fn install_fake_op(&self, rows: &[(&str, &str)]) {
+        fs::copy(FAKE_OP_EXE, self.path("bin").join("op")).expect("install the fake op");
+        let table: String = rows.iter().map(|(r, v)| format!("{r}\t{v}\n")).collect();
+        fs::write(self.path("optable"), table).unwrap();
+    }
+
+    /// The kinds the fake `op` logged (`version`, `read`, `other`), in order.
+    pub fn op_invocations(&self) -> Vec<String> {
+        fs::read_to_string(self.path("op-records").join("invocations"))
+            .map(|log| log.lines().map(str::to_owned).collect())
+            .unwrap_or_default()
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -143,7 +174,7 @@ impl World {
 
     /// The real `ssh` on its own (no ssh-pass), one password try, with the E2E config.
     pub fn plain_ssh(&self, tail: &[&str]) -> Command {
-        let mut cmd = Command::new("ssh");
+        let mut cmd = Command::new(self.path("bin").join("ssh"));
         cmd.arg("-F")
             .arg(&self.env.ssh_config)
             .args(["-o", "NumberOfPasswordPrompts=1"])
@@ -159,16 +190,21 @@ impl World {
         output
     }
 
-    /// Environment: the caller's `PATH` (so the client under test is found), the sandbox
-    /// directories and the fake backend. Nothing else is inherited, in particular no agent.
+    /// Environment, after clearing the inherited one: `PATH` is the world's own `bin/` (the
+    /// linked client programs and, when installed, the fake `op`) and the system directories
+    /// that hold no `op`; the sandbox directories and the fake backend. Nothing else is
+    /// inherited, in particular no agent. The `PATH` is checked like every other (NFR-21).
     fn apply_env(&self, cmd: &mut Command) {
-        let path = env::var_os("PATH").expect("PATH is set");
-        cmd.env_clear()
+        let path = format!("{}:/usr/bin:/bin", self.path("bin").display());
+        op_guard::assert_path(OsStr::new(&path));
+        op_guard::clear_env(cmd)
             .env("PATH", path)
             .env("HOME", self.path("home"))
             .env("TMPDIR", self.path("tmp"))
             .env("XDG_CONFIG_HOME", self.path("config"))
-            .env("SSH_PASS_TEST_BACKEND", self.path("state"));
+            .env("SSH_PASS_TEST_BACKEND", self.path("state"))
+            .env("FAKE_OP_RECORD_DIR", self.path("op-records"))
+            .env("FAKE_OP_TABLE_FILE", self.path("optable"));
         if cfg!(target_os = "linux") {
             cmd.env("XDG_RUNTIME_DIR", self.path("xdg"));
         }
@@ -192,7 +228,9 @@ impl World {
 
 impl Drop for World {
     fn drop(&mut self) {
+        op_guard::unregister_sandbox(self.root.path());
         if !std::thread::panicking() {
+            op_audit::assert_allowed(&self.path("op-records"));
             self.assert_no_canary();
         }
     }

@@ -9,6 +9,7 @@
 )]
 
 pub mod log;
+mod op_scenario;
 pub mod prompts;
 mod range_scenarios;
 mod world;
@@ -140,12 +141,24 @@ fn assert_listening(server: Server) {
     });
 }
 
+/// The first executable `name` on the caller's `PATH`: where the client under test is found.
+/// A plain lookup, nothing is started. The harness links the result into each world's own `bin/`
+/// instead of putting its directory on a test `PATH`, because that directory may also hold a
+/// real `op` (`/opt/homebrew/bin` on the development Mac; NFR-12, NFR-20).
+pub fn find_in_path(name: &str) -> Option<PathBuf> {
+    let path = env::var_os("PATH")?;
+    env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
 /// First line of `ssh -V` (it goes to stderr), for example `OpenSSH_9.6p1 Ubuntu-3ubuntu13`.
+/// Started by absolute path with a cleared environment: no `PATH` at all.
 pub fn client_banner() -> String {
-    let output = Command::new("ssh")
-        .arg("-V")
-        .output()
-        .unwrap_or_else(|e| panic!("cannot run `ssh -V`: {e}"));
+    let ssh = find_in_path("ssh").unwrap_or_else(|| panic!("no `ssh` on PATH"));
+    let mut cmd = Command::new(ssh);
+    crate::common::op_guard::clear_env(&mut cmd).arg("-V");
+    let output = crate::common::run(&mut cmd);
     let text = String::from_utf8_lossy(&output.stderr).into_owned();
     text.lines().next().unwrap_or_default().to_owned()
 }

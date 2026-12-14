@@ -154,7 +154,7 @@ fn wait_blocks_until_the_file_exists() {
     let log = install_logging_ssh(&sandbox);
     let gate = sandbox.records_dir().join("go");
     let mut cmd = runner(&sandbox, &["--wait", gate.to_str().unwrap(), "x"]);
-    let mut child = KillOnDrop(cmd.spawn().unwrap());
+    let mut child = KillOnDrop(crate::common::guarded(&mut cmd).spawn().unwrap());
 
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(!log.exists(), "ssh was started before the file existed");

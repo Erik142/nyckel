@@ -24,9 +24,9 @@ e2e/run.sh reset-logs
 
 export SSH_PASS_E2E=1
 if ! cargo test --features test-backend --test e2e -- --ignored --test-threads=1 \
-    sc_78 sc_79 sc_80 sc_81 sc_82 sc_83; then
+    sc_78 sc_79 sc_80 sc_81 sc_82 sc_83 sc_202; then
     echo "e2e-local.sh: failed; sshd logs follow" >&2
     e2e/run.sh logs >&2
     exit 1
 fi
-echo "e2e-local.sh: SC-78 to SC-83 passed with $(ssh -V 2>&1)"
+echo "e2e-local.sh: SC-78 to SC-83 and SC-202 passed with $(ssh -V 2>&1)"

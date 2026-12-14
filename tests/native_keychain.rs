@@ -18,11 +18,23 @@
 #[path = "../src/secret.rs"]
 mod secret;
 
+#[allow(
+    dead_code,
+    reason = "the backend module is shared whole with the binary"
+)]
 #[path = "../src/backend/mod.rs"]
 mod backend;
-
+#[allow(
+    dead_code,
+    reason = "only part of the modules is used by this test crate"
+)]
+#[path = "../src/display.rs"]
+mod display;
 #[path = "common/keychain_guard.rs"]
 mod keychain_guard;
+#[allow(dead_code, reason = "the backend module is shared whole")]
+#[path = "common/process_guard_standin.rs"]
+mod process_guard;
 
 #[allow(
     dead_code,
