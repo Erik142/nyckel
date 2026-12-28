@@ -89,7 +89,8 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           set -euo pipefail
-          profile='(version 1)(allow default)(deny network-outbound (remote ip))(deny network-inbound (local ip))(deny network-bind (local ip))'
+          # A sandbox does not run setuid programs; one test needs ps, so ps runs outside it.
+          profile='(version 1)(allow default)(allow process-exec (with no-sandbox) (literal "/bin/ps"))(deny network-outbound (remote ip))(deny network-inbound (local ip))(deny network-bind (local ip))'
           if sandbox-exec -p "$profile" bash -c 'exec 3<>/dev/tcp/1.1.1.1/53' 2>/dev/null; then
             echo "network is reachable inside the sandbox" >&2; exit 1
           fi
