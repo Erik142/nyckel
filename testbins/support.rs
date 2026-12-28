@@ -188,9 +188,11 @@ pub fn finish_askpass(mut child: Child) -> io::Result<AskpassRun> {
     Ok(AskpassRun { raw_stdout, status })
 }
 
-/// Closes the pipe before reading anything, then waits: askpass sees a closed stdout.
-pub fn finish_askpass_pipe_closed(mut child: Child) -> io::Result<AskpassRun> {
+/// Closes the pipe before reading anything, writes the record `pipe_closed`, then waits: askpass
+/// sees a closed stdout.
+pub fn finish_askpass_pipe_closed(mut child: Child, dir: &Path) -> io::Result<AskpassRun> {
     drop(child.stdout.take());
+    write_record(dir, "pipe_closed", "")?;
     let status = child.wait()?;
     Ok(AskpassRun {
         raw_stdout: Vec::new(),
