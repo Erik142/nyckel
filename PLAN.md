@@ -1082,7 +1082,7 @@ Spikes: none (the spec's open `op` facts are settled by NFR-22, V3-T11).
 - Verification: inspection against BR-48 a-g; `CARGO_TARGET_DIR=target/tb cargo test --features test-backend --test readme_binding`
 - Gate: host    Risk/notes: May get extra lines after NFR-22 (V3-A6).
 
-#### V3-T11 — Owner demonstration NFR-22 (and NFR-23), release-blocking before Gate C          [ ] todo
+#### V3-T11 — Owner demonstration NFR-22 (and NFR-23), release-blocking before Gate C          [x] done
 - Type: hardware-validation (manual)
 - Requirements: NFR-22, NFR-23, C-25, C-26, A-60, A-63, A-64, A-73, A-74
 - Agent: OWNER (not an agent)    Priority: P0    Size: S    Parallel group: -
@@ -1091,17 +1091,29 @@ Spikes: none (the spec's open `op` facts are settled by NFR-22, V3-T11).
 - Files owned (may modify): release checklist entry only    Must not touch: source
 - Context: Only the owner's Mac has the real `op` 2.x, the desktop app and the E2E server container.
 - Acceptance criteria (verifiable): record each item in the release checklist (environment: macOS, real `op` 2.x, 1Password app with CLI integration on, a dedicated test item holding the password of E2E user `admin`, E2E server container):
-  - [ ] 1. `ssh-pass --pass <test item reference> -p 2201 admin@localhost true` exits 0 and the sshd-pw log shows exactly one "Accepted password for admin"
-  - [ ] 2. Number of authorisation prompts for two consecutive runs of (1) from the same tab within 10 minutes, and for one run from a new tab
-  - [ ] 3. Prompt dismissed: abort line `1Password read failed: ...` with `op`'s text, ssh ended by SIGTERM, no "Failed password" in the sshd-pw log
-  - [ ] 4. 1Password locked and unlock dismissed: the abort line
-  - [ ] 5. During the read no text from `op` on the terminal and `op` consumes no typed input
-  - [ ] 6. Run without a controlling terminal (`GIT_SSH_COMMAND='ssh-pass --ssh'`, as a Git GUI starts it): 6a prompt appears and read succeeds -> record in A-73; 6b read fails at once -> A-73 and README say 1Password entries need a terminal context (not blocking); 6c no prompt, read ends at the timeout -> same as 6b and README names the 60 s wait; 6d `op` writes to or reads from a terminal -> counts as a failure of item 5
-  - [ ] 7. `explain` and `--dry-run` with the reference cause no authorisation prompt
-  - [ ] 8. First line of `op --version` has the form of BR-45 b
-  - [ ] 9. NFR-23: 50 consecutive plain wrapper runs with `--pass <reference>`, p95 <= 300 ms (Should; a miss is a finding)
-  - [ ] 10. With `OP_FORMAT=json` and with `OP_DEBUG=true` set, `op read --no-newline <reference>` writes the same stdout bytes as without; a change goes to the owner to decide whether BR-47 removes that variable
+  - [x] 1. `ssh-pass --pass <test item reference> -p 2201 admin@localhost true` exits 0 and the sshd-pw log shows exactly one "Accepted password for admin"
+    - Result: exit 0, 1 "Accepted password for admin", 0 "Failed password"
+  - [x] 2. Number of authorisation prompts for two consecutive runs of (1) from the same tab within 10 minutes, and for one run from a new tab
+    - Result: first run in a tab 1 prompt, second run in the same tab 0, run from a new tab 1
+  - [x] 3. Prompt dismissed: abort line `1Password read failed: ...` with `op`'s text, ssh ended by SIGTERM, no "Failed password" in the sshd-pw log
+    - Result: `1Password read failed: [ERROR] ... authorization prompt dismissed, please try again`, exit status 143 (SIGTERM), 0 "Failed password"
+  - [x] 4. 1Password locked and unlock dismissed: the abort line
+    - Result: same abort line, no password reached the server (app locked by the owner on request; the lock itself was not checked by the script)
+  - [x] 5. During the read no text from `op` on the terminal and `op` consumes no typed input
+    - Result: the terminal showed only the echo of the typed `abc`, and `abc` was still there for the shell afterwards
+  - [x] 6. Run without a controlling terminal (`GIT_SSH_COMMAND='ssh-pass --ssh'`, as a Git GUI starts it): 6a prompt appears and read succeeds -> record in A-73; 6b read fails at once -> A-73 and README say 1Password entries need a terminal context (not blocking); 6c no prompt, read ends at the timeout -> same as 6b and README names the 60 s wait; 6d `op` writes to or reads from a terminal -> counts as a failure of item 5
+    - Result: outcome 6a: prompt appeared, password accepted after 6 s. Simulated with `git ls-remote` in a new session without a terminal, not with a real Git GUI application
+  - [x] 7. `explain` and `--dry-run` with the reference cause no authorisation prompt
+    - Result: no prompt
+  - [x] 8. First line of `op --version` has the form of BR-45 b
+    - Result: `2.41.1`
+  - [x] 9. NFR-23: 50 consecutive plain wrapper runs with `--pass <reference>`, p95 <= 300 ms (Should; a miss is a finding)
+    - Result: p95 35 ms (minus the stub `ssh`), target met
+  - [x] 10. With `OP_FORMAT=json` and with `OP_DEBUG=true` set, `op read --no-newline <reference>` writes the same stdout bytes as without; a change goes to the owner to decide whether BR-47 removes that variable
+    - Result: plain, `OP_FORMAT=json` and `OP_DEBUG=true` gave the same stdout bytes; BR-47 stays as it is
   - A failure of 1, 3, 5, 7 or 8 blocks the v0.3 release. Observations update A-60, A-63, A-64, A-73.
+- Run: 2026-12-28 on the owner's Mac: macOS 27.2.1, OpenSSH_10.6p1, `op` 2.41.1, 1Password 8.12.48, release build of `478fd0c`, E2E sshd container. The owner answered the prompts; a script in `.scratch/demo` (not committed) ran the commands and checked the results.
+- Owner sign-off: signed off by the owner on 2026-12-28
 - Verification: release checklist filled in and signed by the owner; orchestrator checks it before Gate C
 - Gate: hardware    Risk/notes: Real vault touched only here, by the owner, on a dedicated test item.
 
@@ -1157,6 +1169,7 @@ Branch `fix/ssh-pass-v0.3-low-findings` (from `feat/ssh-pass-v0.3`, no upstream)
 - 2026-12-13: R1-R4 implemented in the main session; the code was written before the tests, so each new test was then run against the restored 3.0 behaviour and seen to fail. Gate: fmt, clippy (test-backend all targets, default, Linux target) clean; release build ok; 1135 passed, 0 failed, 40 ignored (not run).
 - 2026-12-13: Review: qa-verifier PASS (10/10 criteria, 1135/1135, 3 mutants killed; low L1: SC-213 drives askpass directly via fake-ssh with `current_dir`/`PATH` instead of the spec's `ssh-runner --chdir --set PATH`; L2: no unkillable-`op` test, ordering is the guarantee). code-reviewer 0 blocker/0 major, 1 minor (R stand-in spun forever on a failed `fork`/non-EINTR `waitpid`; fixed: `requester_stand_in`, `reap`, `_exit(2|3|4)`), 1 nit (doc line refs; fixed). security-auditor: F1, F2, F3 CLOSED, 0 crit/high/med/low; Info: non-Cf invisible characters (CGJ, Hangul fillers, variation selectors, Braille blank) still pass, optional widening to Default_Ignorable_Code_Point; Info (pre-existing, local input): ssh path, original-askpass name and exec target in three diagnostics bypass the display form (preflight.rs:101-105, delegate.rs:66, wrapper.rs:124); stale doc refs fixed. Gate re-run green after the fixes (1135/0/40).
 - 2026-12-14: Gate C: the owner ordered the merge of fix/ssh-pass-v0.3-low-findings into feat/ssh-pass-v0.3 and of that into local main (not pushed). V3-T11 (NFR-22/23 Mac demo) has not been run and stays release-blocking.
+- 2026-12-28: V3-T11 (NFR-22/23 Mac demo) run on the owner's Mac: all ten items passed, git without a terminal had outcome 6a, p95 35 ms. Signed off by the owner the same day.
 
 ### Metrics
 started: 2026-12-13 | finished: 2026-12-13 | size: small | difficulty: D3
