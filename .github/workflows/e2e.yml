@@ -1,6 +1,6 @@
 name: e2e
 
-# E2E on every pull request (NFR-11): SC-78..SC-83, SC-142, SC-143, SC-154, SC-155, SC-175 (address
+# E2E on every pull request and push to main (NFR-11): SC-78..SC-83, SC-142, SC-143, SC-154, SC-155, SC-175 (address
 # ranges and the no-destination outcome with the real `ssh -G`, C-21) and SC-176 (pass-through with
 # real OpenSSH) against the three-sshd container with the distribution's OpenSSH client (the runner's
 # ssh). No secrets are used; the container users' passwords are fixtures fixed by the spec.
@@ -8,15 +8,12 @@ name: e2e
 # service), and the zone-index row uses the runner's loopback interface `lo`. SC-176 uses the
 # existing sshd-jump server and jumpuser; no new account (the fake backend holds no entry for it).
 
+# Called by build.yml, which owns the triggers and the concurrency group.
 on:
-  pull_request:
+  workflow_call:
 
 permissions:
   contents: read
-
-concurrency:
-  group: e2e-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always

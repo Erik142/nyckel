@@ -4,22 +4,19 @@ name: nightly
 # static OpenSSL 1.1.1w, see docs/decisions/openssh-84-build.md), run SC-78..SC-85, SC-142,
 # SC-143, SC-154, SC-155, SC-175 (real `ssh -G` address output, C-21) and SC-176 (pass-through)
 # with it, and SC-85 (prompt fixture recording) with the distribution's client too.
-# `workflow_call` lets a future release workflow gate on this one. No secrets are used.
+# build.yml calls this workflow before it tags a release. No secrets are used.
 
 on:
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
   workflow_call:
-  push:
-    tags:
-      - "v*"
 
 permissions:
   contents: read
 
 concurrency:
-  group: nightly-${{ github.ref }}
+  group: nightly-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 env:
