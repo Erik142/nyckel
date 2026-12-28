@@ -61,6 +61,15 @@ fn map_err(error: Error) -> BackendError {
     classify(error.code(), error.message())
 }
 
+/// The error of a failed unlock. macOS reports a wrong password, a cancelled dialog and a session
+/// that cannot show the dialog as failed authentication; the keychain is still locked in each case.
+fn unlock_error(error: BackendError) -> BackendError {
+    match error {
+        BackendError::AccessDenied => BackendError::Locked,
+        other => other,
+    }
+}
+
 /// Resolves the default keychain and makes sure it is unlocked, asking the system to show its
 /// unlock dialog when it is not. Listing needs this check too: item attributes of a locked
 /// keychain can be readable, but a locked store must still report `Locked` (E-10).
@@ -75,7 +84,9 @@ fn unlocked_default() -> Result<SecKeychain, BackendError> {
         return Err(map_err(Error::from_code(code)));
     }
     if status & UNLOCK_STATE_STATUS == 0 {
-        keychain.unlock(None).map_err(map_err)?;
+        keychain
+            .unlock(None)
+            .map_err(|error| unlock_error(map_err(error)))?;
     }
     Ok(keychain)
 }
@@ -217,6 +228,16 @@ mod tests {
     fn classifies_auth_failed_and_user_canceled_as_access_denied() {
         assert_eq!(classify(-25293, None), BackendError::AccessDenied);
         assert_eq!(classify(-128, None), BackendError::AccessDenied);
+    }
+
+    #[test]
+    fn a_failed_unlock_leaves_the_keychain_locked() {
+        assert_eq!(unlock_error(classify(-25293, None)), BackendError::Locked);
+        assert_eq!(unlock_error(classify(-128, None)), BackendError::Locked);
+        assert_eq!(
+            unlock_error(BackendError::Unavailable("x".into())),
+            BackendError::Unavailable("x".into())
+        );
     }
 
     #[test]
