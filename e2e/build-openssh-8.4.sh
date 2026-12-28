@@ -49,9 +49,10 @@ fetch "$OPENSSH_URL" "$OPENSSH_SHA256" "$work/openssh.tar.gz"
 tar -C "$work" -xzf "$work/openssh.tar.gz"
 (
     cd "$work/openssh-$OPENSSH_VERSION"
+    # The zlib check of 8.4p1 wants three version numbers and takes "1.3" (Ubuntu 24.04) for too old.
     ./configure --prefix="$prefix" --sysconfdir="$prefix/etc" \
         --with-privsep-path="$prefix/empty" \
-        --with-ssl-dir="$prefix/openssl" \
+        --with-ssl-dir="$prefix/openssl" --without-zlib-version-check \
         --without-pam --without-selinux --without-kerberos5 --without-libedit >/dev/null
     make -j"$jobs" ssh scp sftp ssh-keygen ssh-add >/dev/null
     mkdir -p "$prefix/bin"
