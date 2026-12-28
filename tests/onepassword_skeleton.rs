@@ -17,7 +17,7 @@ use std::process::{Command, Output};
 
 use abort_support::assert_ended_by_signal;
 use common::{CANARY, OP_CANARY, Sandbox, stderr_of};
-use support::{PASSWORD_PROMPT, record_names, self_bound};
+use support::{PASSWORD_PROMPT, record_names, self_bound, without_inherited_descriptors};
 
 const REFERENCE: &str = "op://Infra/router/password";
 const BR38_REASON: &str = "ssh-pass: invalid 1Password reference: use op://<vault>/<item>/<field> or op://<vault>/<item>/<section>/<field>";
@@ -83,8 +83,10 @@ fn an_invalid_reference_after_pass_is_a_usage_error_before_anything_starts() {
 #[test]
 fn askpass_reads_the_field_with_op_read_and_releases_it_once() {
     let sandbox = Sandbox::new();
+    let mut cmd = asking_for(&sandbox, REFERENCE);
+    without_inherited_descriptors(&mut cmd);
 
-    let output = sandbox.run(&mut asking_for(&sandbox, REFERENCE));
+    let output = sandbox.run(&mut cmd);
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     assert_eq!(sandbox.record("askpass_status"), b"exit 0");

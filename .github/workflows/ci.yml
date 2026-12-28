@@ -84,7 +84,7 @@ jobs:
           if off bash -c 'exec 3<>/dev/tcp/1.1.1.1/53' 2>/dev/null; then
             echo "network is reachable inside the sandbox" >&2; exit 1
           fi
-          off cargo test --locked --offline --features test-backend
+          off cargo test --locked --offline --no-fail-fast --features test-backend
       - name: tests, network disabled (macOS sandbox-exec)
         if: runner.os == 'macOS'
         run: |
@@ -93,7 +93,7 @@ jobs:
           if sandbox-exec -p "$profile" bash -c 'exec 3<>/dev/tcp/1.1.1.1/53' 2>/dev/null; then
             echo "network is reachable inside the sandbox" >&2; exit 1
           fi
-          sandbox-exec -p "$profile" cargo test --locked --offline --features test-backend
+          sandbox-exec -p "$profile" cargo test --locked --offline --no-fail-fast --features test-backend
 
   glibc-231:
     # NFR-08: the release binary must run on glibc 2.31 (Ubuntu 20.04 is the oldest supported base).
@@ -125,7 +125,7 @@ jobs:
         run: |
           as_ci() { runuser -u ci -- env HOME=/home/ci PATH="/home/ci/.cargo/bin:$PATH" "$@"; }
           as_ci cargo build --locked --release
-          as_ci cargo test --locked --features test-backend
+          as_ci cargo test --locked --no-fail-fast --features test-backend
 
   msrv:
     # NFR-09: minimum supported Rust version 1.87 (rust-version in Cargo.toml).

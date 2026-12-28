@@ -80,6 +80,26 @@ pub fn default_dispositions(cmd: &mut Command) {
     }
 }
 
+/// Keeps descriptors that the test runner inherited (GitHub's runner leaks some) out of the process
+/// started from `cmd`. The real ssh closes them when it starts.
+#[allow(
+    dead_code,
+    reason = "only part of the helpers is used by each test crate"
+)]
+pub fn without_inherited_descriptors(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: the closure calls `fcntl`, which is async-signal-safe, and nothing else. A descriptor
+    // that is not open only makes it fail.
+    unsafe {
+        cmd.pre_exec(|| {
+            for fd in 3..1024 {
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+            Ok(())
+        });
+    }
+}
+
 /// Names of the release records.
 pub fn record_names(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir)
