@@ -7,6 +7,10 @@ use crate::common::pty::Pty;
 
 const WAIT: Duration = Duration::from_secs(10);
 
+/// Keeps a shell running until a trap ends it. Not `sleep 30 & wait`: a signal that arrives just
+/// before `wait` starts is only handled once the sleep ends.
+const IDLE: &str = "while :; do sleep 0.1; done";
+
 fn shell(script: &str) -> Pty {
     // Cleared environment and a system-only PATH: no `op` can be found (NFR-20).
     let mut cmd = Command::new("/bin/sh");
@@ -63,7 +67,7 @@ fn signals_reach_the_program_and_its_trap_output_is_recorded() {
         ("TERM", libc::SIGTERM),
         ("HUP", libc::SIGHUP),
     ] {
-        let script = format!("trap 'echo got-{name}; exit 4' {name}; echo ready; sleep 30 & wait");
+        let script = format!("trap 'echo got-{name}; exit 4' {name}; echo ready; {IDLE}");
         let mut pty = shell(&script);
         assert!(pty.wait_for_output("ready", WAIT), "{name}");
 
@@ -142,7 +146,9 @@ fn signals_still_trap_when_the_test_runner_started_with_them_ignored() {
         .iter()
         .map(|s| unsafe { libc::signal(*s, libc::SIG_IGN) })
         .collect();
-    let mut pty = shell("trap 'echo got-INT; exit 4' INT; echo ready; sleep 30 & wait");
+    let mut pty = shell(&format!(
+        "trap 'echo got-INT; exit 4' INT; echo ready; {IDLE}"
+    ));
     // SAFETY: restores the dispositions saved above.
     for (s, old) in signals.iter().zip(previous) {
         unsafe { libc::signal(*s, old) };

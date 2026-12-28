@@ -199,7 +199,6 @@ mod tests {
             .expect("spawn sh");
         let pid = Pid::try_from(child.id()).expect("pid fits");
         let before = start_time(pid).expect("start time before exec");
-        let shell = executable_name(pid).expect("name before exec");
 
         child
             .stdin
@@ -207,8 +206,11 @@ mod tests {
             .expect("stdin")
             .write_all(b"go\n")
             .expect("release shell");
+        // On macOS, sh first replaces itself with bash.
         let deadline = Instant::now() + Duration::from_secs(10);
-        while executable_name(pid).as_ref() == Ok(&shell) && Instant::now() < deadline {
+        while executable_name(pid).as_deref() != Ok(OsStr::new("sleep"))
+            && Instant::now() < deadline
+        {
             std::thread::sleep(Duration::from_millis(10));
         }
         let after = start_time(pid).expect("start time after exec");
