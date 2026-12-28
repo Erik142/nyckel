@@ -3,12 +3,14 @@
 //! child. No mocks; the parser cases of SC-140 are unit tests in `src/procinfo/args.rs`.
 
 // The package is a binary crate, so procinfo is compiled into this test crate directly.
+#[allow(dead_code, reason = "this crate only writes a script")]
+#[path = "common/executable.rs"]
+mod executable;
 #[allow(dead_code, reason = "the module is shared whole with the binary")]
 #[path = "../src/procinfo/mod.rs"]
 mod procinfo;
 
 use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -29,8 +31,7 @@ impl Drop for Running {
 /// An askpass program that outlives the test body, so `fake-ssh` stays alive waiting for it.
 fn slow_askpass(dir: &Path) -> PathBuf {
     let path = dir.join("slow-askpass");
-    std::fs::write(&path, "#!/bin/sh\nexec sleep 5\n").expect("write askpass");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    executable::write_script(&path, "exec sleep 5");
     path
 }
 

@@ -214,7 +214,6 @@ fn same_file(a: &Path, b: &Path) -> bool {
 mod tests {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     const LOGIN: &str = "/Users/op/Library/Keychains/login.keychain-db";
@@ -253,8 +252,7 @@ esac
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let script = dir.path().join("security");
-            fs::write(&script, FAKE_SCRIPT).unwrap();
-            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+            crate::executable::write_executable(&script, FAKE_SCRIPT, 0o755);
             fs::write(dir.path().join("default"), format!("{LOGIN}\n")).unwrap();
             fs::write(dir.path().join("list"), format!("{LOGIN}\n{SYSTEM}\n")).unwrap();
             Self { dir }

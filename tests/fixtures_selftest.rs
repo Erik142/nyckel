@@ -21,18 +21,14 @@ mod ssh_options;
 #[path = "fixtures_selftest/ssh_runner.rs"]
 mod ssh_runner;
 
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use common::Sandbox;
 
 /// Installs a trivial askpass program (a shell script) and returns its path.
 fn install_askpass(sandbox: &Sandbox, body: &str) -> PathBuf {
-    let path = sandbox.bin_dir().join("askpass-stub");
-    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    path
+    sandbox.install_script("askpass-stub", body);
+    sandbox.bin_dir().join("askpass-stub")
 }
 
 /// A record as text.

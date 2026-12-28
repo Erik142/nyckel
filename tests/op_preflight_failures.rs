@@ -12,6 +12,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
+use common::executable::{copy_executable, write_executable};
 use common::{FAKE_OP_EXE, FAKE_SSH_EXE, Sandbox, stderr_of};
 use op_support::{REFERENCE, assert_unavailable, pass_reference, target_started};
 
@@ -140,8 +141,7 @@ fn a_missing_or_unrunnable_op_is_exit_5() {
 fn an_op_that_cannot_be_started_is_exit_5_with_the_os_description() {
     let sandbox = Sandbox::new();
     let op = sandbox.bin_dir().join("op");
-    fs::write(&op, "not a program").unwrap();
-    fs::set_permissions(&op, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&op, "not a program", 0o755);
 
     let output = sandbox.run(&mut pass_reference(&sandbox));
 
@@ -196,10 +196,9 @@ fn cwd_with_op_and_ssh_only_dir(sandbox: &Sandbox) -> (PathBuf, PathBuf) {
     fs::create_dir_all(cwd.join("sub")).unwrap();
     fs::create_dir(&ssh_only).unwrap();
     for op in [cwd.join("op"), cwd.join("sub").join("op")] {
-        fs::copy(FAKE_OP_EXE, &op).unwrap();
-        fs::set_permissions(&op, fs::Permissions::from_mode(0o755)).unwrap();
+        copy_executable(FAKE_OP_EXE, &op);
     }
-    fs::copy(FAKE_SSH_EXE, ssh_only.join("ssh")).unwrap();
+    copy_executable(FAKE_SSH_EXE, ssh_only.join("ssh"));
     (cwd, ssh_only)
 }
 

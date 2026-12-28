@@ -7,6 +7,7 @@ use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,6 +15,9 @@ use std::time::{Duration, Instant};
 use super::runner::kill_group;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// How long `wait_exit` waits, after the exit, for the terminal to close. It only runs out when
+/// a process that the child left behind still holds the terminal open.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 /// The terminal's end-of-file character (VEOF, ^D) in canonical mode.
 const EOF_CHAR: u8 = 0x04;
 
@@ -21,6 +25,8 @@ pub struct Pty {
     master: File,
     child: Child,
     output: Arc<Mutex<Vec<u8>>>,
+    /// Set once the reader has seen the last byte: no process holds the terminal open any more.
+    drained: Arc<AtomicBool>,
 }
 
 fn open_pair() -> (File, File) {
@@ -60,15 +66,26 @@ impl Pty {
             });
         }
         let child = cmd.spawn().expect("spawn under pty");
+        // `cmd` keeps the descriptors given to it above. While this process holds the slave
+        // open, the master never reports the end of the output.
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         drop(slave);
         let output = Arc::new(Mutex::new(Vec::new()));
         let mut reader = master.try_clone().expect("dup pty master");
         let sink = Arc::clone(&output);
-        thread::spawn(move || copy_until_closed(&mut reader, &sink));
+        let drained = Arc::new(AtomicBool::new(false));
+        let closed = Arc::clone(&drained);
+        thread::spawn(move || {
+            copy_until_closed(&mut reader, &sink);
+            closed.store(true, Ordering::SeqCst);
+        });
         Self {
             master,
             child,
             output,
+            drained,
         }
     }
 
@@ -122,13 +139,17 @@ impl Pty {
         poll_until(timeout, || self.output().contains(needle))
     }
 
-    /// Waits for the process to exit; `None` after `timeout`.
+    /// Waits for the process to exit; `None` after `timeout`. What the process wrote before it
+    /// exited is in `output` on return: the reader thread may still be behind at the exit.
     pub fn wait_exit(&mut self, timeout: Duration) -> Option<ExitStatus> {
         let mut status = None;
         poll_until(timeout, || {
             status = self.child.try_wait().expect("try_wait");
             status.is_some()
         });
+        if status.is_some() {
+            poll_until(DRAIN_TIMEOUT, || self.drained.load(Ordering::SeqCst));
+        }
         status
     }
 }

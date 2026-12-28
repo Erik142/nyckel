@@ -154,3 +154,33 @@ fn signals_still_trap_when_the_test_runner_started_with_them_ignored() {
     assert!(pty.wait_for_output("got-INT", WAIT), "{:?}", pty.output());
     assert_eq!(pty.wait_exit(WAIT).and_then(|s| s.code()), Some(4));
 }
+
+// The bytes a program writes last are still on their way through the terminal when it has
+// already exited. `wait_exit` returns only once they are recorded, so a test may look at the
+// output right after it. The command stays alive here, as it does in tests that build one in a
+// variable: the harness must not depend on it being dropped.
+#[test]
+fn all_output_is_recorded_when_wait_exit_returns() {
+    for round in 0..500 {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "printf last-words"])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin");
+        let mut pty = Pty::spawn(&mut cmd);
+
+        assert!(pty.wait_exit(WAIT).is_some(), "round {round}");
+
+        assert_eq!(pty.output(), "last-words", "round {round}");
+    }
+}
+
+// The checks "echo must be back on" read the flag after the exit; they would pass for nothing
+// if the flag were reset to its default once the program is gone.
+#[test]
+fn an_echo_flag_left_off_is_still_reported_after_the_exit() {
+    let mut pty = shell("stty -echo");
+
+    assert_eq!(pty.wait_exit(WAIT).and_then(|s| s.code()), Some(0));
+
+    assert!(!pty.echo_enabled());
+}
