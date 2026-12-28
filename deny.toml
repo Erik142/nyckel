@@ -14,8 +14,8 @@ all-features = false
 # Vulnerabilities are always errors. Unmaintained and yanked are denied for every crate.
 unmaintained = "all"
 yanked = "deny"
-# All three are the zbus 5.x split-crate notices. No safe upgrade exists inside the MSRV 1.85 pins
-# (`zbus =5.13.2`, `secret-service =5.1.0`); the fix is zbus 6.x. Re-evaluate when the pins move.
+# All three are the zbus 5.x split-crate notices. No safe upgrade exists inside the MSRV 1.87 pins
+# (`zbus =5.19.1`, `secret-service =5.1.0`); the fix is zbus 6.x. Re-evaluate when the pins move.
 # Review note: re-review these three when the MSRV pin moves, or by 2027-06-01 at the latest.
 ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained; superseded by zbus 6.x, blocked by MSRV pin" },

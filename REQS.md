@@ -1,7 +1,7 @@
 ## Feature: Supply SSH passwords from the OS secret store or 1Password, selected and bound by host (ssh-pass v0.1 MVP + v0.2 host mapping + v0.3 1Password backend)
 status:            ready
 priority:          must
-version:           3.1
+version:           3.2
 quality-pillars:   5,5,4,4,4,5,5,5
 quality-reviewed:  2026-12-13
 
@@ -22,6 +22,8 @@ Revision 2.1: approved by owner at Gate A on 2026-12-12 (pass-through, `--ssh` p
 Revision 2.1 (approved at Gate A 2026-12-12): owner decision of 2026-12-12 to add pass-through and CIDR rules to v0.2, with the answers to Q31 to Q38 (decisions A-44 to A-55). No ID is renumbered; new IDs continue the numbering (FR-186 to FR-207, BR-39 to BR-41, E-68 to E-71, SC-158 to SC-176, NFR-19, C-21, DN-16); FR-127 is retired.
 
 Revision 3.0 (2026-12-13; approved at Gate A 2026-12-13): v0.3 1Password backend (FEATURES.md item 13, 1Password part only), from the orchestrator brief with its proposed defaults. No ID is renumbered or retired; new IDs continue the numbering: FR-208 to FR-245, BR-42 to BR-48, E-72 to E-81, SC-177 to SC-205, NFR-20 to NFR-25, C-22 to C-27, A-56 to A-78, DN-17 (the audit pass of 2026-12-13 added FR-243 to FR-245, E-81, SC-204, SC-205, NFR-24, NFR-25, A-77 and A-78). Requirements changed in place are marked "(changed in 3.0)". The owner answered Q39 to Q47 on 2026-12-13, accepting every proposed default; the answers are recorded as decisions A-59, A-60, A-62 to A-67 and A-74.
+
+Revision 3.2 (2026-12-28; decided by owner) changes only the minimum supported Rust version, from 1.85 to 1.87 (NFR-09, A-09).
 
 Revision 3.1 (2026-12-13; approved by owner at Gate A 2026-12-13; source: the owner's Gate C input of 2026-12-13 on the Low findings F1 to F3 of the v0.3 security inspection, `docs/security-inspection.md`, section "Findings of the v0.3 inspection"): F1: in the release state the signal handler zeroes the registered secret buffers before it ends the `op read` child, so an `op` that does not die no longer delays the zeroing by up to 2000 ms; `op` is still ended and reaped before R receives SIGTERM (FR-246, FR-234, DN-10, DN-17, E-79, A-79). F2: the display form also makes the Unicode format characters (general category Cf, Unicode 17.0) and the line and paragraph separators U+2028 and U+2029 visible, so bidi controls and zero-width characters in a server prompt, an entry name or `op`'s stderr cannot reorder or hide text (BR-21 f, i, j; DN-18; A-80). F3: the lookup of `op` searches only absolute `PATH` elements, so the working directory never decides which `op` runs (BR-45 a, BR-46 a; A-81). F4 (the wrapper pre-flight and askpass mode resolve `op` separately, so the checked `op` and the started `op` can differ) is accepted by the owner and unchanged (A-81). No ID is renumbered or retired; new IDs continue the numbering: FR-246, SC-206 to SC-214, A-79 to A-81, DN-18. Requirements changed in place are marked "(changed in 3.1)". The owner answered Q48 and Q49 at Gate A on 2026-12-13, accepting both proposed defaults (A-80).
 
@@ -109,7 +111,7 @@ Source: the 1Password developer documentation (www.1password.dev), read by the o
 - A-06 (decided, Q5): Password prompt forms are the three listed in BR-03.
 - A-07 (decided, Q6): Entry management semantics are as in FR-31 to FR-37 and FR-63, FR-64, with the 2.0 splits FR-110 to FR-112 (`add` refuses to overwrite, `set` creates or replaces, `rm` without confirmation, `ls` without arguments, no command prints a secret).
 - A-08 (decided, Q7): Entry name rule is BR-02.
-- A-09 (decided, Q8): Performance budgets NFR-01/NFR-02, platform matrix NFR-08 and MSRV 1.85 (NFR-09).
+- A-09 (decided, Q8): Performance budgets NFR-01/NFR-02, platform matrix NFR-08 and MSRV 1.87 (NFR-09; 1.85 before 3.2).
 - A-10 (decided, Q9): The wrapper requests unlocking (FR-41, FR-65) during pre-flight when the store is locked. Where interaction is not possible (E-10), the wrapper exits 4.
 - A-11: `SSH_PASS_ENTRY` (entry name only) is not a secret. OpenSSH forwards environment variables to the server only when they match the operator's `SendEnv` configuration. The same holds for `SSH_PASS_BINDING` (patterns and entry names of the config rules, BR-34) and `SSH_PASS_VERBOSE` (FR-159).
 - A-12: ssh-pass imposes no timeout of its own while an OS unlock or access-confirmation prompt waits for the operator; the server's login grace time is the effective limit. (Changed in 3.0: this applies to the native backends; the 1Password read times out after 60 s, A-62, BR-46 e.)
@@ -3096,7 +3098,7 @@ Scenario SC-202: A 1Password entry with real OpenSSH and the fake op (FR-209, FR
 - NFR-06 [Must] (changed in 3.0): All secret-store operations go through one backend interface with exactly one native implementation per platform, one fake implementation for tests and one 1Password implementation (the same on both platforms), which supports reading only (FR-240).
 - NFR-07 [Must]: Prompt classification (BR-03) is tested on every pull request against committed prompt fixtures (SC-27). The fixtures are recorded by SC-85 in the nightly and pre-release job (NFR-14), from OpenSSH 8.4p1 and from the distribution's client, for password and keyboard-interactive authentication. They are committed as text files whose names include the client version. Until the first nightly run's fixtures are committed, only the spec-examples fixture is tested (A-19).
 - NFR-08 [Must]: Target platforms: macOS 14 or later on arm64 and x86_64; Linux on x86_64 and aarch64 with glibc 2.31 or later and a Secret Service provider.
-- NFR-09 [Must]: The crate builds with stable Rust, edition 2024, minimum supported Rust version 1.85, and produces one executable named `ssh-pass`.
+- NFR-09 [Must] (changed in 3.2, owner 2026-12-28: 1.85 before; `zbus` 5.19.1 fixes RUSTSEC-2026-0724 and needs 1.87): The crate builds with stable Rust, edition 2024, minimum supported Rust version 1.87, and produces one executable named `ssh-pass`.
 - NFR-10 [Must] (changed in 3.0: scope): The ssh-pass process opens no IP network sockets (D-Bus Unix-domain sockets on Linux are permitted; other bus transports are refused by FR-74 and FR-116). The `op` children are separate programs whose network use is `op`'s own (C-22); ssh-pass passes them no socket (BR-46 b).
 - NFR-11 [Must] (changed in 3.0: adds SC-202): On every pull request, Linux CI runs SC-78 to SC-83, SC-142, SC-143, SC-154, SC-155, SC-175, SC-176 and SC-202 in the E2E environment with the distribution's OpenSSH client.
 - NFR-12 [Should] (changed in 3.0: adds SC-202 and the PATH rule of NFR-20): Before each release, the E2E scenarios SC-78 to SC-83, SC-142, SC-143, SC-154, SC-155, SC-175, SC-176 and SC-202 run on the macOS development machine, with the local OpenSSH 10.6p1 client against the E2E server container. The client is reached through a symbolic link in a sandbox directory, never by putting `/opt/homebrew/bin` (which also holds the real `op`, C-22) on the test `PATH` (NFR-20).
