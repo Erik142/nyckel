@@ -20,8 +20,8 @@ env:
 
 jobs:
   macos-keychain:
-    # Intel, because GitHub often has no arm64 Mac free for a second job and then cancels it. The
-    # keychain calls do not depend on the CPU.
+    # Intel, because GitHub often has no arm64 Mac free (see ci.yml). The keychain calls do not
+    # depend on the CPU.
     runs-on: macos-26-intel
     timeout-minutes: 20
     steps:

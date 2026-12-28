@@ -54,7 +54,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macos-arm64, os: macos-26 }
+          # GitHub often has no arm64 Mac free and cancels the job after 15 minutes. So only a release
+          # (a manual run) tests on arm64; other runs use Intel.
+          - { name: macos, os: "${{ github.event_name == 'workflow_dispatch' && 'macos-26' || 'macos-26-intel' }}" }
           - { name: linux-x86_64, os: ubuntu-24.04 }
           - { name: linux-aarch64, os: ubuntu-24.04-arm }
     steps:
