@@ -14,6 +14,7 @@ use tempfile::TempDir;
 use super::log::SshdLog;
 use super::{E2eEnv, Server, find_in_path};
 use crate::common::canary::{self, ScanTargets};
+use crate::common::executable::{copy_executable, write_script};
 use crate::common::{FAKE_OP_EXE, FakeStore, op_audit, op_guard, run, ssh_pass_exe};
 
 /// The OpenSSH programs the scenarios start; each is linked into the world's `bin/` when the
@@ -62,7 +63,7 @@ impl World {
     /// Installs the fake `op` into this world's `bin/` (SC-202): `op` resolves to it and
     /// serves `rows` (`(reference, value)`). Without this call `op` resolves to nothing.
     pub fn install_fake_op(&self, rows: &[(&str, &str)]) {
-        fs::copy(FAKE_OP_EXE, self.path("bin").join("op")).expect("install the fake op");
+        copy_executable(FAKE_OP_EXE, self.path("bin").join("op"));
         let table: String = rows.iter().map(|(r, v)| format!("{r}\t{v}\n")).collect();
         fs::write(self.path("optable"), table).unwrap();
     }
@@ -93,8 +94,7 @@ impl World {
     /// Writes an executable shell script into the sandbox and returns its path.
     pub fn script(&self, name: &str, body: &str) -> PathBuf {
         let path = self.path(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&path, body);
         path
     }
 

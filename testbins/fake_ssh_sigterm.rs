@@ -93,6 +93,11 @@ pub fn catch_and_record(record_file: &Path) -> io::Result<()> {
     let file = std::fs::File::create(record_file)?;
     ARRIVAL_FD.store(file.into_raw_fd(), Ordering::SeqCst);
     // SAFETY: the handler only calls async-signal-safe functions.
-    unsafe { libc::signal(libc::SIGTERM, record_arrival as libc::sighandler_t) };
+    unsafe {
+        libc::signal(
+            libc::SIGTERM,
+            record_arrival as *const () as libc::sighandler_t,
+        )
+    };
     Ok(())
 }

@@ -11,6 +11,7 @@
 )]
 
 pub mod canary;
+pub mod executable;
 pub mod fake_store;
 pub mod op_audit;
 pub mod op_guard;
@@ -195,14 +196,12 @@ impl Sandbox {
     /// Copies the executable at `source` into `bin/` as `name` (for example `ssh2`, `notssh`,
     /// `chain`, `orig-askpass`).
     pub fn install(&self, name: &str, source: &str) {
-        fs::copy(source, self.bin_dir().join(name)).unwrap();
+        executable::copy_executable(source, self.bin_dir().join(name));
     }
 
     /// Installs an executable shell script named `name` into `bin/`.
     pub fn install_script(&self, name: &str, body: &str) {
-        let path = self.bin_dir().join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        executable::write_script(self.bin_dir().join(name), body);
     }
 
     /// Where release records live (DN-04): `$XDG_RUNTIME_DIR/ssh-pass` on Linux,

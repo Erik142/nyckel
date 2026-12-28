@@ -338,15 +338,26 @@ mod answer_length_limit {
     #[test]
     fn terminal_answer_of_1023_bytes_is_passed_on_with_its_lf() {
         let sandbox = Sandbox::new();
-        let mut pty = type_line(&sandbox, 1023);
+        // fake-ssh reads at most 1023 bytes, as ssh does (C-07), so its record cannot show the
+        // LF. This askpass keeps everything ssh-pass wrote, then hands it on to fake-ssh.
+        sandbox.install_script(
+            "tee-askpass",
+            &format!(
+                r#"'{}' "$@" >"$HOME/written"; status=$?; cat "$HOME/written"; exit $status"#,
+                ssh_pass_exe()
+            ),
+        );
+        let mut cmd = fake_ssh(&sandbox, PASSPHRASE_PROMPT);
+        cmd.env("SSH_ASKPASS", sandbox.bin_dir().join("tee-askpass"));
+        let mut pty = on_terminal(cmd, PASSPHRASE_PROMPT, None);
+        pty.send(&format!("{}\n", "a".repeat(1023)));
 
         assert_eq!(finish(&mut pty), Some(0));
 
-        assert_eq!(
-            sandbox.record("askpass_stdout"),
-            format!("{}\n", "a".repeat(1023)).as_bytes()
-        );
+        let written = std::fs::read(sandbox.home_dir().join("written")).unwrap();
+        assert_eq!(written, format!("{}\n", "a".repeat(1023)).as_bytes());
         assert_eq!(sandbox.record("askpass_status"), b"exit 0");
+        assert_eq!(sandbox.record("answer"), "a".repeat(1023).as_bytes());
     }
 
     // SC-91

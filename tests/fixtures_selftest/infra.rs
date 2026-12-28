@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::common::pty::poll_until;
 use crate::common::runner::{TimedOut, run_for, run_with_stdin};
-use crate::common::{CANARY, Sandbox, StoreMode};
+use crate::common::{CANARY, FAKE_SSH_EXE, Sandbox, StoreMode};
 use crate::text;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -63,6 +63,36 @@ fn runner_does_not_hang_on_a_child_that_never_reads_a_large_stdin() {
     let result = run_for(&mut cmd, &vec![b'x'; 4 << 20], Duration::from_secs(10));
 
     assert_eq!(result.expect("must finish").status.code(), Some(0));
+}
+
+// Linux refuses to execute a file that any process holds open for writing ("Text file busy"),
+// and a process forked by another thread holds every descriptor of this one until its own exec.
+// Each thread here installs an executable and starts it at once, while the others keep forking.
+#[test]
+fn a_freshly_installed_executable_can_be_started_while_other_threads_start_processes() {
+    thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(install_and_start_repeatedly);
+        }
+    });
+}
+
+fn install_and_start_repeatedly() {
+    let sandbox = Sandbox::new();
+    for round in 0..40 {
+        let (script, copy) = (format!("script{round}"), format!("copy{round}"));
+        sandbox.install_script(&script, "exit 0");
+        sandbox.install(&copy, FAKE_SSH_EXE);
+        start(&sandbox, &script);
+        start(&sandbox, &copy);
+    }
+}
+
+/// Starts `bin/<name>` with `-V`, which a script ignores and fake-ssh answers with status 0.
+fn start(sandbox: &Sandbox, name: &str) {
+    let mut cmd = sandbox.command(sandbox.bin_dir().join(name));
+    cmd.arg("-V");
+    assert_eq!(sandbox.run(&mut cmd).status.code(), Some(0), "{name}");
 }
 
 // --- sandbox environment ---

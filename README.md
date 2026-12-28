@@ -3,6 +3,17 @@
 Supplies SSH passwords from the OS secret store (macOS Keychain, Linux Secret
 Service) to OpenSSH through `SSH_ASKPASS`.
 
+## Install
+
+ssh-pass needs OpenSSH 8.4 or later. With Rust 1.87 or later:
+
+```sh
+cargo install --git https://github.com/Erik142/ssh-pass --locked
+```
+
+Add `--tag vX.Y.Z` to install one release. Each release also has prebuilt binaries for macOS 14 and
+Linux (glibc 2.31), or later, on arm64 and x86_64. ssh-pass is not on crates.io.
+
 ## Build and test
 
 ```sh
@@ -24,6 +35,19 @@ check that the binary contains the fake backend before using it:
 CARGO_TARGET_DIR=target/tb cargo build --features test-backend --bins
 strings target/tb/debug/ssh-pass | grep -c SSH_PASS_TEST_BACKEND   # must be non-zero
 ```
+
+### CI and releases
+
+`.github/workflows/build.yml` runs every check, then builds the binaries:
+
+- **Pull requests and pushes to `main`** keep the binaries as workflow artifacts. Nothing is tagged.
+- **A manual run on `main`** also runs the OpenSSH 8.4p1 tests, then creates the `vX.Y.Z` tag and a
+  GitHub release with the binaries and `SHA256SUMS`.
+
+The version comes from the [Conventional Commits](https://www.conventionalcommits.org) since the
+last `vX.Y.Z` tag: `feat` raises the minor version, `!` or a `BREAKING CHANGE:` footer the major
+version, and anything else the patch version. A released binary prints that version for `--version`.
+A local build prints the version in `Cargo.toml`.
 
 ## Mapping mode (`ssh-pass user@host`)
 

@@ -12,6 +12,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
+use common::executable::copy_executable;
 use common::{FAKE_SSH_EXE, Sandbox, stderr_of};
 use support::{ORIG_ANSWER, install_orig_askpass, record_names, text_record};
 
@@ -214,7 +215,7 @@ fn sc137_ssh_g_runs_the_requesters_own_executable_arguments_and_directory() {
     let sandbox = Sandbox::new();
     let (outside, workdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let copy = outside.path().join("ssh");
-    fs::copy(FAKE_SSH_EXE, &copy).unwrap();
+    copy_executable(FAKE_SSH_EXE, &copy);
     let config = "[[host]]\nmatch = \"admin@h\"\nentry = \"router\"\n";
     let (copy_arg, dir_arg) = (copy.to_str().unwrap(), workdir.path().to_str().unwrap());
     let args = [

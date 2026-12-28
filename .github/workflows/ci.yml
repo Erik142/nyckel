@@ -1,19 +1,16 @@
 name: ci
 
-# Pull-request gate (T-06): fmt, clippy, fake-backend tests on macOS and Linux with the network
-# disabled (NFR-04, NFR-08), glibc 2.31 build (NFR-08), MSRV 1.85 (NFR-09), release-build checks
+# Gate for pull requests, main and releases (T-06): fmt, clippy, fake-backend tests on macOS and Linux with the network
+# disabled (NFR-04, NFR-08), glibc 2.31 build (NFR-08), MSRV 1.87 (NFR-09), release-build checks
 # (NFR-05, NFR-10). No secrets are used. Actions are pinned by commit SHA; no build cache is used,
 # so nothing a fork PR writes can be read back by a protected run.
 
+# Called by build.yml, which owns the triggers and the concurrency group.
 on:
-  pull_request:
+  workflow_call:
 
 permissions:
   contents: read
-
-concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -57,7 +54,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macos-arm64, os: macos-14 }
+          - { name: macos-arm64, os: macos-15 }
           - { name: linux-x86_64, os: ubuntu-24.04 }
           - { name: linux-aarch64, os: ubuntu-24.04-arm }
     steps:
@@ -113,19 +110,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: install Rust (rustup)
+      # The suite checks file permissions, which root ignores, so it runs as a normal user.
+      - name: install Rust (rustup) for a non-root user
         run: |
-          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          useradd --create-home ci
+          chown -R ci "$PWD"
+          runuser -u ci -- env HOME=/home/ci sh -c "curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable"
       - name: glibc version
         run: ldd --version | head -1 | tee /dev/stderr | grep -q ' 2\.31$'
       - name: build and test on glibc 2.31
         run: |
-          cargo build --locked --release
-          cargo test --locked --features test-backend
+          as_ci() { runuser -u ci -- env HOME=/home/ci PATH="/home/ci/.cargo/bin:$PATH" "$@"; }
+          as_ci cargo build --locked --release
+          as_ci cargo test --locked --features test-backend
 
   msrv:
-    # NFR-09: minimum supported Rust version 1.85 (rust-version in Cargo.toml).
+    # NFR-09: minimum supported Rust version 1.87 (rust-version in Cargo.toml).
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -134,9 +134,9 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          toolchain: "1.85.0"
-      - run: cargo +1.85.0 check --locked --all-targets --features test-backend
-      - run: cargo +1.85.0 build --locked --release
+          toolchain: "1.87.0"
+      - run: cargo +1.87.0 check --locked --all-targets --features test-backend
+      - run: cargo +1.87.0 build --locked --release
 
   deny:
     # Dependency policy (deny.toml): advisories, licenses, bans, sources. The action fetches the

@@ -14,6 +14,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use common::executable::copy_executable;
 use common::op_guard::{
     assert_refused_outside, assert_startable, check_other_ssh_pass, check_path,
     check_test_backend_build, clear_env, path_values, resolved_against,
@@ -125,7 +126,7 @@ fn a_set_path_argument_inside_the_sandbox_that_holds_a_test_op_is_accepted() {
     fs::create_dir(&dir).unwrap();
     fs::write(dir.join("op"), b"a test file").unwrap();
     sandbox.install_script("ssh", "exit 0");
-    fs::copy(sandbox.bin_dir().join("ssh"), dir.join("ssh")).unwrap();
+    copy_executable(sandbox.bin_dir().join("ssh"), dir.join("ssh"));
     let mut cmd = sandbox.command(SSH_RUNNER_EXE);
     cmd.arg("--set")
         .arg(format!("PATH={}", dir.display()))
@@ -329,10 +330,11 @@ fn the_clear_record_is_not_passed_to_the_child() {
 // in the files below, which start system tools only (`pgrep`, `ps`, `cargo`) or have their own
 // harness. Entries are paths relative to `tests/`, matched exactly; an entry ending in `/` covers
 // that directory.
-const RAW_START_ALLOWED: [&str; 15] = [
+const RAW_START_ALLOWED: [&str; 16] = [
     "op_guard_selftest.rs",
     "common/pty.rs",            // `Pty::spawn` calls the guard itself
     "common/runner.rs",         // the guarded runner's own spawn
+    "common/executable.rs",     // cp and sh with env_clear and a system PATH
     "common/keychain_guard.rs", // native tests, NFR-24
     "common/secret_service_session.rs",
     "common/process_guard_standin.rs", // starts only programs inside the temporary directory

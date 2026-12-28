@@ -6,6 +6,7 @@ mod common;
 
 use std::fs;
 
+use common::executable::copy_executable;
 use common::{Sandbox, stderr_of};
 
 /// Replaces the `ssh` of the sandbox by a script that logs every invocation, `-V` included,
@@ -183,7 +184,7 @@ fn sc09_target_is_the_same_process_and_the_same_file_that_answered_version_probe
 fn sc09_first_ssh_on_path_is_the_one_that_runs() {
     let sandbox = Sandbox::new();
     let later = tempfile::tempdir().unwrap();
-    fs::copy(common::FAKE_SSH_EXE, later.path().join("ssh")).unwrap();
+    copy_executable(common::FAKE_SSH_EXE, later.path().join("ssh"));
     let path = format!("{}:{}", sandbox.bin_dir().display(), later.path().display());
     let mut cmd = sandbox.ssh_pass(&["--pass", "router", "h"]);
 

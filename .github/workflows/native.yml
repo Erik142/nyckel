@@ -1,21 +1,18 @@
 name: native
 
-# Native-backend tests on every pull request (NFR-13).
+# Native-backend tests on every pull request and push to main (NFR-13).
 #   macOS: SC-64, SC-86 with a temporary default keychain  -> tests/native_keychain.rs (T-04)
 #   Linux: SC-65, SC-87 under dbus-run-session + gnome-keyring-daemon --unlock
 #                                                          -> tests/native_secret_service.rs (T-05)
 # Missing test targets fail the job on purpose (T-04 and T-05 land before the first push). No secrets
 # are used; the keyring password below is a throwaway.
 
+# Called by build.yml, which owns the triggers and the concurrency group.
 on:
-  pull_request:
+  workflow_call:
 
 permissions:
   contents: read
-
-concurrency:
-  group: native-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -23,7 +20,7 @@ env:
 
 jobs:
   macos-keychain:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

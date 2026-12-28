@@ -14,11 +14,11 @@ mod op_support;
 mod support;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use abort_support::assert_ended_by_signal;
+use common::executable::{copy_executable, write_executable};
 use common::{FAKE_OP_EXE, OP_CANARY, Sandbox, stderr_of};
 use op_support::{
     REFERENCE, asking, asking_once, assert_aborted, process_exists, read_end, read_pid,
@@ -30,8 +30,7 @@ fn path_with_op(sandbox: &Sandbox, mode: u32) -> String {
     let dir = sandbox.bin_dir().join("only-op");
     fs::create_dir_all(&dir).unwrap();
     let op = dir.join("op");
-    fs::write(&op, b"not a program").unwrap();
-    fs::set_permissions(&op, fs::Permissions::from_mode(mode)).unwrap();
+    write_executable(&op, b"not a program", mode);
     format!("{}:/usr/bin:/bin", dir.display())
 }
 
@@ -295,8 +294,7 @@ fn dir_with_op_and_sub(sandbox: &Sandbox) -> std::path::PathBuf {
     let dir = sandbox.bin_dir().join("cwd");
     fs::create_dir_all(dir.join("sub")).unwrap();
     for op in [dir.join("op"), dir.join("sub").join("op")] {
-        fs::copy(FAKE_OP_EXE, &op).unwrap();
-        fs::set_permissions(&op, fs::Permissions::from_mode(0o755)).unwrap();
+        copy_executable(FAKE_OP_EXE, &op);
     }
     dir
 }

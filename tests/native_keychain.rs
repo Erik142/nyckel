@@ -30,6 +30,12 @@ mod backend;
 )]
 #[path = "../src/display.rs"]
 mod display;
+#[allow(
+    dead_code,
+    reason = "only part of the shared helpers is used by this test crate"
+)]
+#[path = "common/executable.rs"]
+mod executable;
 #[path = "common/keychain_guard.rs"]
 mod keychain_guard;
 #[allow(dead_code, reason = "the backend module is shared whole")]

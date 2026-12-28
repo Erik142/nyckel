@@ -31,6 +31,12 @@ use std::process::ExitCode;
 use cli::Mode;
 use error::Failure;
 
+/// The version that CI computed for this build, else the one in Cargo.toml.
+const VERSION: &str = match option_env!("SSH_PASS_BUILD_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 fn print_stdout(text: &str) -> Result<(), Failure> {
     std::io::stdout()
         .write_all(text.as_bytes())
@@ -40,7 +46,7 @@ fn print_stdout(text: &str) -> Result<(), Failure> {
 fn run(mode: Mode) -> Result<(), Failure> {
     match mode {
         Mode::Help => print_stdout(cli::USAGE),
-        Mode::Version => print_stdout(concat!("ssh-pass ", env!("CARGO_PKG_VERSION"), "\n")),
+        Mode::Version => print_stdout(&format!("ssh-pass {VERSION}\n")),
         Mode::Wrapper {
             options,
             entry,
