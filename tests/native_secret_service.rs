@@ -32,7 +32,6 @@ mod session;
 
 use std::ffi::OsStr;
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier, mpsc};
 use std::time::Duration;
 
@@ -209,18 +208,15 @@ fn concurrent_add_stores_at_most_one_secret() {
 }
 
 /// SC-87, FR-65, E-10, A-17: a locked collection ends as `Locked` once the unlock prompt is
-/// dismissed. Leaves the collection locked, so it runs last.
+/// cancelled. Leaves the collection locked, so it runs last.
 fn locked_collection_without_prompter_is_locked() {
     session::lock_default_collection();
-    let stop = Arc::new(AtomicBool::new(false));
-    let dismisser = session::spawn_prompt_dismisser(Arc::clone(&stop));
+    let _prompter = session::CancellingPrompter::start();
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || tx.send(backend::open().list()).expect("send result"));
 
     let outcome = rx.recv_timeout(LOCKED_CALL_TIMEOUT);
 
-    stop.store(true, Ordering::Relaxed);
-    dismisser.join().expect("dismisser thread");
     assert_eq!(
         outcome.expect("list returned within the timeout"),
         Err(BackendError::Locked)
@@ -229,13 +225,10 @@ fn locked_collection_without_prompter_is_locked() {
 
 /// SC-87 through the CLI, A-17 included: the collection is still locked by the previous step.
 fn locked_collection_cli_ls_exits_4() {
-    let stop = Arc::new(AtomicBool::new(false));
-    let dismisser = session::spawn_prompt_dismisser(Arc::clone(&stop));
+    let _prompter = session::CancellingPrompter::start();
 
     let ls = ssh_pass(&["ls"], b"", LOCKED_CALL_TIMEOUT);
 
-    stop.store(true, Ordering::Relaxed);
-    dismisser.join().expect("dismisser thread");
     assert_eq!(ls.status.code(), Some(4), "{:?}", ls.stderr);
     assert!(ls.stderr.starts_with(b"ssh-pass: "), "{:?}", ls.stderr);
 }

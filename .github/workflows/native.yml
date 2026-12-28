@@ -36,7 +36,26 @@ jobs:
       - name: native keychain tests (SC-64, SC-86)
         env:
           SSH_PASS_NATIVE_TESTS: "1"
-        run: cargo test --locked --test native_keychain -- --ignored --test-threads=1
+        # The runner has a GUI session, where a locked keychain opens a dialog that nobody answers.
+        # Only root may create a session, so sudo starts it and python returns to the runner's user.
+        run: |
+          cat >"$RUNNER_TEMP/without-gui.py" <<'PYTHON'
+          import ctypes, os, sys
+          security = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
+          status = security.SessionCreate(0, 0)
+          session, attributes = ctypes.c_uint32(), ctypes.c_uint32()
+          security.SessionGetInfo(0xFFFFFFFF, ctypes.byref(session), ctypes.byref(attributes))
+          if status != 0 or attributes.value & 0x10:
+              sys.exit(f"no session without GUI: status {status}, attributes {attributes.value:#x}")
+          user, group = int(os.environ["SUDO_UID"]), int(os.environ["SUDO_GID"])
+          os.initgroups(os.environ["SUDO_USER"], group)
+          os.setgid(group)
+          os.setuid(user)
+          os.execvp(sys.argv[1], sys.argv[1:])
+          PYTHON
+          sudo --preserve-env /usr/bin/python3 "$RUNNER_TEMP/without-gui.py" \
+            env HOME="$HOME" USER="$USER" LOGNAME="$USER" PATH="$PATH" \
+            cargo test --locked --test native_keychain -- --ignored --test-threads=1
 
   linux-secret-service:
     runs-on: ubuntu-24.04

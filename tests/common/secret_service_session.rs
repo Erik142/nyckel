@@ -1,20 +1,16 @@
 //! Helpers for the native Secret Service tests: a guard, access to the provider that is
-//! independent of the backend under test (foreign items, labels, lock) and a prompt dismisser.
+//! independent of the backend under test (foreign items, labels, lock) and a prompter that cancels.
 //! Runs only inside a session such as `dbus-run-session` with an unlocked gnome-keyring.
 
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::thread;
 
 use secret_service::EncryptionType;
 use secret_service::blocking::{Collection, SecretService};
+use zbus::message::Header;
+use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 const GUARD_VAR: &str = "SSH_PASS_NATIVE_TESTS";
-const SS_NAME: &str = "org.freedesktop.secrets";
-const PROMPT_ROOT: &str = "/org/freedesktop/secrets/prompt";
-const POLL: Duration = Duration::from_millis(100);
 
 /// Refuses to touch a real keyring unless the operator opted in.
 pub fn require_native_guard() {
@@ -71,47 +67,77 @@ pub fn lock_default_collection() {
     with_default_collection(|c| c.lock().expect("lock default collection"));
 }
 
-/// Dismisses every pending prompt through the prompt's `Dismiss` method (A-17 fallback) until
-/// `stop` is set. Prompt objects live below `PROMPT_ROOT` (UNVERIFIED against gnome-keyring:
-/// only CI can confirm the path); a provider that completes the prompt itself leaves nothing
-/// to dismiss.
-pub fn spawn_prompt_dismisser(stop: Arc<AtomicBool>) -> JoinHandle<()> {
-    thread::spawn(move || {
-        let conn = zbus::blocking::Connection::session().expect("session bus");
-        while !stop.load(Ordering::Relaxed) {
-            child_nodes(&conn, PROMPT_ROOT)
-                .iter()
-                .for_each(|prompt| dismiss(&conn, &format!("{PROMPT_ROOT}/{prompt}")));
-            thread::sleep(POLL);
+/// Stands in for the desktop's password dialog and answers every prompt as cancelled (SC-87).
+/// gnome-keyring exits when the real prompter cannot open a display, and it lets only the caller
+/// of `Unlock` dismiss a prompt, so the test provides the prompter service itself. Prompts are
+/// cancelled for as long as this value lives.
+pub struct CancellingPrompter {
+    _connection: zbus::blocking::Connection,
+}
+
+impl CancellingPrompter {
+    pub fn start() -> Self {
+        let connection = zbus::blocking::connection::Builder::session()
+            .and_then(|b| b.name("org.gnome.keyring.SystemPrompter"))
+            .and_then(|b| b.serve_at("/org/gnome/keyring/Prompter", PrompterService))
+            .and_then(zbus::blocking::connection::Builder::build)
+            .expect("provide the prompter service");
+        Self {
+            _connection: connection,
         }
-    })
+    }
 }
 
-fn dismiss(conn: &zbus::blocking::Connection, path: &str) {
-    // The prompt may already be gone; a failed dismissal is not a test failure.
-    let _ = conn.call_method(
-        Some(SS_NAME),
-        path,
-        Some("org.freedesktop.Secret.Prompt"),
-        "Dismiss",
-        &(),
-    );
+struct PrompterService;
+
+/// gcr's private protocol: the provider calls these methods and is answered on its callback
+/// object. The answer "" says that the prompter is ready, "no" that the user cancelled.
+#[allow(clippy::too_many_arguments, reason = "gcr defines the signature")]
+#[zbus::interface(name = "org.gnome.keyring.internal.Prompter")]
+impl PrompterService {
+    fn begin_prompting(
+        &self,
+        callback: OwnedObjectPath,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+    ) {
+        answer(connection, &header, callback, "");
+    }
+
+    fn perform_prompt(
+        &self,
+        callback: OwnedObjectPath,
+        _kind: &str,
+        _properties: HashMap<String, OwnedValue>,
+        _exchange: &str,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+    ) {
+        answer(connection, &header, callback, "no");
+    }
+
+    fn stop_prompting(&self, _callback: OwnedObjectPath) {}
 }
 
-/// Child object names of `path` from the D-Bus introspection XML; empty when `path` is absent.
-fn child_nodes(conn: &zbus::blocking::Connection, path: &str) -> Vec<String> {
-    let reply = conn.call_method(
-        Some(SS_NAME),
-        path,
-        Some("org.freedesktop.DBus.Introspectable"),
-        "Introspect",
-        &(),
-    );
-    let Ok(reply) = reply else { return Vec::new() };
-    let xml: String = reply.body().deserialize().unwrap_or_default();
-    xml.split("<node name=\"")
-        .skip(1)
-        .filter_map(|rest| rest.split('"').next())
-        .map(str::to_owned)
-        .collect()
+/// Calls `PromptReady` from another thread, so that the method being served returns first.
+fn answer(
+    connection: &zbus::Connection,
+    header: &Header<'_>,
+    callback: OwnedObjectPath,
+    reply: &'static str,
+) {
+    let connection = zbus::blocking::Connection::from(connection.clone());
+    let caller = header.sender().expect("caller on a message bus").to_owned();
+    thread::spawn(move || {
+        let properties = HashMap::<&str, Value<'_>>::new();
+        connection
+            .call_method(
+                Some(caller),
+                callback,
+                Some("org.gnome.keyring.internal.Prompter.Callback"),
+                "PromptReady",
+                &(reply, properties, ""),
+            )
+            .expect("answer the prompt");
+    });
 }

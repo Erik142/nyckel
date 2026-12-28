@@ -49,6 +49,8 @@ mod process_guard;
 #[path = "common/runner.rs"]
 mod runner;
 
+use std::sync::{Mutex, PoisonError};
+
 use backend::{Backend, BackendError, EntryName, WriteMode, WriteRequest};
 use keychain_guard::KeychainGuard;
 use secret::Secret;
@@ -167,6 +169,32 @@ fn entry(name: &str) -> EntryName {
     EntryName::parse(std::ffi::OsStr::new(name)).expect("valid entry name")
 }
 
+/// The Security framework caches the default keychain for the life of a process, so a second test
+/// in the same process would still use the keychain of the first one. Runs the test `name` in a
+/// new process and returns true; returns false in that new process, where the test body runs.
+fn rerun_in_own_process(name: &str) -> bool {
+    const CHILD_VAR: &str = "SSH_PASS_TEST_KEYCHAIN_CHILD";
+    // The tests change the default keychain of the user, so only one may run at a time.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    if std::env::var_os(CHILD_VAR).is_some() {
+        return false;
+    }
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--ignored", "--nocapture"])
+        .env(CHILD_VAR, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{name} failed in its own process: {}\n{stdout}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
 /// Runs the built `ssh-pass` against the real keychain: the fake backend and the askpass
 /// variable are removed from its environment. The temporary keychain is the default one for
 /// the child too, because the guard switched it for the user session.
@@ -181,6 +209,9 @@ fn ssh_pass(args: &[&str], stdin: &[u8]) -> std::process::Output {
 #[test]
 #[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
 fn create_read_replace_delete_round_trip() {
+    if rerun_in_own_process("create_read_replace_delete_round_trip") {
+        return;
+    }
     let fx = Fixture::new();
 
     fx.write("it-test-1", "first", WriteMode::CreateOnly)
@@ -198,13 +229,16 @@ fn create_read_replace_delete_round_trip() {
 #[test]
 #[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
 fn stored_item_has_service_account_and_label() {
+    if rerun_in_own_process("stored_item_has_service_account_and_label") {
+        return;
+    }
     let fx = Fixture::new();
 
     fx.write("it-test-1", "pw", WriteMode::CreateOnly).unwrap();
 
     let attributes = fx.find("ssh-pass", "it-test-1").unwrap();
     assert!(
-        attributes.contains(r#""labl"<blob>="ssh-pass: it-test-1""#),
+        attributes.contains(r#"0x00000007 <blob>="ssh-pass: it-test-1""#),
         "{attributes}"
     );
     assert!(
@@ -220,6 +254,9 @@ fn stored_item_has_service_account_and_label() {
 #[test]
 #[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
 fn replace_refreshes_label_and_creates_a_missing_item() {
+    if rerun_in_own_process("replace_refreshes_label_and_creates_a_missing_item") {
+        return;
+    }
     let fx = Fixture::new();
 
     fx.write("fresh", "pw", WriteMode::Replace).unwrap();
@@ -235,6 +272,9 @@ fn replace_refreshes_label_and_creates_a_missing_item() {
 #[test]
 #[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
 fn create_only_on_an_existing_entry_is_exists_and_keeps_the_secret() {
+    if rerun_in_own_process("create_only_on_an_existing_entry_is_exists_and_keeps_the_secret") {
+        return;
+    }
     let fx = Fixture::new();
     fx.write("it-test-1", "original", WriteMode::CreateOnly)
         .unwrap();
@@ -248,6 +288,9 @@ fn create_only_on_an_existing_entry_is_exists_and_keeps_the_secret() {
 #[test]
 #[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
 fn missing_entry_is_not_found_for_read_and_delete() {
+    if rerun_in_own_process("missing_entry_is_not_found_for_read_and_delete") {
+        return;
+    }
     let fx = Fixture::new();
 
     assert_eq!(fx.read("nope"), Err(BackendError::NotFound));
@@ -261,6 +304,9 @@ fn missing_entry_is_not_found_for_read_and_delete() {
 #[test]
 #[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
 fn list_is_empty_for_a_keychain_without_ssh_pass_items() {
+    if rerun_in_own_process("list_is_empty_for_a_keychain_without_ssh_pass_items") {
+        return;
+    }
     let fx = Fixture::new();
     fx.add_foreign("other", "it-test-1");
 
@@ -270,6 +316,9 @@ fn list_is_empty_for_a_keychain_without_ssh_pass_items() {
 #[test]
 #[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
 fn foreign_items_are_never_listed_read_or_deleted() {
+    if rerun_in_own_process("foreign_items_are_never_listed_read_or_deleted") {
+        return;
+    }
     let fx = Fixture::new();
     fx.add_foreign("other", "it-test-1");
     fx.add_foreign("other", "foreign-only");
@@ -300,6 +349,9 @@ fn foreign_items_are_never_listed_read_or_deleted() {
 #[test]
 #[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
 fn entries_that_differ_only_in_case_are_distinct() {
+    if rerun_in_own_process("entries_that_differ_only_in_case_are_distinct") {
+        return;
+    }
     let fx = Fixture::new();
     fx.write("Router", "upper", WriteMode::CreateOnly).unwrap();
     fx.write("router", "lower", WriteMode::CreateOnly).unwrap();
@@ -315,6 +367,9 @@ fn entries_that_differ_only_in_case_are_distinct() {
 #[test]
 #[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
 fn locked_keychain_without_interaction_is_locked_for_every_operation() {
+    if rerun_in_own_process("locked_keychain_without_interaction_is_locked_for_every_operation") {
+        return;
+    }
     let fx = Fixture::new();
     fx.write("it-test-2", "pw", WriteMode::CreateOnly).unwrap();
     fx.guard.lock().unwrap();
@@ -341,6 +396,9 @@ fn locked_keychain_without_interaction_is_locked_for_every_operation() {
 #[test]
 #[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
 fn cli_set_ls_rm_round_trip_leaves_foreign_item_alone() {
+    if rerun_in_own_process("cli_set_ls_rm_round_trip_leaves_foreign_item_alone") {
+        return;
+    }
     let fx = Fixture::new();
     fx.add_foreign("other", "it-test-1");
 
@@ -349,7 +407,7 @@ fn cli_set_ls_rm_round_trip_leaves_foreign_item_alone() {
     assert_eq!(set.status.code(), Some(0), "{:?}", set.stderr);
     let attributes = fx.find("ssh-pass", "it-test-1").unwrap();
     assert!(
-        attributes.contains(r#""labl"<blob>="ssh-pass: it-test-1""#),
+        attributes.contains(r#"0x00000007 <blob>="ssh-pass: it-test-1""#),
         "{attributes}"
     );
     let ls = ssh_pass(&["ls"], b"");
@@ -365,10 +423,14 @@ fn cli_set_ls_rm_round_trip_leaves_foreign_item_alone() {
     );
 }
 
-/// SC-86 through the CLI: a locked keychain and no GUI session give exit 4.
+/// SC-86 through the CLI: a locked keychain and no GUI session give exit 4. In a GUI session macOS
+/// shows its unlock dialog instead; native.yml starts the tests in a session without one.
 #[test]
 #[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
 fn cli_ls_on_a_locked_keychain_exits_4() {
+    if rerun_in_own_process("cli_ls_on_a_locked_keychain_exits_4") {
+        return;
+    }
     let fx = Fixture::new();
     fx.write("it-test-2", "pw", WriteMode::CreateOnly).unwrap();
     fx.guard.lock().unwrap();
