@@ -21,6 +21,7 @@ mod records;
 mod report;
 mod secret;
 mod selfpath;
+mod shell_init;
 mod tty;
 mod wrapper;
 
@@ -47,6 +48,7 @@ fn run(mode: Mode) -> Result<(), Failure> {
     match mode {
         Mode::Help => print_stdout(cli::USAGE),
         Mode::Version => print_stdout(&format!("ssh-pass {VERSION}\n")),
+        Mode::Eval { shell, git } => print_stdout(&shell.code(git)),
         Mode::Wrapper {
             options,
             entry,

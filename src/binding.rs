@@ -10,7 +10,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 
-use crate::procinfo::{self, Pid, StartTime, Unreadable};
+use crate::procinfo::{self, Pid, StartLookup, StartTime, Unreadable};
 
 /// Longest parent chain from the requester up to the wrapper (BR-04 c).
 const MAX_PARENT_STEPS: usize = 64;
@@ -73,6 +73,13 @@ impl Claim {
         let pid = pid.parse::<Pid>().ok().filter(|p| digits && *p > 0)?;
         let start = start?.to_str()?.to_owned();
         Some(Self { pid, start })
+    }
+
+    fn of_environment() -> Option<Self> {
+        Self::parse(
+            std::env::var_os("SSH_PASS_WRAPPER_PID").as_deref(),
+            std::env::var_os("SSH_PASS_WRAPPER_START").as_deref(),
+        )
     }
 }
 
@@ -148,13 +155,30 @@ pub fn bind() -> Result<Requester, Unbound> {
         pid: requester,
         condition,
     };
-    let claim = Claim::parse(
-        std::env::var_os("SSH_PASS_WRAPPER_PID").as_deref(),
-        std::env::var_os("SSH_PASS_WRAPPER_START").as_deref(),
-    )
-    .ok_or(unbound(Condition::B))?;
+    let claim = Claim::of_environment().ok_or(unbound(Condition::B))?;
     let start = bound_start_time(&Os, requester, &claim).map_err(unbound)?;
     capture(requester, claim.pid, start).ok_or(unbound(Condition::F))
+}
+
+/// BR-50: the wrapper that this process is a command of, if any. Such a mapping-mode run passes
+/// through, so it releases nothing; that is why an unreadable process counts as "is one".
+pub fn outer_wrapper() -> Option<Pid> {
+    let claim = Claim::of_environment()?;
+    // SAFETY: getpid cannot fail and takes no arguments.
+    let own = unsafe { libc::getpid() };
+    let found = procinfo::start_lookup(claim.pid);
+    is_command_of(&Os, own, &claim, &found).then_some(claim.pid)
+}
+
+/// BR-50 b and c: the claimed wrapper may still be that process, and no `ssh` is known to be on
+/// the way to it. An `ssh-pass` that an `ssh` started (`ProxyCommand`) keeps its own entry.
+fn is_command_of(procs: &impl Processes, own: Pid, claim: &Claim, wrapper: &StartLookup) -> bool {
+    let may_be_wrapper = match wrapper {
+        StartLookup::Found(start) => start.as_str() == claim.start,
+        StartLookup::Gone => false,
+        StartLookup::Unknown => true,
+    };
+    may_be_wrapper && (own == claim.pid || walk_to_wrapper(procs, own, claim.pid) != Ok(true))
 }
 
 /// Applies BR-04 a, c, d, e and f in letter order (b is the claim itself); returns the

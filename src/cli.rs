@@ -6,6 +6,7 @@ use std::os::unix::ffi::OsStrExt;
 
 use crate::backend::{EntryName, onepassword};
 use crate::error::{Failure, code};
+use crate::shell_init::Shell;
 
 pub const USAGE: &str = "\
 Usage:
@@ -21,6 +22,7 @@ Usage:
   ssh-pass set <entry>                            store or replace an entry
   ssh-pass rm <entry>                             delete an entry
   ssh-pass ls                                     list entries
+  ssh-pass --eval <fish|bash|zsh> [--no-git]      print shell setup code
   ssh-pass --help | --version
 
   -v         write debug lines (ssh-pass: debug: ...) to stderr
@@ -28,7 +30,7 @@ Usage:
 ";
 
 /// Words that never select askpass mode (BR-12).
-const RESERVED_WORDS: [&str; 6] = ["ls", "-h", "--help", "-V", "--version", "--ssh"];
+const RESERVED_WORDS: [&str; 7] = ["ls", "-h", "--help", "-V", "--version", "--ssh", "--eval"];
 
 /// Words that no ssh-pass option may precede (BR-26 a) and that are never destinations.
 const STANDALONE_WORDS: [&str; 8] = ["-h", "--help", "-V", "--version", "add", "set", "rm", "ls"];
@@ -109,6 +111,11 @@ pub enum Mode {
         ssh_args: Vec<OsString>,
     },
     Management(MgmtCommand),
+    /// `--eval <shell> [--no-git]`: print the shell setup code (FR-247).
+    Eval {
+        shell: Shell,
+        git: bool,
+    },
     Help,
     Version,
 }
@@ -159,6 +166,9 @@ fn wrapper_mode(options: Options, entry: &OsStr, rest: &[OsString]) -> Result<Mo
     let entry = EntryName::parse(entry).map_err(|e| usage_error(&e.to_string()))?;
     let target = match rest {
         [] => return Err(usage_error("no ssh arguments after the entry name")),
+        [first, ..] if first == "--eval" => {
+            return Err(usage_error("--pass cannot be used with --eval"));
+        }
         [separator, command @ ..] if separator == "--" => match command {
             [] => return Err(usage_error("no command after --")),
             [program, args @ ..] => Target::Command {
@@ -188,6 +198,29 @@ fn explain_mode(options: Options, ssh_args: &[OsString]) -> Result<Mode, Failure
         verbose: options.verbose,
         ssh_args: ssh_args.to_vec(),
     })
+}
+
+fn is_eval(word: &OsStr) -> bool {
+    word == "--eval" || word.as_bytes().starts_with(b"--eval=")
+}
+
+/// `--eval` in the leading position (BR-26 g, E-82). `flag` is the first ssh-pass option.
+fn eval_mode(flag: Option<Flag>, head: &OsStr, tail: &[OsString]) -> Result<Mode, Failure> {
+    const NEEDS_SHELL: &str = "--eval needs a shell: fish, bash or zsh";
+    if let Some(flag) = flag {
+        let reason = format!("{} cannot be used with --eval", flag.text());
+        return Err(usage_error(&reason));
+    }
+    let shell = tail.first().and_then(|word| Shell::parse(word));
+    let Some(shell) = shell.filter(|_| head == "--eval") else {
+        return Err(usage_error(NEEDS_SHELL));
+    };
+    let git = match &tail[1..] {
+        [] => true,
+        [word] if word == "--no-git" => false,
+        _ => return Err(usage_error("--eval takes a shell and at most --no-git")),
+    };
+    Ok(Mode::Eval { shell, git })
 }
 
 /// Reason for a reference given to `add`, `set` or `rm` (FR-237, BR-38).
@@ -239,6 +272,9 @@ pub fn parse(args: &[OsString], askpass_entry: Option<&OsStr>) -> Result<Mode, F
             None => "no arguments",
         }));
     };
+    if is_eval(head) {
+        return eval_mode(first_option, head, tail);
+    }
     let word = head.to_str();
     let standalone = word.filter(|w| STANDALONE_WORDS.contains(w));
     if let (Some(flag), Some(word)) = (first_option, standalone) {
