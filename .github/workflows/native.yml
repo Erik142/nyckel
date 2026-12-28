@@ -20,7 +20,9 @@ env:
 
 jobs:
   macos-keychain:
-    runs-on: macos-26
+    # Intel, because GitHub often has no arm64 Mac free (see ci.yml). The keychain calls do not
+    # depend on the CPU.
+    runs-on: macos-26-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -1,12 +1,15 @@
-//! What the pre-flight reads from outside: the process environment and the two `ssh` runs.
+//! What the pre-flight reads from outside: the process environment, the two `ssh` runs and the
+//! process table.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+use crate::binding;
 use crate::config;
 use crate::destination::{self, Destination};
 use crate::error::Failure;
 use crate::preflight::{SshCheck, check_ssh};
+use crate::procinfo::Pid;
 
 /// What the pre-flight reads from the process environment: `PATH` (BR-14 step 2) and the config
 /// file location (BR-25).
@@ -24,13 +27,16 @@ impl Env {
     }
 }
 
-/// The two `ssh` runs of the pre-flight (IO boundary: tests answer without spawning `ssh`).
+/// The two `ssh` runs of the pre-flight and its look at the process table (IO boundary: tests
+/// answer without spawning `ssh`).
 pub(super) trait Probe {
     /// Step 2 of BR-14: finds `ssh` in `path_var` and checks its version.
     fn check_ssh(&self, path_var: Option<&OsStr>) -> Result<SshCheck, Failure>;
     /// Step 4 of BR-14: `ssh -G` with `ssh` and `args`; `None` when the arguments name no
     /// destination (BR-27 e).
     fn resolve(&self, ssh: &Path, args: &[OsString]) -> Result<Option<Destination>, Failure>;
+    /// BR-50: the wrapper that this process is a command of, if any.
+    fn outer_wrapper(&self) -> Option<Pid>;
 }
 
 /// The real `ssh`.
@@ -43,5 +49,9 @@ impl Probe for Live {
 
     fn resolve(&self, ssh: &Path, args: &[OsString]) -> Result<Option<Destination>, Failure> {
         destination::resolve(ssh, args)
+    }
+
+    fn outer_wrapper(&self) -> Option<Pid> {
+        binding::outer_wrapper()
     }
 }

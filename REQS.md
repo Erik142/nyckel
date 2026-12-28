@@ -1,7 +1,7 @@
 ## Feature: Supply SSH passwords from the OS secret store or 1Password, selected and bound by host (ssh-pass v0.1 MVP + v0.2 host mapping + v0.3 1Password backend)
 status:            ready
 priority:          must
-version:           3.2
+version:           3.3
 quality-pillars:   5,5,4,4,4,5,5,5
 quality-reviewed:  2026-12-13
 
@@ -24,6 +24,8 @@ Revision 2.1 (approved at Gate A 2026-12-12): owner decision of 2026-12-12 to ad
 Revision 3.0 (2026-12-13; approved at Gate A 2026-12-13): v0.3 1Password backend (FEATURES.md item 13, 1Password part only), from the orchestrator brief with its proposed defaults. No ID is renumbered or retired; new IDs continue the numbering: FR-208 to FR-245, BR-42 to BR-48, E-72 to E-81, SC-177 to SC-205, NFR-20 to NFR-25, C-22 to C-27, A-56 to A-78, DN-17 (the audit pass of 2026-12-13 added FR-243 to FR-245, E-81, SC-204, SC-205, NFR-24, NFR-25, A-77 and A-78). Requirements changed in place are marked "(changed in 3.0)". The owner answered Q39 to Q47 on 2026-12-13, accepting every proposed default; the answers are recorded as decisions A-59, A-60, A-62 to A-67 and A-74.
 
 Revision 3.2 (2026-12-28; decided by owner) changes only the minimum supported Rust version, from 1.85 to 1.87 (NFR-09, A-09).
+
+Revision 3.3 (2026-12-28; approved by the owner at Gate A on 2026-12-28) adds `ssh-pass --eval <fish|bash|zsh> [--no-git]`, which prints shell code that makes `ssh`, `scp`, `sftp`, `rsync` and `git` use ssh-pass. It also makes mapping mode pass through when a generic-mode command starts it (BR-50). Its requirements (FR-247 to FR-253, BR-49, BR-50, E-82, SC-215 to SC-235, NFR-26) are in `reqs/shell-setup.md`; its open questions Q1 to Q4 are listed there.
 
 Revision 3.1 (2026-12-13; approved by owner at Gate A 2026-12-13; source: the owner's Gate C input of 2026-12-13 on the Low findings F1 to F3 of the v0.3 security inspection, `docs/security-inspection.md`, section "Findings of the v0.3 inspection"): F1: in the release state the signal handler zeroes the registered secret buffers before it ends the `op read` child, so an `op` that does not die no longer delays the zeroing by up to 2000 ms; `op` is still ended and reaped before R receives SIGTERM (FR-246, FR-234, DN-10, DN-17, E-79, A-79). F2: the display form also makes the Unicode format characters (general category Cf, Unicode 17.0) and the line and paragraph separators U+2028 and U+2029 visible, so bidi controls and zero-width characters in a server prompt, an entry name or `op`'s stderr cannot reorder or hide text (BR-21 f, i, j; DN-18; A-80). F3: the lookup of `op` searches only absolute `PATH` elements, so the working directory never decides which `op` runs (BR-45 a, BR-46 a; A-81). F4 (the wrapper pre-flight and askpass mode resolve `op` separately, so the checked `op` and the started `op` can differ) is accepted by the owner and unchanged (A-81). No ID is renumbered or retired; new IDs continue the numbering: FR-246, SC-206 to SC-214, A-79 to A-81, DN-18. Requirements changed in place are marked "(changed in 3.1)". The owner answered Q48 and Q49 at Gate A on 2026-12-13, accepting both proposed defaults (A-80).
 
@@ -65,6 +67,11 @@ Contract changes in 3.1 (3.0 behaviour that changes; implementers and tests must
 29. Signal-handler order in the release state (BR-22 a): the handler zeroes the registered buffers first, then sends SIGKILL to a running `op read` child and waits for it for at most 2000 ms, then sends SIGTERM to R (FR-94), then restores echo, writes the BR-20 c line and exits (FR-246, FR-234, DN-10, DN-17, E-79). In 3.0 it ended the `op` child first and sent SIGTERM to R before it zeroed the buffers; this also changes the order for a native entry (zeroing now precedes SIGTERM to R). Exit statuses, stderr lines and the signals sent are unchanged.
 30. Display form (BR-21 i, j): every character of general category Cf (Unicode 17.0) and U+2028, U+2029 is shown as `?` (Q48, Q49; A-80) instead of being kept, wherever BR-21 applies: delegated prompts (FR-29, FR-53), the abort line (BR-13 a) and every value of BR-21 h, including the first stderr line of `op`, the `op --version` text and paths. Prompt classification (BR-03, BR-06) and the original askpass (FR-25) still receive the raw bytes. SC-93 gains two rows.
 31. `op` lookup (BR-45 a, BR-46 a): empty and relative `PATH` elements are skipped. An `op` that is reachable only through such an element is not found: exit 5 with `1Password unavailable: op not found` at pre-flight, `explain` and `--dry-run` (E-73), abort with the same reason in askpass mode (E-75). The lookup of the target command (FR-10, FR-170) is unchanged.
+
+Contract changes in 3.3 (3.2 behaviour that changes; implementers and tests must follow):
+32. `--eval` is a new ssh-pass form (FR-247). It leaves mapping mode (FR-121) and joins the reserved words (BR-12): `ssh-pass --eval` under `SSH_PASS_ENTRY` is a usage error, not a prompt.
+33. `--eval` as the first ssh argument after `--pass <entry>` is a usage error (E-82); in 3.2 it reached `ssh`, which refused it.
+34. A mapping-mode invocation that is a command of a wrapper passes through (FR-252, BR-50). In 3.2 it selected an entry from the config file again, so under `--pass <entry> --` it could release the `default` entry, or the entry of another rule.
 
 #### Constraints (fixed decisions, not open for change in v0.1, v0.2 or v0.3)
 - C-01: Implementation language Rust (stable toolchain, edition 2024); deliverable is one executable named `ssh-pass`.
@@ -302,7 +309,7 @@ Mode selection
 - FR-04 [Should]: When the only argument is `--help` or `-h`, ssh-pass shall write usage text to stdout.
 - FR-05 [Should]: When the only argument is `--version` or `-V`, ssh-pass shall write `ssh-pass <major>.<minor>.<patch>` and LF to stdout.
 - FR-120 [Must]: When FR-01 does not apply, ssh-pass shall treat the leading arguments `-v` and `--dry-run` as ssh-pass options (BR-26).
-- FR-121 [Must]: When FR-01 does not apply and the first argument after the ssh-pass options is none of `--pass`, `--pass=<entry>`, `--ssh`, `--`, `add`, `set`, `rm`, `ls`, `explain`, `-h`, `--help`, `-V` and `--version`, ssh-pass shall run in mapping mode with that argument and every following argument as the ssh arguments.
+- FR-121 [Must]: When FR-01 does not apply and the first argument after the ssh-pass options is none of `--pass`, `--pass=<entry>`, `--ssh`, `--`, `add`, `set`, `rm`, `ls`, `explain`, `--eval`, `-h`, `--help`, `-V` and `--version`, and does not start with `--eval=` (changed in 3.3), ssh-pass shall run in mapping mode with that argument and every following argument as the ssh arguments.
 - FR-186 [Must] (A-48): When FR-01 does not apply and the first argument after the ssh-pass options is `--ssh`, ssh-pass shall run in mapping mode with every following argument, possibly none, as the ssh arguments (proxy form, BR-26 f).
 - FR-187 [Must] (A-48): In the proxy form, ssh-pass shall treat every argument after `--ssh` as an ssh argument, including arguments that equal an ssh-pass option, a command word, `--pass`, `--`, or a help or version flag.
 - FR-122 [Must]: When FR-01 does not apply and the first argument after the ssh-pass options is `explain`, ssh-pass shall run the explain command with every following argument as the ssh arguments.
@@ -381,7 +388,7 @@ Binding data, wrapper side (v0.2)
 - FR-143 [Must]: In plain wrapper mode with `--pass`, and in mapping mode when the default entry was selected, the wrapper shall remove `SSH_PASS_BINDING` from the target environment.
 
 Explain command (v0.2)
-- FR-150 [Must]: When the explain command runs, ssh-pass shall perform steps 1 to 5 of the explain column of BR-14; step 5 is not performed when pass-through applies (BR-40 a).
+- FR-150 [Must]: When the explain command runs, ssh-pass shall perform steps 1 to 5 of the explain column of BR-14; step 5 is not performed when pass-through applies (BR-40 a). Exception (added in 3.3): a command of a wrapper (BR-50) performs steps 1 and 2 only.
 - FR-151 [Must]: When the explain command has determined the destination, or `ssh -G` has reported no destination (BR-27 e), ssh-pass shall write the report of BR-36 to stdout.
 - FR-152 [Must]: The explain command shall exit with the status of its pre-flight (BR-14), which is 0 when every step passes, including when pass-through applies (BR-40 a).
 - FR-153 [Must]: When the explain command runs, ssh-pass shall not read the secret of any entry.
@@ -628,6 +635,7 @@ Retired IDs (kept for traceability; numbers are not reused)
 - FR-127 ("If, in mapping mode, BR-29 selects no entry, then ssh-pass shall exit 9 (E-52)"): retired in 2.1, replaced by FR-188 and BR-40 (contract change 11). Revision 2.1 changes E-52, SC-114, SC-115, SC-116 (row "an empty file"), SC-120 (last row) and SC-125 (row 2) in place.
 - Revision 3.0 retires no ID. The audit pass (2026-12-13) split FR-226, FR-231 and FR-232 (new FR-243 to FR-245) and changed FR-217, FR-233, FR-234, NFR-21, NFR-22, A-70, A-74, BR-35 b, BR-45 b, BR-46 e and f, BR-48 b and d, SC-183 to SC-185, SC-191, SC-192 and SC-201. It changes FR-06, FR-08, FR-24, FR-42, BR-01, BR-02, BR-09, BR-14, BR-21 h, BR-24, BR-28 f and g, BR-35, BR-36, BR-38, BR-40 e, E-02, E-09 to E-11, E-15 to E-18, E-57, SC-07 (note only), SC-66, NFR-04, NFR-06, NFR-10, NFR-11, NFR-12, NFR-14 and DN-12 in place (contract changes 20 to 28).
 - Revision 3.1 retires no ID. It adds FR-246, SC-206 to SC-214, A-79 to A-81 and DN-18 and changes FR-232, FR-234, A-59, A-80 (Q48, Q49 answered), BR-21 (introduction, f; new items i and j), BR-45 a, BR-46 a and f, E-38, E-73, E-75, E-79, SC-93, DN-10, DN-17, the Actors row `op`, step 3 of the 1Password walk-through, the Terms row `op`, the Inputs row `op` program, the Out of Scope list and the Verification rows of BR-21, BR-45, BR-46 and FR-233/FR-234 in place (contract changes 29 to 31).
+- Revision 3.3 retires no ID. It adds FR-247 to FR-253, BR-49, BR-50, E-82, SC-215 to SC-235 and NFR-26, and changes FR-121, FR-150, BR-12, BR-19, BR-26, BR-38, BR-40 a and the Inputs table.
 - A-18 (b): closed in 1.5, moved here in 1.7. In `add`/`set` the secret stays in the signal-registered input buffer until the backend write returns, including any unlock wait of FR-41/FR-65 inside the write; the only other copy is the backend's own (memory inside OS libraries, FR-47, Out of Scope).
 
 ### Business Rules
@@ -683,7 +691,7 @@ Retired IDs (kept for traceability; numbers are not reused)
   c. A record holds the identity of BR-05 and the entry name, never a secret. It is at most 256 bytes, and only the operator can read or write it.
   d. During every askpass invocation, ssh-pass deletes a record only when its process is affirmatively gone, that is, if and only if one of the following holds: (1) the operating system reports that no process with the record's PID exists; (2) the process with that PID has a start time (BR-15) different from the record's; (3) the record's boot ID differs from the current boot ID (BR-18), both being readable and non-empty. If the process lookup is inconclusive (any other failure, such as permission denied, resource exhaustion or unparsable data) and (3) does not hold, the record is kept (fail closed: deleting the record of a live process would allow a second release, BR-05). A record whose file name does not parse is kept. If the record directory fails the checks of b., no record is deleted. "No such process" is defined per platform in DN-04.
 - BR-11: One wrapper invocation uses exactly one entry (the `--pass` value, or in mapping mode the entry selected by BR-29), except pass-through, which uses none (BR-40). In askpass mode ssh-pass reads only the entry named by `SSH_PASS_ENTRY`.
-- BR-12: Reserved words that never select askpass mode: `ls`, `-h`, `--help`, `-V`, `--version`, `--ssh`. These are the single-argument invocations that are valid outside askpass mode and cannot be a mapping-mode destination (`--ssh` alone is the proxy form without ssh arguments, FR-186). Every other single argument, including `add`, `set`, `rm`, `--pass`, `--pass=<entry>`, `explain`, `-v`, `--dry-run` and a destination such as `myhost`, selects askpass mode when `SSH_PASS_ENTRY` is non-empty (FR-01); it is then classified as a prompt (BR-03), for these examples as an other prompt, and delegated (FR-25, FR-27, FR-29). A single-argument mapping-mode invocation in the bare form in an environment where `SSH_PASS_ENTRY` is set therefore does not connect (A-22). An invocation in the proxy form has either at least two arguments or only the reserved word `--ssh`, so it never selects askpass mode (A-48).
+- BR-12: Reserved words that never select askpass mode: `ls`, `-h`, `--help`, `-V`, `--version`, `--ssh`, `--eval` (added in 3.3, FR-250). These are the single-argument invocations that are valid outside askpass mode and cannot be a mapping-mode destination (`--ssh` alone is the proxy form without ssh arguments, FR-186). Every other single argument, including `add`, `set`, `rm`, `--pass`, `--pass=<entry>`, `explain`, `-v`, `--dry-run` and a destination such as `myhost`, selects askpass mode when `SSH_PASS_ENTRY` is non-empty (FR-01); it is then classified as a prompt (BR-03), for these examples as an other prompt, and delegated (FR-25, FR-27, FR-29). A single-argument mapping-mode invocation in the bare form in an environment where `SSH_PASS_ENTRY` is set therefore does not connect (A-22). An invocation in the proxy form has either at least two arguments or only the reserved word `--ssh`, so it never selects askpass mode (A-48).
 - BR-13: The abort action, performed in this order, with SIGINT, SIGTERM, SIGHUP and SIGQUIT blocked from before a. until the exit of g. (FR-93):
   a. Write one stderr line `ssh-pass: <reason> (entry '<entry>'); aborting connection`, where `<entry>` is the value of `SSH_PASS_ENTRY` in display form (BR-21, including g).
   b. Close stdout without writing to it.
@@ -716,7 +724,7 @@ Retired IDs (kept for traceability; numbers are not reused)
   - Process information is unreadable when the operating-system query fails (process gone, permission denied, including Linux processes marked non-dumpable) or returns a value that cannot be parsed.
 - BR-17: A path value resolves to the ssh-pass executable if and only if its canonical path equals the canonical path of the running ssh-pass executable. The canonical path is taken after `PATH` lookup when the value contains no `/`, with all symbolic links resolved. A value that cannot be resolved does not resolve to the ssh-pass executable.
 - BR-18: Boot ID: a value that identifies the current boot of the machine, differs between boots, and stays the same for the whole boot, also when the wall clock is changed (sources: DN-03).
-- BR-19: Success exit: when ssh-pass completes any of the following without error, it exits 0: usage text (FR-04), version (FR-05), `explain` when every pre-flight step passes, also when pass-through applies (FR-152), `--dry-run` when steps 1 to 5 and, in generic mode, the command lookup pass, also when pass-through applies (FR-157), release (FR-21), terminal delegation (FR-27), notification (FR-29), `add` (FR-31), `set` (FR-32, FR-110), `rm` (FR-33), `ls` (FR-34).
+- BR-19: Success exit: when ssh-pass completes any of the following without error, it exits 0: usage text (FR-04), version (FR-05), `explain` when every pre-flight step passes, also when pass-through applies (FR-152), `--dry-run` when steps 1 to 5 and, in generic mode, the command lookup pass, also when pass-through applies (FR-157), release (FR-21), terminal delegation (FR-27), notification (FR-29), `add` (FR-31), `set` (FR-32, FR-110), `rm` (FR-33), `ls` (FR-34). Since 3.3 also the output of `--eval` (FR-247).
 - BR-20: Signals in a signal-protected state (BR-22; FR-70 to FR-72, FR-80, FR-81, FR-90, FR-91, FR-119):
   a. SIGINT, SIGTERM, SIGHUP and SIGQUIT are handled signals, except a signal whose disposition was "ignore" (SIG_IGN) when ssh-pass started. Such a signal stays ignored for the whole run: it does not end ssh-pass and does not trigger FR-70 to FR-72, FR-80, FR-81, FR-90, FR-91 or FR-119.
   b. When a signal-protected state (BR-22) ends, ssh-pass restores the disposition each handled signal had before that state began.
@@ -754,6 +762,7 @@ Retired IDs (kept for traceability; numbers are not reused)
   d. `explain`: the ssh-pass options are none or `-v`, A is `explain`, and at least one argument follows (FR-122).
   e. Mapping mode, bare form: A is none of the words listed in FR-121 (FR-121).
   f. Mapping mode, proxy form (A-48): the ssh-pass options are none, `-v`, `--dry-run` or both; A is `--ssh`, followed by zero or more arguments, every one of which is an ssh argument (FR-186, FR-187). ssh-pass interprets no argument after `--ssh`, so none of them is a usage error; `--ssh` alone is valid (E-68).
+  g. Shell code (added in 3.3; `reqs/shell-setup.md`): no ssh-pass options; `--eval`, then `fish`, `bash` or `zsh`, then nothing or `--no-git` (FR-247). Every other use of `--eval` in this position, and `--eval` as the first argument after a `--pass` entry (which b. excludes), is a usage error (E-82).
   Every other argument list is a usage error (FR-123): no argument, or only ssh-pass options (E-50); an ssh-pass option given twice (E-50); ssh-pass options before a form of a. (E-50); `--dry-run` with `explain` (E-50); `explain` without a following argument (E-50); A is `--` (E-51); `--pass` without a value (E-01); `-h`, `--help`, `-V` or `--version` followed by another argument (E-01); the v0.1 errors of b. and c. (E-02 to E-04).
 - BR-27: Destination through `ssh -G`:
   a. Command: in the wrapper pre-flight, `explain` and `--dry-run`, the `ssh` executable that passed the version check (FR-07) with the arguments `-G` followed by the ssh arguments. In the host check (BR-32), R's executable path (BR-16) with the arguments `-G` followed by R's arguments without argv[0] (BR-33).
@@ -919,6 +928,10 @@ your user account: they can change the configuration or start `ssh` with ssh-pas
   | No argument after `--` (E-04) | `no command after --` |
   | `add`, `set` or `rm` without or with more than one entry name (E-49, E-30) | `<command> takes exactly one entry name` |
   | `ls` with an argument (E-30) | `ls takes no arguments` |
+  | `--eval` without a shell, with another shell name, or `--eval=<x>` (E-82; added in 3.3) | `--eval needs a shell: fish, bash or zsh` |
+  | Anything after the shell of `--eval` other than one `--no-git` (E-82; added in 3.3) | `--eval takes a shell and at most --no-git` |
+  | ssh-pass options before `--eval` (E-82; added in 3.3) | `<first option> cannot be used with --eval` |
+  | `--eval` as the first ssh argument after `--pass` (E-82; added in 3.3) | `--pass cannot be used with --eval` |
 
   `<option>`, `<first option>` and `<word>` are `-v`, `--dry-run` or the command word as given; `<entry>` and `<command>` are literal text and the given command word. No reason repeats any other argument (E-30).
 - BR-39 (A-51 to A-53): CIDR rules. A rule whose host part (Terms) contains `/` is a CIDR rule; its host part is an address range.
@@ -929,6 +942,7 @@ your user account: they can change the configuration or start `ssh` with ssh-pas
   Examples: `root@10.0.5.0/24` matches `root@10.0.5.7`, and does not match `admin@10.0.5.7`, `root@10.0.6.1` or `root@10.0.5.7.attacker.example`; `2001:DB8::/32` matches `u@2001:db8::7`; `10.0.5.0/24` does not match `u@::ffff:10.0.5.7`; `fe80::/10` does not match `u@fe80::1%en0`; `0.0.0.0/0` matches every numeric IPv4 address and no name. Invalid: `10.0.5.0/33`, `10.0.5.0/`, `10.0.5.0/024`, `10.0.5.*/24`, `010.0.5.0/24`, `[2001:db8::]/32`, `fe80::%en0/64`, `db/1`.
 - BR-40 (A-44 to A-50): Pass-through.
   a. Applicability: in mapping mode (bare or proxy form), also with `--dry-run`, and for the report of `explain`, after steps 1 to 3 of BR-14 have passed, pass-through applies when (1) the ssh argument list is empty (FR-193); (2) the config file yields no rules and no default entry (FR-194; not for `explain`); (3) `ssh -G` reports no destination (BR-27 e); or (4) BR-29 selects no entry.
+     Added in 3.3: pass-through also applies when (5) the invocation is a command of a wrapper (BR-50, `reqs/shell-setup.md`). This is decided after step 2 of BR-14, before the config file is read, also for `explain`.
   b. Target: the `ssh` executable that passed the version check (FR-07, FR-09), with the ssh arguments unchanged and nothing added (FR-189).
   c. Environment: the environment of ssh-pass, unchanged; no variable is set, changed or removed, including `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE` and every `SSH_PASS_*` variable (FR-191, FR-203, FR-204). Started under another ssh-pass wrapper, the `ssh` keeps that wrapper's variables and is subject to its binding like any other `ssh` process (BR-04, BR-32; E-70).
   d. No backend access (FR-190, FR-202, FR-103); no `SSH_PASS_BINDING` is written; nothing is written to stdout or stderr without `-v` (FR-192).
@@ -978,6 +992,7 @@ your user account: they can change the configuration or start `ssh` with ssh-pas
 | `--pass <entry>` / `--pass=<entry>` | CLI argument, string | Yes (plain wrapper mode with `--pass`, generic mode) | First argument after the ssh-pass options (BR-26); entry name per BR-42 (changed in 3.0: a native entry name per BR-02 or a 1Password reference per BR-43) |
 | ssh-pass options `-v`, `--dry-run` | CLI arguments | No | Leading position only, each at most once (BR-26) |
 | `--ssh` | CLI argument | No | First argument after the ssh-pass options; every following argument is an ssh argument (proxy form, BR-26 f, FR-186, FR-187); reserved word (BR-12) |
+| `--eval <shell> [--no-git]` | CLI arguments | No | Added in 3.3 (BR-26 g); `<shell>` is `fish`, `bash` or `zsh`; output per BR-49 on stdout |
 | ssh arguments (mapping mode, `explain`) | CLI arguments, strings | Yes, >= 1 (bare mapping form, `explain`); >= 0 (proxy form) | Passed unchanged to `ssh -G` (BR-27) and, in mapping mode, to `ssh` (FR-129; in pass-through FR-189) |
 | ssh arguments | CLI arguments, strings | Yes, >= 1 (plain wrapper mode) | Passed to `ssh` unchanged after the injected option (FR-56, FR-104) |
 | `--` and command | CLI arguments, strings | Yes, >= 1 after `--` (generic mode) | First argument after `--` resolved through `PATH` |
@@ -1113,6 +1128,7 @@ your user account: they can change the configuration or start `ssh` with ssh-pas
 | E-79 | (revision 3.0) Askpass, 1Password entry: a handled signal (BR-20) arrives in the release state (BR-22 a) while the `op read` child runs | In this order (changed in 3.1): buffers zeroed (FR-246); SIGKILL to the child and wait for it at most 2000 ms (FR-234, BR-46 e); SIGTERM to R if R is still the parent process (FR-94); stderr line of BR-20 c; exit 128 + signal number. Nothing released (FR-246, FR-234, FR-233, FR-70 to FR-72, FR-80, FR-81) |
 | E-80 | (revision 3.0) `add`, `set` or `rm` with exactly one argument that starts with `op://` (valid reference or not) | Usage message of BR-38 with the reason `1Password entries are read-only; manage them in 1Password`, exit 2; no backend access, no `op` started, no prompt written, no input read (FR-236 to FR-238) |
 | E-81 | (audit pass 2026-12-13) Wrapper pre-flight, 1Password entry: a handled signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT) arrives while the `op --version` child runs | ssh-pass ends with its inherited signal disposition; no target started, no `op read`; the `op --version` child, in its own process group, is not stopped by ssh-pass and ends by itself. Accepted residual risk A-77 |
+| E-82 | (revision 3.3) A use of `--eval` that BR-26 g refuses | Usage message of BR-38, exit 2, nothing on stdout; no program started, no backend access (FR-249) |
 
 ### Acceptance Criteria
 
@@ -3203,6 +3219,7 @@ Scenario SC-202: A 1Password entry with real OpenSSH and the fake op (FR-209, FR
 | FR-242, BR-48 | inspection: the README covers points a. to g. of BR-48 |
 | NFR-24, NFR-25 | test (harness self-test): SC-205; inspection: `native.yml` is the only workflow that sets `SSH_PASS_NATIVE_TESTS` |
 | FR-243 to FR-245 (audit-pass splits), E-81, A-77, A-78 | test (fake): SC-180, SC-182 (FR-243), SC-183 (FR-244: kill row; FR-245: mode 0644 row), SC-184 (HOLD row, A-78), SC-204 (E-81) |
+| FR-247 to FR-253, BR-49, BR-50, E-82, NFR-26 (revision 3.3) | test, inspection and manual checks: SC-215 to SC-235 in `reqs/shell-setup.md` |
 | NFR-20, NFR-21 | test (harness self-test): SC-201; inspection: every test, test helper and CI job that starts a process sets `PATH` through the sandbox (or the E2E harness) after clearing the environment, and no CI image installs `op` |
 | NFR-22 | demonstration (operator run on the owner's Mac, recorded in the release checklist) |
 | NFR-23 | analysis (operator benchmark during NFR-22, 50 runs, p95 reported) |

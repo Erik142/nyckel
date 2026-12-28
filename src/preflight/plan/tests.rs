@@ -49,6 +49,10 @@ impl Probe for FakeProbe {
         self.calls.borrow_mut().push("resolve");
         (self.resolve)()
     }
+
+    fn outer_wrapper(&self) -> Option<crate::procinfo::Pid> {
+        None
+    }
 }
 
 /// Backend double for step 5: `exists` answers fixed and counts its calls.

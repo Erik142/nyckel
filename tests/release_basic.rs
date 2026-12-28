@@ -8,7 +8,9 @@ mod common;
 mod support;
 
 use common::{CANARY, Sandbox, StoreMode, stderr_of};
-use support::{PASSWORD_PROMPT, only_child_of, self_bound, when_record_exists, wrapper};
+use support::{
+    PASSWORD_PROMPT, only_child_of, self_bound, when_exists, when_record_exists, wrapper,
+};
 
 #[test]
 fn password_prompts_get_the_secret_and_one_lf() {
@@ -33,12 +35,11 @@ fn password_prompts_get_the_secret_and_one_lf() {
 
 #[test]
 fn closed_askpass_pipe_makes_askpass_exit_1_not_die_by_signal() {
-    // SC-33, E-20, C-11. The read is held until the record exists, which is long after
-    // fake-ssh closed its end of the pipe.
+    // SC-33, E-20, C-11. The read is held until fake-ssh has closed its end of the pipe.
     let sandbox = Sandbox::new();
     sandbox.fake_store().configure().block_read().save();
     let store = sandbox.fake_store();
-    let released = when_record_exists(sandbox.release_record_dir(), move |_| {
+    let released = when_exists(sandbox.records_dir().join("pipe_closed"), move || {
         store.release_read();
     });
     let mut cmd = wrapper(&sandbox, "router", PASSWORD_PROMPT);

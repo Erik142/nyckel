@@ -59,7 +59,8 @@
 //!   `FAKE_SSH_CHILD_VIA_SH=1` as `/bin/sh -c "<program>; true"`. The child's environment is
 //!   ours without `FAKE_SSH_CHILD*`, and every `FAKE_SSH_CHILD_<X>` replaces `FAKE_SSH_<X>`.
 //! - `FAKE_SSH_ORPHAN=1`: exit right after starting the first askpass, without waiting.
-//! - `FAKE_SSH_CLOSE_PIPE_BEFORE_READ=1`: close the askpass pipe before reading it.
+//! - `FAKE_SSH_CLOSE_PIPE_BEFORE_READ=1`: close the askpass pipe before reading it, then
+//!   write the empty record `pipe_closed`.
 //! - `FAKE_SSH_CONCURRENT=1`: start two askpass processes for each prompt at once. Each run is
 //!   recorded when it completes (numbered in completion order), not after both have; its
 //!   `askpass_stdout` is recorded as soon as the pipe is read, before the wait for the exit.
@@ -255,8 +256,8 @@ fn start_prompt(askpass: &OsString, prompt: &Prompt, copies: usize) -> Result<Ve
 fn finish_and_record(mut child: Child, dir: &Path, next_index: &AtomicUsize) -> Result<(), String> {
     let failed = |what: &str, e: std::io::Error| format!("{what}: {e}");
     if env_flag("FAKE_SSH_CLOSE_PIPE_BEFORE_READ") {
-        let run =
-            support::finish_askpass_pipe_closed(child).map_err(|e| failed("askpass failed", e))?;
+        let run = support::finish_askpass_pipe_closed(child, dir)
+            .map_err(|e| failed("askpass failed", e))?;
         let index = next_index.fetch_add(1, Ordering::SeqCst);
         return run
             .record(dir, index)

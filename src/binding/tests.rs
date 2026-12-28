@@ -194,3 +194,51 @@ fn an_unbound_requester_reads_as_the_debug_line_of_br35() {
 
     assert_eq!(unbound.to_string(), "requester 41: not bound: BR-04 e");
 }
+
+/// BR-50 b and c from process 30 with the claim (10, "100").
+fn command_of_10(table: &Table, wrapper: StartLookup) -> bool {
+    is_command_of(table, 30, &claim(10, "100"), &wrapper)
+}
+
+fn found(start: &str) -> StartLookup {
+    StartLookup::Found(StartTime::new(start.to_owned()))
+}
+
+#[test]
+fn br50_a_gone_or_restarted_wrapper_has_no_commands() {
+    let table = Table::default().with(10, "scp", 1).with(30, "ssh-pass", 10);
+
+    assert!(command_of_10(&table, found("100")));
+    assert!(command_of_10(&table, StartLookup::Unknown));
+    assert!(!command_of_10(&table, found("101")));
+    assert!(!command_of_10(&table, StartLookup::Gone));
+}
+
+#[test]
+fn br50_an_ssh_on_the_way_to_the_wrapper_or_as_the_wrapper_ends_it() {
+    let between = Table::default()
+        .with(10, "git", 1)
+        .with(20, "ssh", 10)
+        .with(30, "ssh-pass", 20);
+    let wrapper = Table::default().with(10, "ssh", 1).with(30, "ssh-pass", 10);
+
+    assert!(!command_of_10(&between, found("100")));
+    assert!(!command_of_10(&wrapper, found("100")));
+}
+
+#[test]
+fn br50_an_unreadable_or_unrelated_parent_chain_counts_as_a_command() {
+    // 20 is missing from the table, so the walk cannot pass it.
+    let unreadable = Table::default().with(10, "git", 1).with(30, "ssh-pass", 20);
+    let unrelated = Table::default().with(30, "ssh-pass", 1).with(1, "init", 0);
+
+    assert!(command_of_10(&unreadable, found("100")));
+    assert!(command_of_10(&unrelated, found("100")));
+}
+
+#[test]
+fn br50_the_wrapper_itself_is_a_command_without_a_walk() {
+    let claim = claim(30, "100");
+
+    assert!(is_command_of(&Table::default(), 30, &claim, &found("100")));
+}

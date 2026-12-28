@@ -260,10 +260,10 @@ impl Plan {
     }
 
     /// BR-14 for mapping mode: version check, config file, `ssh -G` with entry selection,
-    /// existence check, or pass-through when no entry applies (BR-40). A failure at one step
-    /// prevents all later steps and is never turned into a pass-through (FR-195, FR-205); each
-    /// step reached writes its debug line (BR-35 a). Also returns the report lines determined on
-    /// the way (also when it fails).
+    /// existence check, or pass-through when no entry applies (BR-40) or this process is a
+    /// command of a wrapper (BR-50). A failure at one step prevents all later steps and is never
+    /// turned into a pass-through (FR-195, FR-205); each step reached writes its debug line
+    /// (BR-35 a). Also returns the report lines determined on the way (also when it fails).
     pub fn mapping_traced(
         ssh_args: &[OsString],
         purpose: Purpose,
@@ -339,6 +339,12 @@ impl Plan {
         run: &mut Run<'_>,
     ) -> Result<Self, Failure> {
         let ssh = run.checked_ssh()?;
+        // Before the config file: the outer wrapper's binding stays in charge (BR-50).
+        if let Some(wrapper) = run.probe.outer_wrapper() {
+            run.log
+                .line(&format!("pass-through: command of wrapper {wrapper}"));
+            return Ok(run.pass_through(ssh));
+        }
         let config = config::load(run.env.config_location.as_deref())?;
         run.log.line(&format!("config: {}", config.summary()));
         // After the config file (E-68), before `ssh -G`: no arguments name no destination

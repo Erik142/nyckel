@@ -54,7 +54,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macos-arm64, os: macos-26 }
+          # GitHub often has no arm64 Mac free and cancels the job after 15 minutes. So only a release
+          # (a manual run) tests on arm64; other runs use Intel.
+          - { name: macos, os: "${{ github.event_name == 'workflow_dispatch' && 'macos-26' || 'macos-26-intel' }}" }
           - { name: linux-x86_64, os: ubuntu-24.04 }
           - { name: linux-aarch64, os: ubuntu-24.04-arm }
     steps:
@@ -67,6 +69,12 @@ jobs:
       # Dependencies are fetched and everything is compiled while the network is still up.
       - name: build tests (network allowed)
         run: cargo test --locked --features test-backend --no-run
+      # NFR-26: the real-shell tests of `ssh-pass --eval`. bash is part of the image.
+      - name: install fish and zsh (network allowed)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fish zsh
 
       # NFR-04: the suite runs with no network, no native keychain / Secret Service and no sshd.
       # Native (#[ignore]) and E2E tests are separate targets (native.yml, e2e.yml).
@@ -76,10 +84,14 @@ jobs:
       # fake-backend tests (pass-through, CIDR rules) run here too; SC-175 and SC-176 are E2E (e2e.yml).
       - name: tests, network disabled (Linux network namespace)
         if: runner.os == 'Linux'
+        env:
+          SSH_PASS_REQUIRE_SHELLS: bash zsh fish
         run: |
           set -euo pipefail
+          # sudo drops the environment, so every variable the tests need is listed here.
           off() { sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
-            env "PATH=$PATH" "HOME=$HOME" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "$@"; }
+            env "PATH=$PATH" "HOME=$HOME" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+            "SSH_PASS_REQUIRE_SHELLS=$SSH_PASS_REQUIRE_SHELLS" "$@"; }
           # Sanity: the sandbox really has no route out.
           if off bash -c 'exec 3<>/dev/tcp/1.1.1.1/53' 2>/dev/null; then
             echo "network is reachable inside the sandbox" >&2; exit 1
@@ -87,6 +99,8 @@ jobs:
           off cargo test --locked --offline --no-fail-fast --features test-backend
       - name: tests, network disabled (macOS sandbox-exec)
         if: runner.os == 'macOS'
+        env:
+          SSH_PASS_REQUIRE_SHELLS: bash zsh
         run: |
           set -euo pipefail
           # A sandbox does not run setuid programs; one test needs ps, so ps runs outside it.

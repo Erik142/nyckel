@@ -49,6 +49,30 @@ last `vX.Y.Z` tag: `feat` raises the minor version, `!` or a `BREAKING CHANGE:` 
 version, and anything else the patch version. A released binary prints that version for `--version`.
 A local build prints the version in `Cargo.toml`.
 
+## Shell setup
+
+To use ssh-pass for `ssh`, `scp`, `sftp`, `rsync` and `git` without typing its name, add one line
+to the start file of your shell. `ssh-pass` must be in `PATH`.
+
+    ssh-pass --eval fish | source      # fish: ~/.config/fish/config.fish
+    eval "$(ssh-pass --eval bash)"     # bash: ~/.bashrc
+    eval "$(ssh-pass --eval zsh)"      # zsh:  ~/.zshrc
+
+The code defines the shell functions `ssh`, `scp` and `sftp`, and exports `RSYNC_RSH`,
+`GIT_SSH_COMMAND` and `GIT_SSH_VARIANT`. With `--no-git` it leaves git alone.
+
+- `GIT_SSH_COMMAND` overrides `core.sshCommand` of your git config. To keep that setting, use
+  `--no-git`.
+- An `RSYNC_RSH` or `GIT_SSH_COMMAND` that is already set is kept; with `GIT_SSH` set, the code
+  sets no git variable. An existing bash or zsh alias `ssh`, `scp` or `sftp` still wins when you
+  type the name. In fish the new function replaces it.
+- With a `default` entry in `config.toml`, `git` and `rsync` to a host without a rule get the
+  `default` password if the server asks for one. This includes hosts that a submodule URL names.
+- `sftp -b` and `scp -B` turn off password logins in OpenSSH, so ssh-pass cannot help there. For a
+  batch file use `sftp -oBatchMode=no -b <file> <host>`, with that option first.
+- Under `ssh-pass --pass <entry> -- <command> ...`, an `ssh-pass` that the command starts (through
+  these settings) picks no entry of its own: it runs `ssh` under the binding of `<entry>`.
+
 ## Mapping mode (`ssh-pass user@host`)
 
 `ssh-pass [ssh arguments]` picks the password entry from the `[[host]]` rules in `config.toml`:
