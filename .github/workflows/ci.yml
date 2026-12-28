@@ -99,7 +99,10 @@ jobs:
     # NFR-08: the release binary must run on glibc 2.31 (Ubuntu 20.04 is the oldest supported base).
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    container: ubuntu:20.04
+    container:
+      image: ubuntu:20.04
+      # An init process that reaps orphans; the tests check that killed processes are gone.
+      options: --init
     env:
       DEBIAN_FRONTEND: noninteractive
     steps:
