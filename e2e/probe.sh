@@ -69,5 +69,8 @@ check "longuser 1023-byte password on sshd-pw" login longuser "$(head -c 1023 /d
 not_login() { ! login "$@"; }
 check "longuser 256-byte password refused on sshd-pw" not_login longuser "$(head -c 256 /dev/zero | tr '\0' a)" 2201
 
+check "longuser 1022-byte password refused on sshd-pw" not_login longuser "$(head -c 1022 /dev/zero | tr '\0' a)" 2201
+check "longuser password with a wrong last byte refused on sshd-pw" not_login longuser "$(head -c 1022 /dev/zero | tr '\0' a)b" 2201
+
 "$here/run.sh" reset-logs
 exit "$fail"
