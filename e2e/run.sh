@@ -34,6 +34,14 @@ print_env() {
         "$E2E_WORK_DIR" "$E2E_LOG_DIR" "$E2E_KNOWN_HOSTS" "$E2E_SSH_CONFIG"
 }
 
+sends_ssh_banner() { # sends_ssh_banner <port>
+    (
+        exec 3<>"/dev/tcp/127.0.0.1/$1"
+        IFS= read -r -t 3 banner <&3
+        [[ "$banner" == SSH-2.0-* ]]
+    ) 2>/dev/null
+}
+
 cmd_up() {
     command -v docker >/dev/null || { echo "run.sh: docker not found" >&2; exit 1; }
     docker rm -f "$E2E_CONTAINER" >/dev/null 2>&1 || true
@@ -72,11 +80,12 @@ Host localhost 127.0.0.1
     StrictHostKeyChecking yes
 EOF
 
-    # The sshd processes are listening once the ready file exists; wait for the published ports too.
+    # The ready file only says that the sshd processes were started, and Docker accepts connections
+    # to a published port before anything listens on it. So wait until each server sends its banner.
     for port in 2201 2202 2203; do
         for i in $(seq 1 30); do
-            if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then break; fi
-            [ "$i" = 30 ] && { echo "run.sh: port $port not reachable" >&2; exit 1; }
+            if sends_ssh_banner "$port"; then break; fi
+            [ "$i" = 30 ] && { echo "run.sh: no SSH server answers on port $port" >&2; exit 1; }
             sleep 1
         done
     done

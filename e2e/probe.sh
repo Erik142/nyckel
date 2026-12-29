@@ -1,14 +1,10 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2329,SC2016  # functions are used via check(); askpass body is meant literal
-# PLACEHOLDER TEST TARGET (T-06). Container smoke probe that stands in until T-12 adds
-# `tests/e2e.rs` (SC-78..SC-85). Checks the container contract of PLAN A5 only; it does not
-# exercise ssh-pass. Requires a running `e2e/run.sh up` and E2E_KNOWN_HOSTS in the environment
-# (use `eval "$(e2e/run.sh env)"`).
+# Container smoke probe: checks the container contract of PLAN A5 only (servers, sshd settings, users,
+# resolver entry); it does not exercise ssh-pass, tests/e2e.rs does. Requires a running
+# `e2e/run.sh up` and E2E_KNOWN_HOSTS in the environment (use `eval "$(e2e/run.sh env)"`).
 #
-# T-12: replace the CI call of this script by the real target
-#   SSH_PASS_E2E=1 cargo test --features test-backend --test e2e -- --ignored
-# (the workflows already run it when tests/e2e.rs exists). Keep this probe if useful, but note it
-# writes successful logins into the sshd logs: it calls `run.sh reset-logs` at the end so tests
+# It writes successful logins into the sshd logs, so it calls `run.sh reset-logs` at the end: tests
 # that count log lines start clean.
 set -euo pipefail
 

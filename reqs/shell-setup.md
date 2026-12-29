@@ -94,7 +94,7 @@ E-82, all exit 2 with empty stdout:
 `--eval` after `--ssh`, after `explain` or after `--` belongs to that program and is not E-82. A failed write to stdout exits 1.
 
 ### Constraints / NFRs
-- NFR-26 [Must]: The real-shell tests (SC-221 to SC-225) print one `skipped: <shell> not found` line for a missing shell. When `SSH_PASS_REQUIRE_SHELLS` names that shell, the test fails instead. In `ci.yml`, both Linux `test` jobs install fish and zsh and require `bash zsh fish`; the variable is added to the `env` list of the network-off command, because `sudo` drops it. The macOS job requires `bash zsh`. The `glibc-231` job requires none.
+- NFR-26 [Must]: The real-shell tests (SC-221 to SC-225) print one `skipped: <shell> not found` line for a missing shell. When `SSH_PASS_REQUIRE_SHELLS` names that shell, the test fails instead. In `ci.yml`, both Linux `test` jobs install fish and zsh and require `bash zsh fish`; the variable is added to the `env` list of the network-off command, because `sudo` drops it. The macOS job requires `bash zsh`, and so does the `glibc-231` job: fish 3.1 of Ubuntu 20.04 does not know `--no-config`. A missing bash always fails the test.
 - The code names `ssh-pass` without a path, so ssh-pass must be in `PATH`.
 - `--eval` is an option, not a subcommand: `init` already is a host name (FR-121).
 
