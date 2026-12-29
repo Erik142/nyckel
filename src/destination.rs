@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use crate::display::text_one_line;
 use crate::error::{Failure, code};
-use crate::preflight::kill_group;
+use crate::preflight::{kill_group, ssh_time_limit};
 
 /// Largest `ssh -G` output that is accepted (BR-27 c).
 const MAX_OUTPUT: usize = 1 << 20;
@@ -68,7 +68,7 @@ pub fn lookup(ssh: &Path, ssh_args: &[OsString]) -> Result<Destination, String> 
 fn query(ssh: &Path, ssh_args: &[OsString]) -> Result<Option<Destination>, String> {
     let mut command = Command::new(ssh);
     command.arg("-G").args(ssh_args);
-    destination_from(&run(command, DEADLINE)?)
+    destination_from(&run(command, ssh_time_limit(DEADLINE))?)
 }
 
 fn failure(cause: &str) -> Failure {

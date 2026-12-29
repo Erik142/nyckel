@@ -56,6 +56,7 @@ fn g_usage_error(sandbox: &Sandbox, cmd: &mut Command) {
 fn g_sleeps(sandbox: &Sandbox, cmd: &mut Command) {
     sandbox.catch_all_config("router");
     cmd.env("FAKE_SSH_G_SLEEP_MS", "30000");
+    Sandbox::use_standard_limits(cmd);
 }
 
 fn old_openssh(_: &Sandbox, cmd: &mut Command) {

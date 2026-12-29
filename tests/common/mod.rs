@@ -36,6 +36,14 @@ pub const CANARY: &str = "canary-7f3a9c";
 /// The secret that the fake `op` serves for `op://Infra/router/password` (SC-180).
 pub const OP_CANARY: &str = "op-canary-4b1d9e";
 
+/// Test knobs of ssh-pass for `ssh -V` with `ssh -G`, and for `op --version`.
+pub const SSH_LIMIT: &str = "SSH_PASS_TEST_SSH_TIMEOUT_MS";
+pub const OP_VERSION_LIMIT: &str = "SSH_PASS_TEST_OP_VERSION_TIMEOUT_MS";
+/// The limit in tests that are not about it: the product's 5 s can pass on a loaded machine
+/// before the program has even started. Less than the 30 s of the runner, so that a program that
+/// hangs still ends with the message of ssh-pass.
+const WIDE_LIMIT_MS: &str = "20000";
+
 pub fn ssh_pass_exe() -> &'static str {
     env!("CARGO_BIN_EXE_ssh-pass")
 }
@@ -216,8 +224,8 @@ impl Sandbox {
     }
 
     /// Environment builder: clears the environment, then sets a `PATH` with `bin/` first,
-    /// `HOME`, `TMPDIR` (and `XDG_RUNTIME_DIR` on Linux), the fake backend and the record
-    /// directories of the fake executables.
+    /// `HOME`, `TMPDIR` (and `XDG_RUNTIME_DIR` on Linux), the fake backend, wide time limits for
+    /// the version checks and `ssh -G`, and the record directories of the fake executables.
     pub fn apply_env(&self, cmd: &mut Command) {
         let path = format!("{}:/usr/bin:/bin", self.bin_dir().display());
         // The default PATH is checked like every other one (SC-201).
@@ -228,6 +236,8 @@ impl Sandbox {
             .env("TMPDIR", self.path("tmp"))
             .env("XDG_CONFIG_HOME", self.path("config"))
             .env("SSH_PASS_TEST_BACKEND", self.state_file())
+            .env(SSH_LIMIT, WIDE_LIMIT_MS)
+            .env(OP_VERSION_LIMIT, WIDE_LIMIT_MS)
             .env("FAKE_OP_RECORD_DIR", self.op_records_dir())
             .env("FAKE_OP_TABLE_FILE", self.path("optable"))
             .env("FAKE_SSH_RECORD_DIR", self.records_dir())
@@ -244,6 +254,12 @@ impl Sandbox {
         if cfg!(target_os = "linux") {
             cmd.env("XDG_RUNTIME_DIR", self.path("xdg"));
         }
+    }
+
+    /// Gives `cmd` the product's own 5 s for `ssh -V`, `ssh -G` and `op --version`: for the
+    /// tests of these limits.
+    pub fn use_standard_limits(cmd: &mut Command) {
+        cmd.env_remove(SSH_LIMIT).env_remove(OP_VERSION_LIMIT);
     }
 
     /// `program` with the sandbox environment.

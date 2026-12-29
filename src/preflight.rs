@@ -23,8 +23,8 @@ use op::check_op;
 #[cfg(test)]
 pub(crate) use plan::HostCheck;
 pub use plan::{Choice, Plan, Purpose, Route, Trace};
-pub(crate) use probe::kill_group;
 use probe::{ProbeError, probe};
+pub(crate) use probe::{kill_group, ssh_time_limit};
 
 /// How long `ssh -V` may run before it is killed (E-08).
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -63,7 +63,7 @@ pub fn check_ssh(path_var: Option<&OsStr>) -> Result<SshCheck, Failure> {
             "ssh: not found in PATH (OpenSSH 8.4 or newer is required)",
         )
     })?;
-    let version = verify_ssh_version(&ssh, PROBE_TIMEOUT)?;
+    let version = verify_ssh_version(&ssh, ssh_time_limit(PROBE_TIMEOUT))?;
     Ok(SshCheck { path: ssh, version })
 }
 
