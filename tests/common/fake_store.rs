@@ -12,6 +12,8 @@ pub enum StoreMode {
     Unlocked,
     LockedUnlockSucceeds,
     LockedUnlockCancelled,
+    /// Stays locked, reported the way the native stores do.
+    Locked,
     Unavailable,
 }
 
@@ -21,6 +23,7 @@ impl StoreMode {
             Self::Unlocked => "unlocked",
             Self::LockedUnlockSucceeds => "locked-unlock-succeeds",
             Self::LockedUnlockCancelled => "locked-unlock-cancelled",
+            Self::Locked => "locked",
             Self::Unavailable => "unavailable",
         }
     }
@@ -65,6 +68,7 @@ impl FakeStore {
 
     /// How often `operation` (`exists`, `read`, `write`, `delete`, `list`, `unlock`) ran for
     /// `entry` (`*` for `list` and whole-store unlocks). Zero when the file does not exist yet.
+    /// Operations on the old service have the prefix `old-`.
     pub fn count(&self, operation: &str, entry: &str) -> u64 {
         if !self.state_file.exists() {
             return 0;
@@ -96,7 +100,7 @@ impl FakeStore {
             .sum()
     }
 
-    /// Names of the entries in the `ssh-pass` namespace, in file order.
+    /// Names of the entries in the `nyckel` namespace, in file order.
     pub fn entries(&self) -> Vec<String> {
         let lines = self.lines();
         let plain = lines.iter().filter(|l| !l.starts_with('!'));
@@ -110,6 +114,15 @@ impl FakeStore {
         self.lines()
             .into_iter()
             .find_map(|l| l.strip_prefix(&prefix).map(str::to_owned))
+    }
+
+    /// The entries of the old service with their secrets, in file order.
+    pub fn old_entries(&self) -> Vec<(String, String)> {
+        let lines = self.lines();
+        let old = lines.iter().filter_map(|l| l.strip_prefix("!old\t"));
+        old.filter_map(|l| l.split_once('\t'))
+            .map(|(name, secret)| (name.to_owned(), secret.to_owned()))
+            .collect()
     }
 
     pub fn label_of(&self, entry: &str) -> Option<String> {
@@ -129,6 +142,29 @@ impl StoreConfig<'_> {
 
     pub fn entry(mut self, name: &str, secret: &str) -> Self {
         self.lines.push(format!("{name}\t{secret}"));
+        self
+    }
+
+    /// An entry of the old service.
+    pub fn old_entry(mut self, name: &str, secret: &str) -> Self {
+        self.lines.push(format!("!old\t{name}\t{secret}"));
+        self
+    }
+
+    /// Makes `operation` (as in `FakeStore::count`) on `entry` go wrong: `denied`, `block` (a
+    /// read waits for `FakeStore::release_read`), or, just before the operation, another program
+    /// writes the entry (`appears`), adds a second item of that name (`twin`) or deletes the
+    /// entry (`vanishes`).
+    pub fn fault(mut self, operation: &str, entry: &str, kind: &str) -> Self {
+        self.lines
+            .push(format!("!fault\t{operation}\t{entry}\t{kind}"));
+        self
+    }
+
+    /// The store changes to `mode` after `operations` more operations.
+    pub fn mode_after(mut self, operations: u64, mode: StoreMode) -> Self {
+        self.lines
+            .push(format!("!after\t{operations}\t{}", mode.name()));
         self
     }
 

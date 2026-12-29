@@ -73,7 +73,7 @@ jobs:
       # Dependencies are fetched and everything is compiled while the network is still up.
       - name: build tests (network allowed)
         run: cargo test --locked --features test-backend --no-run
-      # NFR-26: the real-shell tests of `ssh-pass --eval`. bash is part of the image.
+      # NFR-26: the real-shell tests of `nyckel --eval`. bash is part of the image.
       # The macOS job has no fish, so its fish tests are skipped there; the Linux jobs run them.
       - name: install fish, zsh and strace (network allowed)
         if: runner.os == 'Linux'
@@ -90,7 +90,7 @@ jobs:
       - name: tests, network disabled (Linux network namespace)
         if: runner.os == 'Linux'
         env:
-          SSH_PASS_REQUIRE_SHELLS: bash zsh fish
+          NYCKEL_REQUIRE_SHELLS: bash zsh fish
         run: |
           set -euo pipefail
           # sudo drops the environment, so every variable the tests need is listed here. The runner
@@ -98,7 +98,7 @@ jobs:
           # root raises it; the soft limit stays 0.
           off() { sudo unshare --net -- prlimit --core=0:unlimited setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
             env "PATH=$PATH" "HOME=$HOME" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
-            "SSH_PASS_REQUIRE_SHELLS=$SSH_PASS_REQUIRE_SHELLS" "$@"; }
+            "NYCKEL_REQUIRE_SHELLS=$NYCKEL_REQUIRE_SHELLS" "$@"; }
           # Sanity: the sandbox really has no route out.
           if off bash -c 'exec 3<>/dev/tcp/1.1.1.1/53' 2>/dev/null; then
             echo "network is reachable inside the sandbox" >&2; exit 1
@@ -111,7 +111,7 @@ jobs:
       - name: tests, network disabled (macOS sandbox-exec)
         if: runner.os == 'macOS'
         env:
-          SSH_PASS_REQUIRE_SHELLS: bash zsh
+          NYCKEL_REQUIRE_SHELLS: bash zsh
         run: |
           set -euo pipefail
           # A sandbox does not run setuid programs; one test needs ps, so ps runs outside it.
@@ -150,7 +150,7 @@ jobs:
       # No fish: Ubuntu 20.04 has 3.1, which does not know the option --no-config that the tests use.
       - name: build and test on glibc 2.31
         env:
-          SSH_PASS_REQUIRE_SHELLS: bash zsh
+          NYCKEL_REQUIRE_SHELLS: bash zsh
         run: |
           as_ci() { runuser -u ci -- env HOME=/home/ci PATH="/home/ci/.cargo/bin:$PATH" "$@"; }
           as_ci cargo build --locked --release
@@ -200,24 +200,36 @@ jobs:
       - name: NFR-05, no fake backend symbols or strings in the release binary
         run: |
           set -euo pipefail
-          bin=target/release/ssh-pass
+          bin=target/release/nyckel
+          # Without this, every search below passes for a file that is missing or unreadable.
+          if ! test -x "$bin" || ! test -r "$bin"; then
+            echo "$bin is missing, not readable or not executable" >&2; exit 1
+          fi
           # Feature-gated names must be absent. `canary-7f3a9c` is the fake backend's preloaded secret.
-          # `SSH_PASS_TEST_` covers the backend selector and the test-only timeout knobs
-          # (SSH_PASS_TEST_OP_TIMEOUT_MS, SSH_PASS_TEST_OP_VERSION_TIMEOUT_MS,
-          # SSH_PASS_TEST_SSH_TIMEOUT_MS).
-          for pat in SSH_PASS_TEST_ canary-7f3a9c FakeBackend fake_backend; do
-            if strings -a "$bin" | grep -q -- "$pat"; then
+          # `NYCKEL_TEST_` covers the backend selector and the test-only timeout knobs
+          # (NYCKEL_TEST_OP_TIMEOUT_MS, NYCKEL_TEST_OP_VERSION_TIMEOUT_MS,
+          # NYCKEL_TEST_SSH_TIMEOUT_MS).
+          # grep -c reads all of its input; with -q, pipefail could turn a match into a failure.
+          holds() { strings -a "$1" | grep -c -- "$2" >/dev/null; }
+          for pat in NYCKEL_TEST_ canary-7f3a9c FakeBackend fake_backend; do
+            if holds "$bin" "$pat"; then
               echo "release binary contains '$pat'" >&2; exit 1
             fi
           done
+          # Control: the same search finds the prefix in a build that has the fake backend. Without
+          # it, a renamed prefix would make the search above pass for every binary.
+          cargo build --locked --features test-backend --bin nyckel --target-dir target/tb
+          holds target/tb/debug/nyckel NYCKEL_TEST_ || {
+            echo "the search does not find NYCKEL_TEST_ in a test-backend build" >&2; exit 1
+          }
           if nm -C "$bin" 2>/dev/null | grep -qi 'fake'; then
             echo "release binary has fake-backend symbols" >&2; exit 1
           fi
-          # Behaviour: SSH_PASS_TEST_BACKEND must be ignored (native backend; no state file created).
+          # Behaviour: NYCKEL_TEST_BACKEND must be ignored (native backend; no state file created).
           state="$RUNNER_TEMP/must-not-be-used"
           rm -f "$state"
-          SSH_PASS_TEST_BACKEND="$state" "$bin" ls >"$RUNNER_TEMP/ls.out" 2>&1 || true
-          [ ! -e "$state" ] || { echo "release binary used SSH_PASS_TEST_BACKEND" >&2; exit 1; }
+          NYCKEL_TEST_BACKEND="$state" "$bin" ls >"$RUNNER_TEMP/ls.out" 2>&1 || true
+          [ ! -e "$state" ] || { echo "release binary used NYCKEL_TEST_BACKEND" >&2; exit 1; }
           if grep -q '^router$' "$RUNNER_TEMP/ls.out"; then
             echo "release binary listed the fake backend's preloaded entry" >&2; exit 1
           fi

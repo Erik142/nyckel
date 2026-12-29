@@ -1,5 +1,5 @@
 //! The debug lines and reports of pass-through (SC-164, SC-165) and its decision under another
-//! ssh-pass wrapper (SC-167; E-70).
+//! nyckel wrapper (SC-167; E-70).
 #![cfg(feature = "test-backend")]
 
 mod common;
@@ -8,7 +8,7 @@ mod pass_through_support;
 use std::fs;
 use std::process::Output;
 
-use common::{Sandbox, ssh_pass_exe, stderr_of, stdout_of};
+use common::{Sandbox, nyckel_exe, stderr_of, stdout_of};
 use pass_through_support::{
     OTHER_RULE, connecting_ssh_started, g_count, has_variable, install_orig_askpass, words,
 };
@@ -22,20 +22,20 @@ fn sc164_v_in_pass_through_writes_the_debug_lines_and_sets_no_variable() {
             sandbox.write_config(text);
         }
 
-        let output = sandbox.run(&mut sandbox.ssh_pass(&["-v", "admin@h"]));
+        let output = sandbox.run(&mut sandbox.nyckel(&["-v", "admin@h"]));
 
         assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
         let stderr = stderr_of(&output);
         let debug: Vec<&str> = stderr
             .lines()
-            .filter(|l| l.starts_with("ssh-pass: debug: "))
+            .filter(|l| l.starts_with("nyckel: debug: "))
             .collect();
         let expected = expected_debug_lines(&sandbox, config.is_some());
         assert_eq!(debug.len(), expected.len(), "{stderr}");
         for (line, wanted) in debug.iter().zip(&expected) {
             assert!(line.starts_with(wanted.as_str()), "{line} vs {wanted}");
         }
-        assert!(!has_variable(&sandbox, "SSH_PASS_VERBOSE"));
+        assert!(!has_variable(&sandbox, "NYCKEL_VERBOSE"));
         assert!(!has_variable(&sandbox, "SSH_ASKPASS"));
     }
 }
@@ -44,18 +44,18 @@ fn sc164_v_in_pass_through_writes_the_debug_lines_and_sets_no_variable() {
 fn expected_debug_lines(sandbox: &Sandbox, config_exists: bool) -> Vec<String> {
     let path = sandbox.config_path().display().to_string();
     let shown = sandbox.bin_dir().join("ssh").display().to_string();
-    let mut lines = vec!["ssh-pass: debug: ssh: ".to_owned()];
+    let mut lines = vec!["nyckel: debug: ssh: ".to_owned()];
     if config_exists {
         lines.push(format!(
-            "ssh-pass: debug: config: {path}: 1 rules, no default"
+            "nyckel: debug: config: {path}: 1 rules, no default"
         ));
-        lines.push("ssh-pass: debug: destination: admin@h".to_owned());
+        lines.push("nyckel: debug: destination: admin@h".to_owned());
     } else {
-        lines.push(format!("ssh-pass: debug: config: {path}: not found"));
+        lines.push(format!("nyckel: debug: config: {path}: not found"));
     }
-    lines.push("ssh-pass: debug: rule: none (pass-through)".to_owned());
-    lines.push("ssh-pass: debug: entry: none".to_owned());
-    lines.push(format!("ssh-pass: debug: exec: {shown} admin@h"));
+    lines.push("nyckel: debug: rule: none (pass-through)".to_owned());
+    lines.push("nyckel: debug: entry: none".to_owned());
+    lines.push(format!("nyckel: debug: exec: {shown} admin@h"));
     lines
 }
 
@@ -76,7 +76,7 @@ fn sc165_explain_and_dry_run_report_pass_through_without_starting_anything() {
         sandbox.write_config("[[host]]\nmatch = \"admin@x\"\nentry = \"router\"\n");
         let shown = sandbox.bin_dir().join("ssh").display().to_string();
 
-        let output = sandbox.run(&mut sandbox.ssh_pass(&words(args)));
+        let output = sandbox.run(&mut sandbox.nyckel(&words(args)));
 
         let report = format!("{HEAD}{}", tail.replace("<S>", &shown));
         let stderr = stderr_of(&output);
@@ -90,7 +90,7 @@ fn sc165_explain_and_dry_run_report_pass_through_without_starting_anything() {
 // SC-167
 #[test]
 fn sc167_pass_through_under_a_generic_wrapper_is_decided_by_that_wrappers_binding() {
-    let evil = "ssh-pass: entry 'router' is not bound to admin@evil; prompt delegated";
+    let evil = "nyckel: entry 'router' is not bound to admin@evil; prompt delegated";
     let rows = [
         ("admin@good", "canary-7f3a9c", None),
         ("admin@evil", "orig-answer", Some(evil)),
@@ -102,7 +102,7 @@ fn sc167_pass_through_under_a_generic_wrapper_is_decided_by_that_wrappers_bindin
         let stderr = stderr_of(&output);
         assert_eq!(output.status.code(), Some(0), "{dest}: {stderr}");
         let env = sandbox.record_list("env");
-        assert!(env.contains(&"SSH_PASS_ENTRY=router".to_owned()), "{dest}");
+        assert!(env.contains(&"NYCKEL_ENTRY=router".to_owned()), "{dest}");
         assert!(
             env.contains(&"SSH_ASKPASS_REQUIRE=force".to_owned()),
             "{dest}"
@@ -117,21 +117,21 @@ fn sc167_pass_through_under_a_generic_wrapper_is_decided_by_that_wrappers_bindin
     }
 }
 
-/// `ssh-pass --pass router -- ssh-runner --exe <ssh-pass> --set XDG_CONFIG_HOME=<empty> --ssh
-/// <dest>`: the inner ssh-pass finds no config file and passes through under the outer wrapper.
+/// `nyckel --pass router -- ssh-runner --exe <nyckel> --set XDG_CONFIG_HOME=<empty> --ssh
+/// <dest>`: the inner nyckel finds no config file and passes through under the outer wrapper.
 fn run_nested(sandbox: &Sandbox, dest: &str) -> Output {
     let orig = install_orig_askpass(sandbox);
     sandbox.write_config("[[host]]\nmatch = \"admin@good\"\nentry = \"router\"\n");
     let empty = sandbox.home_dir().join("empty");
     fs::create_dir(&empty).unwrap();
     let set = format!("XDG_CONFIG_HOME={}", empty.display());
-    let mut cmd = sandbox.ssh_pass(&[
+    let mut cmd = sandbox.nyckel(&[
         "--pass",
         "router",
         "--",
         "ssh-runner",
         "--exe",
-        ssh_pass_exe(),
+        nyckel_exe(),
         "--set",
         &set,
         "--ssh",

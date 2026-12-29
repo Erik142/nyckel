@@ -1,4 +1,4 @@
-//! `ssh-pass --eval` (FR-247 to FR-251, BR-49, NFR-26) and the pass-through of a command of a
+//! `nyckel --eval` (FR-247 to FR-251, BR-49, NFR-26) and the pass-through of a command of a
 //! wrapper (FR-252, BR-50): SC-215 to SC-232 of `reqs/shell-setup.md`.
 #![cfg(feature = "test-backend")]
 
@@ -7,7 +7,7 @@ mod shell_setup_support;
 
 use std::process::Stdio;
 
-use common::{CANARY, Sandbox, guarded, invocations, ssh_pass_exe, stderr_of, stdout_of};
+use common::{CANARY, Sandbox, guarded, invocations, nyckel_exe, stderr_of, stdout_of};
 use shell_setup_support::*;
 
 // SC-215
@@ -40,7 +40,7 @@ fn eval_no_git_leaves_out_every_git_line() {
 fn eval_reads_no_config_and_no_backend_and_starts_no_program() {
     let sandbox = Sandbox::new();
     sandbox.write_config("this is not toml [");
-    let mut cmd = sandbox.ssh_pass(&["--eval", "bash"]);
+    let mut cmd = sandbox.nyckel(&["--eval", "bash"]);
     cmd.env("PATH", sandbox.bin_dir());
 
     let output = sandbox.run(&mut cmd);
@@ -54,7 +54,7 @@ fn eval_fails_with_status_one_when_stdout_cannot_be_written() {
     let sandbox = Sandbox::new();
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
-    let mut cmd = sandbox.ssh_pass(&["--eval", "zsh"]);
+    let mut cmd = sandbox.nyckel(&["--eval", "zsh"]);
     cmd.stdout(writer).stderr(Stdio::null());
 
     let status = guarded(&mut cmd).status().unwrap();
@@ -68,12 +68,12 @@ fn eval_usage_errors_write_nothing_to_stdout() {
     for (args, reason, hidden) in E_82 {
         let sandbox = Sandbox::new();
 
-        let output = sandbox.run(&mut sandbox.ssh_pass(args));
+        let output = sandbox.run(&mut sandbox.nyckel(args));
 
         let stderr = stderr_of(&output);
         assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
         assert_eq!(output.stdout, b"", "{args:?}");
-        let start = format!("ssh-pass: {reason}\n");
+        let start = format!("nyckel: {reason}\n");
         assert!(stderr.starts_with(&start), "{args:?}: {stderr}");
         assert!(hidden.is_empty() || !stderr.contains(hidden), "{args:?}");
         assert_nothing_started(&sandbox, reason);
@@ -82,13 +82,13 @@ fn eval_usage_errors_write_nothing_to_stdout() {
 
 // SC-219
 #[test]
-fn eval_alone_is_not_a_prompt_under_ssh_pass_entry() {
+fn eval_alone_is_not_a_prompt_under_nyckel_entry() {
     let sandbox = Sandbox::new();
     let mut cmd = wrapped(&sandbox, &["--eval"], "");
     // Where askpass mode would hand a prompt that is not a password prompt.
     let original = sandbox.bin_dir().join("orig-askpass");
-    cmd.env("SSH_PASS_ENTRY", "router")
-        .env("SSH_PASS_ORIG_ASKPASS", original);
+    cmd.env("NYCKEL_ENTRY", "router")
+        .env("NYCKEL_ORIG_ASKPASS", original);
 
     let output = sandbox.run(&mut cmd);
 
@@ -102,7 +102,7 @@ fn eval_alone_is_not_a_prompt_under_ssh_pass_entry() {
 fn help_names_the_eval_form() {
     let sandbox = Sandbox::new();
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["--help"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["--help"]));
 
     assert!(stdout_of(&output).contains("--eval <fish|bash|zsh> [--no-git]"));
 }
@@ -118,9 +118,9 @@ fn eval_code_routes_ssh_scp_and_sftp_in_real_shells() {
         run_clean(&sandbox, &mut shell.command(&sandbox, &script), shell.name);
 
         let expected: [&[&str]; 3] = [
-            &["ssh-pass", "--ssh", "a b", "-v"],
-            &["scp", "-S", "ssh-pass", "f", "h:"],
-            &["sftp", "-S", "ssh-pass", "h"],
+            &["nyckel", "--ssh", "a b", "-v"],
+            &["scp", "-S", "nyckel", "f", "h:"],
+            &["sftp", "-S", "nyckel", "h"],
         ];
         assert_eq!(stub_calls(&sandbox), expected, "{}", shell.name);
     }
@@ -136,10 +136,10 @@ fn eval_code_exports_the_variables_to_child_processes() {
         let env = child_env(&sandbox, &mut shell.command(&sandbox, &script), shell.name);
 
         let value = |name| value_of(&env, name);
-        assert_eq!(value("RSYNC_RSH"), Some("ssh-pass --ssh"), "{}", shell.name);
+        assert_eq!(value("RSYNC_RSH"), Some("nyckel --ssh"), "{}", shell.name);
         assert_eq!(
             value("GIT_SSH_COMMAND"),
-            Some("ssh-pass --ssh"),
+            Some("nyckel --ssh"),
             "{}",
             shell.name
         );
@@ -197,9 +197,9 @@ fn eval_code_parses_when_an_alias_exists() {
 
         assert_eq!(stdout_of(&output), "status=0\n", "{}", shell.name);
         let expected: [&[&str]; 3] = [
-            &["ssh-pass", "--ssh", "h"],
-            &["scp", "-S", "ssh-pass", "f", "h:"],
-            &["sftp", "-S", "ssh-pass", "h"],
+            &["nyckel", "--ssh", "h"],
+            &["scp", "-S", "nyckel", "f", "h:"],
+            &["sftp", "-S", "nyckel", "h"],
         ];
         assert_eq!(stub_calls(&sandbox), expected, "{}", shell.name);
     }
@@ -261,7 +261,7 @@ fn ssh_under_a_generic_wrapper_gets_the_wrapper_entry_for_its_bound_host() {
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     assert_eq!(answer(&sandbox), CANARY);
-    // Passed through: an ssh-pass that selected the entry itself would add an ssh option.
+    // Passed through: a nyckel that selected the entry itself would add an ssh option.
     assert_eq!(sandbox.record_list("argv"), ["admin@good"]);
     assert_eq!(sandbox.fake_store().count("read", "router"), 1);
     assert_eq!(sandbox.fake_store().count("read", "other"), 0);
@@ -269,14 +269,14 @@ fn ssh_under_a_generic_wrapper_gets_the_wrapper_entry_for_its_bound_host() {
 
 // SC-229
 #[test]
-fn ssh_pass_as_the_generic_command_itself_passes_through() {
+fn nyckel_as_the_generic_command_itself_passes_through() {
     let sandbox = Sandbox::new();
     good_and_default(&sandbox);
     let args = [
         "--pass",
         "router",
         "--",
-        ssh_pass_exe(),
+        nyckel_exe(),
         "--ssh",
         "admin@evil",
     ];
@@ -288,7 +288,7 @@ fn ssh_pass_as_the_generic_command_itself_passes_through() {
 
 // SC-230
 #[test]
-fn ssh_pass_started_by_ssh_still_selects_its_own_entry() {
+fn nyckel_started_by_ssh_still_selects_its_own_entry() {
     let outers: [&[&str]; 3] = [
         &["--pass", "router", "admin@good"],
         &["admin@good"],
@@ -301,7 +301,7 @@ fn ssh_pass_started_by_ssh_still_selects_its_own_entry() {
              [[host]]\nmatch = \"jump@j\"\nentry = \"jump\"\n",
         );
         sandbox.fake_store().configure().entry("jump", HELD).save();
-        let proxy = format!("exec '{}' --ssh jump@j", ssh_pass_exe());
+        let proxy = format!("exec '{}' --ssh jump@j", nyckel_exe());
         sandbox.install_script("proxy", &proxy);
         let mut cmd = wrapped(&sandbox, args, "");
         cmd.env_remove("FAKE_SSH_PROMPT")
@@ -321,20 +321,20 @@ fn ssh_pass_started_by_ssh_still_selects_its_own_entry() {
 #[test]
 fn stale_wrapper_variables_do_not_change_mapping_mode() {
     let gone = i32::MAX.to_string();
-    // This test process is alive and an ancestor of ssh-pass, but its start time is not "1".
+    // This test process is alive and an ancestor of nyckel, but its start time is not "1".
     let reused = std::process::id().to_string();
     for pid in [gone, reused] {
         let sandbox = Sandbox::new();
         sandbox.write_config("[[host]]\nmatch = \"*@h\"\nentry = \"router\"\n");
         let mut cmd = wrapped(&sandbox, &["--ssh", "h"], "u@h's password: ");
-        cmd.env("SSH_PASS_WRAPPER_PID", &pid)
-            .env("SSH_PASS_WRAPPER_START", "1");
+        cmd.env("NYCKEL_WRAPPER_PID", &pid)
+            .env("NYCKEL_WRAPPER_START", "1");
 
         let output = sandbox.run(&mut cmd);
 
         assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
         let env = sandbox.record_list("env");
-        assert_eq!(value_of(&env, "SSH_PASS_ENTRY"), Some("router"), "{pid}");
+        assert_eq!(value_of(&env, "NYCKEL_ENTRY"), Some("router"), "{pid}");
         assert_eq!(answer(&sandbox), CANARY, "{pid}");
     }
 }
@@ -372,8 +372,8 @@ fn v_under_a_generic_wrapper_names_the_wrapper_it_passes_through_for() {
     let output = sandbox.run(&mut under_runner(&sandbox, &["-v", "--ssh", "h"], ""));
 
     let env = sandbox.record_list("env");
-    let pid = value_of(&env, "SSH_PASS_WRAPPER_PID").expect("wrapper pid");
-    let line = format!("ssh-pass: debug: pass-through: command of wrapper {pid}\n");
+    let pid = value_of(&env, "NYCKEL_WRAPPER_PID").expect("wrapper pid");
+    let line = format!("nyckel: debug: pass-through: command of wrapper {pid}\n");
     let stderr = stderr_of(&output);
     assert!(stderr.contains(&line), "{stderr}");
 }

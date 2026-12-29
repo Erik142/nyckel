@@ -1,5 +1,5 @@
 //! The limits of `op read` (SC-182: output size and content; SC-184: the read timeout, run with
-//! the test-backend scaling knob `SSH_PASS_TEST_OP_TIMEOUT_MS`, so no test waits 60 s).
+//! the test-backend scaling knob `NYCKEL_TEST_OP_TIMEOUT_MS`, so no test waits 60 s).
 #![cfg(feature = "test-backend")]
 
 #[path = "abort/support.rs"]
@@ -131,7 +131,7 @@ fn an_over_limit_op_that_ignores_the_closed_pipe_is_killed_and_reaped() {
 fn read_timing_out(knob: (&str, &str)) -> (Sandbox, std::process::Output, Duration) {
     let sandbox = Sandbox::new();
     let mut cmd = asking_once(&sandbox);
-    cmd.env("SSH_PASS_TEST_OP_TIMEOUT_MS", SCALED_MS.to_string())
+    cmd.env("NYCKEL_TEST_OP_TIMEOUT_MS", SCALED_MS.to_string())
         .env(knob.0, knob.1);
     let started = Instant::now();
     let result = sandbox.run(&mut cmd);
@@ -192,7 +192,7 @@ fn a_refused_or_timed_out_read_closes_stdout_without_writing() {
         let sandbox = Sandbox::new();
         let mut cmd = asking_once(&sandbox);
         cmd.env("FAKE_SSH_SIGTERM", "catch")
-            .env("SSH_PASS_TEST_OP_TIMEOUT_MS", SCALED_MS.to_string())
+            .env("NYCKEL_TEST_OP_TIMEOUT_MS", SCALED_MS.to_string())
             .env(knob, value);
 
         let result = sandbox.run(&mut cmd);

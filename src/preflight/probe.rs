@@ -13,10 +13,10 @@ const REAP_GRACE: Duration = Duration::from_secs(1);
 const PROBE_READ_LIMIT: u64 = 4096;
 /// Test-backend builds only: milliseconds that replace the time limit of `ssh -V` and `ssh -G`.
 #[cfg(feature = "test-backend")]
-const TEST_SSH_TIMEOUT_VARIABLE: &str = "SSH_PASS_TEST_SSH_TIMEOUT_MS";
+const TEST_SSH_TIMEOUT_VARIABLE: &str = "NYCKEL_TEST_SSH_TIMEOUT_MS";
 
 /// `standard`, except that a `test-backend` build takes the limit from
-/// `SSH_PASS_TEST_SSH_TIMEOUT_MS`, so that a loaded machine does not fail unrelated tests.
+/// `NYCKEL_TEST_SSH_TIMEOUT_MS`, so that a loaded machine does not fail unrelated tests.
 pub(crate) fn ssh_time_limit(standard: Duration) -> Duration {
     #[cfg(feature = "test-backend")]
     if let Some(millis) = std::env::var(TEST_SSH_TIMEOUT_VARIABLE)

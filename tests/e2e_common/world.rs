@@ -15,7 +15,7 @@ use super::log::SshdLog;
 use super::{E2eEnv, Server, find_in_path};
 use crate::common::canary::{self, ScanTargets};
 use crate::common::executable::{copy_executable, write_script};
-use crate::common::{FAKE_OP_EXE, FakeStore, op_audit, op_guard, run, ssh_pass_exe};
+use crate::common::{FAKE_OP_EXE, FakeStore, nyckel_exe, op_audit, op_guard, run};
 
 /// The OpenSSH programs the scenarios start; each is linked into the world's `bin/` when the
 /// caller's `PATH` has it.
@@ -98,40 +98,40 @@ impl World {
         path
     }
 
-    /// `ssh-pass --pass <entry> -F <config> <tail>`: plain wrapper mode.
+    /// `nyckel --pass <entry> -F <config> <tail>`: plain wrapper mode.
     pub fn wrapper(&self, entry: &str, tail: &[&str]) -> Command {
         let config = self.env.ssh_config.to_string_lossy().into_owned();
-        let mut cmd = Command::new(ssh_pass_exe());
+        let mut cmd = Command::new(nyckel_exe());
         cmd.args(["--pass", entry, "-F", &config]).args(tail);
         self.apply_env(&mut cmd);
         cmd
     }
 
-    /// `ssh-pass --pass <entry> -- <program> -F <config> <tail>`: generic mode, with the
+    /// `nyckel --pass <entry> -- <program> -F <config> <tail>`: generic mode, with the
     /// catch-all config file of `entry` (every destination maps to it).
     pub fn generic(&self, entry: &str, program: &str, tail: &[&str]) -> Command {
         self.catch_all_config(entry);
         let config = self.env.ssh_config.to_string_lossy().into_owned();
-        let mut cmd = Command::new(ssh_pass_exe());
+        let mut cmd = Command::new(nyckel_exe());
         cmd.args(["--pass", entry, "--", program, "-F", &config])
             .args(tail);
         self.apply_env(&mut cmd);
         cmd
     }
 
-    /// `ssh-pass -F <config> <tail>`: mapping mode, the entry comes from the config file.
+    /// `nyckel -F <config> <tail>`: mapping mode, the entry comes from the config file.
     pub fn mapping(&self, tail: &[&str]) -> Command {
         let config = self.env.ssh_config.to_string_lossy().into_owned();
-        let mut cmd = Command::new(ssh_pass_exe());
+        let mut cmd = Command::new(nyckel_exe());
         cmd.args(["-F", &config]).args(tail);
         self.apply_env(&mut cmd);
         cmd
     }
 
-    /// `ssh-pass explain -F <ssh_config> <tail>`; `ssh_config` defaults to the E2E one.
+    /// `nyckel explain -F <ssh_config> <tail>`; `ssh_config` defaults to the E2E one.
     pub fn explain(&self, ssh_config: Option<&Path>, tail: &[&str]) -> Command {
         let config = ssh_config.unwrap_or(&self.env.ssh_config);
-        let mut cmd = Command::new(ssh_pass_exe());
+        let mut cmd = Command::new(nyckel_exe());
         cmd.arg("explain").arg("-F").arg(config).args(tail);
         self.apply_env(&mut cmd);
         cmd
@@ -144,19 +144,19 @@ impl World {
         path
     }
 
-    /// Writes the config file of ssh-pass: one rule, `match = "*"`, mode 0600.
+    /// Writes the config file of nyckel: one rule, `match = "*"`, mode 0600.
     pub fn catch_all_config(&self, entry: &str) {
         self.write_config(&format!("[[host]]\nmatch = \"*\"\nentry = \"{entry}\"\n"));
     }
 
-    /// Where the config file of ssh-pass lives in this world (`<P>` in the scenarios).
+    /// Where the config file of nyckel lives in this world (`<P>` in the scenarios).
     pub fn config_file(&self) -> PathBuf {
-        self.path("config").join("ssh-pass").join("config.toml")
+        self.path("config").join("nyckel").join("config.toml")
     }
 
-    /// `ssh-pass --ssh -F <ssh_config> <tail>`: pass-through, no entry and no host check.
+    /// `nyckel --ssh -F <ssh_config> <tail>`: pass-through, no entry and no host check.
     pub fn pass_through(&self, tail: &[&str]) -> Command {
-        let mut cmd = Command::new(ssh_pass_exe());
+        let mut cmd = Command::new(nyckel_exe());
         cmd.args(["--ssh", "-F"])
             .arg(&self.env.ssh_config)
             .args(tail);
@@ -164,7 +164,7 @@ impl World {
         cmd
     }
 
-    /// Writes the config file of ssh-pass (mode 0600), replacing any earlier one.
+    /// Writes the config file of nyckel (mode 0600), replacing any earlier one.
     pub fn write_config(&self, text: &str) {
         let file = self.config_file();
         fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -172,7 +172,7 @@ impl World {
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
-    /// The real `ssh` on its own (no ssh-pass), one password try, with the E2E config.
+    /// The real `ssh` on its own (no nyckel), one password try, with the E2E config.
     pub fn plain_ssh(&self, tail: &[&str]) -> Command {
         let mut cmd = Command::new(self.path("bin").join("ssh"));
         cmd.arg("-F")
@@ -202,7 +202,7 @@ impl World {
             .env("HOME", self.path("home"))
             .env("TMPDIR", self.path("tmp"))
             .env("XDG_CONFIG_HOME", self.path("config"))
-            .env("SSH_PASS_TEST_BACKEND", self.path("state"))
+            .env("NYCKEL_TEST_BACKEND", self.path("state"))
             .env("FAKE_OP_RECORD_DIR", self.path("op-records"))
             .env("FAKE_OP_TABLE_FILE", self.path("optable"));
         if cfg!(target_os = "linux") {

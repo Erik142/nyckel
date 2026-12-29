@@ -17,7 +17,7 @@ const BAD_REFERENCE: &str = "invalid 1Password reference: use op://<vault>/<item
 
 /// Replaces the `ssh` of the sandbox by a script that logs every invocation, `-V` included,
 /// to `invocations` and answers `-V` with an accepted version. A missing log means that
-/// ssh-pass never ran `ssh` at all.
+/// nyckel never ran `ssh` at all.
 fn install_logging_ssh(sandbox: &Sandbox) {
     sandbox.install_script(
         "ssh",
@@ -42,11 +42,11 @@ fn assert_usage_error(args: &[&str], reason: &str) {
     let sandbox = Sandbox::new();
     install_logging_ssh(&sandbox);
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(args));
+    let output = sandbox.run(&mut sandbox.nyckel(args));
 
     assert_eq!(output.status.code(), Some(2), "{args:?}");
     assert!(output.stdout.is_empty(), "{args:?}");
-    let expected = format!("ssh-pass: {reason}\nUsage:");
+    let expected = format!("nyckel: {reason}\nUsage:");
     assert!(
         stderr_of(&output).starts_with(&expected),
         "{args:?}: {}",
@@ -121,7 +121,7 @@ fn sc07_longest_valid_entry_name_is_accepted() {
     let name = "a".repeat(128);
     sandbox.fake_store().configure().entry(&name, "pw").save();
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["--pass", &name, "h"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["--pass", &name, "h"]));
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     assert_eq!(sandbox.record_list("argv").len(), 3);
@@ -144,7 +144,7 @@ fn sc19_missing_command_after_separator_is_a_usage_error() {
 fn sc09_plain_mode_passes_injected_option_then_arguments_unchanged() {
     let sandbox = Sandbox::new();
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&[
+    let output = sandbox.run(&mut sandbox.nyckel(&[
         "--pass",
         "router",
         "-p",
@@ -171,14 +171,11 @@ fn sc09_plain_mode_passes_injected_option_then_arguments_unchanged() {
 fn sc09_target_is_the_same_process_and_the_same_file_that_answered_version_probe() {
     let sandbox = Sandbox::new();
 
-    sandbox.run(&mut sandbox.ssh_pass(&["--pass", "router", "h"]));
+    sandbox.run(&mut sandbox.nyckel(&["--pass", "router", "h"]));
 
     let pid = String::from_utf8(sandbox.record("pid")).unwrap();
     let env = sandbox.record_list("env");
-    assert!(
-        env.contains(&format!("SSH_PASS_WRAPPER_PID={pid}")),
-        "{pid}"
-    );
+    assert!(env.contains(&format!("NYCKEL_WRAPPER_PID={pid}")), "{pid}");
     let exe = String::from_utf8(sandbox.record("exe")).unwrap();
     assert_eq!(
         fs::canonicalize(exe).unwrap(),
@@ -192,7 +189,7 @@ fn sc09_first_ssh_on_path_is_the_one_that_runs() {
     let later = tempfile::tempdir().unwrap();
     copy_executable(common::FAKE_SSH_EXE, later.path().join("ssh"));
     let path = format!("{}:{}", sandbox.bin_dir().display(), later.path().display());
-    let mut cmd = sandbox.ssh_pass(&["--pass", "router", "h"]);
+    let mut cmd = sandbox.nyckel(&["--pass", "router", "h"]);
 
     sandbox.run(cmd.env("PATH", path));
 
@@ -207,13 +204,7 @@ fn sc09_first_ssh_on_path_is_the_one_that_runs() {
 fn sc10_injected_option_precedes_a_user_supplied_prompt_count() {
     let sandbox = Sandbox::new();
 
-    sandbox.run(&mut sandbox.ssh_pass(&[
-        "--pass",
-        "router",
-        "-o",
-        "NumberOfPasswordPrompts=3",
-        "h",
-    ]));
+    sandbox.run(&mut sandbox.nyckel(&["--pass", "router", "-o", "NumberOfPasswordPrompts=3", "h"]));
 
     assert_eq!(
         sandbox.record_list("argv"),
@@ -232,7 +223,7 @@ fn sc11_generic_mode_passes_arguments_exactly_and_keeps_the_pid() {
     let sandbox = Sandbox::new();
     sandbox.catch_all_config("router");
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&[
+    let output = sandbox.run(&mut sandbox.nyckel(&[
         "--pass",
         "router",
         "--",
@@ -250,8 +241,5 @@ fn sc11_generic_mode_passes_arguments_exactly_and_keeps_the_pid() {
     );
     let pid = String::from_utf8(sandbox.record_in("scp", "pid")).unwrap();
     let env = sandbox.record_list_in("scp", "env");
-    assert!(
-        env.contains(&format!("SSH_PASS_WRAPPER_PID={pid}")),
-        "{pid}"
-    );
+    assert!(env.contains(&format!("NYCKEL_WRAPPER_PID={pid}")), "{pid}");
 }

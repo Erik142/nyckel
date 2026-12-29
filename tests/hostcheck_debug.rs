@@ -10,10 +10,10 @@ use std::fs;
 use std::process::{Command, Output};
 
 use common::pty::{Pty, WAIT};
-use common::{CANARY, Sandbox, ssh_pass_exe, stderr_of};
+use common::{CANARY, Sandbox, nyckel_exe, stderr_of};
 use support::{askpass_env, install_orig_askpass, self_bound, text_record};
 
-const PREFIX: &str = "ssh-pass: debug: ";
+const PREFIX: &str = "nyckel: debug: ";
 const CATCH_ALL: &str = "[[host]]\nmatch = \"*\"\nentry = \"router\"\n";
 const PASSWORD: &str = "admin@h's password: ";
 
@@ -25,12 +25,12 @@ fn debug_lines(stderr: &str) -> Vec<String> {
         .collect()
 }
 
-/// `ssh-pass -v --pass router -- ssh-runner admin@h` with the config `config`.
+/// `nyckel -v --pass router -- ssh-runner admin@h` with the config `config`.
 fn generic_verbose(sandbox: &Sandbox, config: &str, destination: &str, prompts: &str) -> Command {
     let orig = install_orig_askpass(sandbox);
     sandbox.write_config(config);
     let args = ["-v", "--pass", "router", "--", "ssh-runner", destination];
-    let mut cmd = sandbox.ssh_pass(&args);
+    let mut cmd = sandbox.nyckel(&args);
     cmd.env("SSH_ASKPASS", orig)
         .env("FAKE_SSH_PROMPTS", prompts);
     cmd
@@ -52,7 +52,7 @@ fn sc129_decisions_are_logged_and_neither_secret_nor_answer_appears() {
     let sandbox = Sandbox::new();
     let orig = install_orig_askpass(&sandbox);
     let confirm = "Are you sure you want to continue connecting (yes/no/[fingerprint])? ";
-    let mut cmd = sandbox.ssh_pass(&["-v", "--pass", "router", "admin@h"]);
+    let mut cmd = sandbox.nyckel(&["-v", "--pass", "router", "admin@h"]);
     cmd.env("SSH_ASKPASS", orig)
         .env("FAKE_SSH_PROMPTS", format!("{confirm}\n{PASSWORD}"));
 
@@ -78,9 +78,9 @@ fn sc129_decisions_are_logged_and_neither_secret_nor_answer_appears() {
 fn sc130_without_v_and_with_a_stale_marker_nothing_is_logged() {
     let sandbox = Sandbox::new();
     let orig = install_orig_askpass(&sandbox);
-    let mut cmd = sandbox.ssh_pass(&["--pass", "router", "admin@h"]);
+    let mut cmd = sandbox.nyckel(&["--pass", "router", "admin@h"]);
     cmd.env("SSH_ASKPASS", orig)
-        .env("SSH_PASS_VERBOSE", "1")
+        .env("NYCKEL_VERBOSE", "1")
         .env("FAKE_SSH_PROMPTS", PASSWORD);
 
     let output = sandbox.run(&mut cmd);
@@ -103,7 +103,7 @@ fn only_the_value_1_turns_the_askpass_debug_lines_on() {
         let sandbox = Sandbox::new();
         let mut cmd = self_bound(&sandbox, "ssh", PASSWORD);
         if let Some(value) = value {
-            cmd.env("SSH_PASS_VERBOSE", value);
+            cmd.env("NYCKEL_VERBOSE", value);
         }
 
         let output = sandbox.run(&mut cmd);
@@ -194,9 +194,9 @@ fn a_second_prompt_logs_the_existing_record_and_the_abort_reason() {
 #[test]
 fn a_requester_that_fails_condition_b_is_logged_and_delegated() {
     let sandbox = Sandbox::new();
-    let mut cmd = sandbox.ssh_pass(&[PASSWORD]);
+    let mut cmd = sandbox.nyckel(&[PASSWORD]);
     askpass_env(&sandbox, &mut cmd, "");
-    cmd.env("SSH_PASS_VERBOSE", "1");
+    cmd.env("NYCKEL_VERBOSE", "1");
 
     let output = sandbox.run(&mut cmd);
 
@@ -214,7 +214,7 @@ fn sc157_a_terminal_answer_never_appears_in_a_debug_line() {
     let mut cmd = sandbox.command("/bin/sh");
     cmd.args(["-c", r#""$@" 2>"$0""#])
         .arg(&errors)
-        .args([ssh_pass_exe(), "-v", "--pass", "router", "admin@h"])
+        .args([nyckel_exe(), "-v", "--pass", "router", "admin@h"])
         .env("FAKE_SSH_PROMPT", "Enter passphrase for key '/k': ");
     let mut pty = Pty::spawn(&mut cmd);
     assert!(pty.wait_for_output("Enter passphrase", WAIT));
@@ -226,7 +226,7 @@ fn sc157_a_terminal_answer_never_appears_in_a_debug_line() {
     assert_eq!(sandbox.record("askpass_stdout"), b"pp-5d2e\n");
     let log = fs::read_to_string(&errors).unwrap();
     assert!(
-        log.contains("ssh-pass: debug: action: delegate: terminal"),
+        log.contains("nyckel: debug: action: delegate: terminal"),
         "{log}"
     );
     assert!(!log.contains("pp-5d2e"), "{log}");

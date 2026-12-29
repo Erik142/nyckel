@@ -1,6 +1,6 @@
 //! The `op read` child in the release state (FR-234, DN-17): its PID is published to the signal
 //! handler, which ends the child after zeroing the buffers and before it signals R (FR-246), so
-//! that no `op` outlives ssh-pass.
+//! that no `op` outlives nyckel.
 //! Only `op read` is published; the `op --version` child is left to end by itself (A-77).
 
 use std::io;

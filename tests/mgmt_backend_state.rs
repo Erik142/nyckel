@@ -10,7 +10,7 @@ use common::{CANARY, Sandbox, StoreMode, run_with_stdin, stderr_of};
 fn run_in(mode: StoreMode, args: &[&str]) -> (Sandbox, Output) {
     let sandbox = Sandbox::new();
     sandbox.fake_store().configure().mode(mode).save();
-    let output = run_with_stdin(&mut sandbox.ssh_pass(args), b"pw\n");
+    let output = run_with_stdin(&mut sandbox.nyckel(args), b"pw\n");
     (sandbox, output)
 }
 
@@ -28,7 +28,7 @@ fn ls_with_a_cancelled_unlock_exits_4() {
     let (_sandbox, output) = run_in(StoreMode::LockedUnlockCancelled, &["ls"]);
 
     assert_eq!(output.status.code(), Some(4));
-    assert!(stderr_of(&output).starts_with("ssh-pass: "));
+    assert!(stderr_of(&output).starts_with("nyckel: "));
     assert!(output.stdout.is_empty());
 }
 
@@ -38,7 +38,7 @@ fn ls_with_an_unavailable_backend_exits_5_and_names_the_backend() {
 
     assert_eq!(output.status.code(), Some(5));
     assert!(
-        stderr_of(&output).starts_with("ssh-pass: backend unavailable"),
+        stderr_of(&output).starts_with("nyckel: backend unavailable"),
         "{}",
         stderr_of(&output)
     );
@@ -51,7 +51,7 @@ fn writing_commands_with_a_cancelled_unlock_exit_4_and_change_nothing() {
         let (sandbox, output) = run_in(StoreMode::LockedUnlockCancelled, &args);
 
         assert_eq!(output.status.code(), Some(4), "{args:?}");
-        assert!(stderr_of(&output).starts_with("ssh-pass: "), "{args:?}");
+        assert!(stderr_of(&output).starts_with("nyckel: "), "{args:?}");
         let store = sandbox.fake_store();
         assert_eq!(store.entries(), ["router"], "{args:?}");
         assert_eq!(store.secret_of("router").as_deref(), Some(CANARY));
@@ -64,7 +64,7 @@ fn writing_commands_with_an_unavailable_backend_exit_5() {
         let (_sandbox, output) = run_in(StoreMode::Unavailable, &args);
 
         assert_eq!(output.status.code(), Some(5), "{args:?}");
-        assert!(stderr_of(&output).starts_with("ssh-pass: "), "{args:?}");
+        assert!(stderr_of(&output).starts_with("nyckel: "), "{args:?}");
     }
 }
 

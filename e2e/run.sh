@@ -26,8 +26,8 @@ repo="$(cd "$here/.." && pwd)"
 : "${E2E_LOG_DIR:=$E2E_WORK_DIR/logs}"
 : "${E2E_KNOWN_HOSTS:=$E2E_WORK_DIR/known_hosts}"
 : "${E2E_SSH_CONFIG:=$E2E_WORK_DIR/ssh_config}"
-E2E_IMAGE="${E2E_IMAGE:-ssh-pass-e2e-sshd:local}"
-E2E_CONTAINER="${E2E_CONTAINER:-ssh-pass-e2e-sshd}"
+E2E_IMAGE="${E2E_IMAGE:-nyckel-e2e-sshd:local}"
+E2E_CONTAINER="${E2E_CONTAINER:-nyckel-e2e-sshd}"
 
 print_env() {
     printf 'E2E_WORK_DIR=%s\nE2E_LOG_DIR=%s\nE2E_KNOWN_HOSTS=%s\nE2E_SSH_CONFIG=%s\n' \

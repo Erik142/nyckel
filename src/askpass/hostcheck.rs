@@ -70,7 +70,7 @@ struct Resolved {
 pub struct HostCheck<'a> {
     pub target: &'a dyn Target,
     pub records: &'a RecordStore,
-    /// Raw `SSH_PASS_BINDING`; `None` when the variable is not set (an empty value is `Some`).
+    /// Raw `NYCKEL_BINDING`; `None` when the variable is not set (an empty value is `Some`).
     pub binding: Option<&'a OsStr>,
     pub log: Log<'a>,
 }
@@ -81,7 +81,7 @@ impl HostCheck<'_> {
         self.binding.is_some() || requester.pid != requester.wrapper
     }
 
-    /// Decides condition g of BR-04 for `entry` (the raw `SSH_PASS_ENTRY`).
+    /// Decides condition g of BR-04 for `entry` (the raw `NYCKEL_ENTRY`).
     pub fn run(&self, requester: &Requester, entry: &OsStr) -> Verdict {
         if !self.due(requester) {
             return Verdict::Bound;
@@ -141,7 +141,7 @@ impl HostCheck<'_> {
     /// R's own executable and arguments give the destination (BR-27 a, BR-33); the binding data
     /// is read last (BR-32 b).
     fn destination_and_rules(&self, pid: Pid) -> Result<Resolved, String> {
-        // PID 0 and 1 are never R (a requester that died before this read leaves ssh-pass
+        // PID 0 and 1 are never R (a requester that died before this read leaves nyckel
         // with parent 1): decided before anything about the process is read.
         if pid <= 1 {
             return Err(ArgsError::Gone.to_string());

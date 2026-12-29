@@ -7,7 +7,7 @@
 //! starts nothing. When `FAKE_SSH_RECORD_DIR` is set, every invocation appends one line to
 //! `invocations`: `V`, `Q`, `G` or `connect`. A `V` or `Q` invocation also records `argv_V` /
 //! `argv_Q`, `env_V` / `env_Q` and `pid_V` / `pid_Q` (from the second one of that kind on with
-//! the suffix `.<n>`), so the last `-V` is the one that replaced ssh-pass after the version
+//! the suffix `.<n>`), so the last `-V` is the one that replaced nyckel after the version
 //! check; the names `argv`, `env` and `pid` mean "a connecting run" and stay absent. Otherwise it records its invocation and then, in this
 //! order: starts the child (if configured), runs askpass once per prompt. Configuration is
 //! through the environment (the `-G` knobs first, then the rest).
@@ -62,7 +62,7 @@
 //! - `FAKE_SSH_CONCURRENT=1`: start two askpass processes for each prompt at once. Each run is
 //!   recorded when it completes (numbered in completion order), not after both have; its
 //!   `askpass_stdout` is recorded as soon as the pipe is read, before the wait for the exit.
-//! - `FAKE_SSH_SELF_BIND=1`: set `SSH_PASS_WRAPPER_PID` and `SSH_PASS_WRAPPER_START` to our own
+//! - `FAKE_SSH_SELF_BIND=1`: set `NYCKEL_WRAPPER_PID` and `NYCKEL_WRAPPER_START` to our own
 //!   PID and start time.
 //! - `FAKE_SSH_NEW_SESSION=1`: `setsid()`; fails when this process leads a process group, so
 //!   start it below a shell then.
@@ -198,8 +198,8 @@ fn self_bind() -> Result<(), String> {
     let start = support::start_time(pid).map_err(|e| format!("cannot read own start time: {e}"))?;
     // SAFETY: called on the main thread before any other thread exists.
     unsafe {
-        env::set_var("SSH_PASS_WRAPPER_PID", pid.to_string());
-        env::set_var("SSH_PASS_WRAPPER_START", start);
+        env::set_var("NYCKEL_WRAPPER_PID", pid.to_string());
+        env::set_var("NYCKEL_WRAPPER_START", start);
     }
     Ok(())
 }

@@ -91,7 +91,7 @@ fn a_process_that_is_gone_gets_no_signal_and_the_line_names_its_pid() {
 
     assert_eq!(
         err,
-        "ssh-pass: ssh process 4242 already gone; no signal sent\n"
+        "nyckel: ssh process 4242 already gone; no signal sent\n"
     );
     assert!(os.signals.borrow().is_empty());
     assert!(os.pauses.borrow().is_empty());
@@ -144,7 +144,7 @@ fn failing_sigterm_is_reported_and_the_sequence_ends_without_polling() {
     assert_eq!(
         err,
         format!(
-            "ssh-pass: could not stop ssh process 4242: {}\n",
+            "nyckel: could not stop ssh process 4242: {}\n",
             io::Error::from_raw_os_error(libc::EPERM)
         )
     );
@@ -159,7 +159,7 @@ fn failing_sigkill_is_reported_after_the_full_poll() {
     let err = run(&os);
 
     assert!(
-        err.starts_with("ssh-pass: could not stop ssh process 4242: "),
+        err.starts_with("nyckel: could not stop ssh process 4242: "),
         "{err}"
     );
     assert_eq!(*os.signals.borrow(), [Signal::Term, Signal::Kill]);
@@ -174,7 +174,7 @@ fn a_process_that_ends_between_check_and_sigterm_counts_as_gone() {
 
     assert_eq!(
         err,
-        "ssh-pass: ssh process 4242 already gone; no signal sent\n"
+        "nyckel: ssh process 4242 already gone; no signal sent\n"
     );
 }
 
@@ -218,7 +218,7 @@ fn the_action_reports_closes_stdout_before_any_signal_and_exits_1() {
 
     assert_eq!(
         err,
-        "ssh-pass: entry not found (entry 'router'); aborting connection\n"
+        "nyckel: entry not found (entry 'router'); aborting connection\n"
     );
     assert_eq!(*os.events.borrow(), ["close stdout", "sigterm"]);
     assert_eq!(status, 1);
@@ -268,7 +268,7 @@ fn the_entry_in_the_abort_line_is_in_display_form_with_lf_as_caret_j() {
     let err = String::from_utf8(err).unwrap();
     assert_eq!(
         err.lines().next(),
-        Some("ssh-pass: invalid entry name (entry 'a^Jb^[[2Jc^G'); aborting connection")
+        Some("nyckel: invalid entry name (entry 'a^Jb^[[2Jc^G'); aborting connection")
     );
     assert_eq!(err.lines().count(), 2, "abort line plus gone line: {err:?}");
 }

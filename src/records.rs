@@ -62,10 +62,10 @@ fn record_dir(
     system_tmp: &Path,
 ) -> PathBuf {
     if let Some(xdg) = absolute(xdg_runtime_dir) {
-        return xdg.join("ssh-pass");
+        return xdg.join("nyckel");
     }
     let base = absolute(tmpdir).unwrap_or(system_tmp);
-    base.join(format!("ssh-pass-{uid}"))
+    base.join(format!("nyckel-{uid}"))
 }
 
 /// The record directory plus the current boot ID, which separates this boot's records from

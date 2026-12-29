@@ -18,7 +18,7 @@ const OTHER_RULE: &str = "[[host]]\nmatch = \"admin@x\"\nentry = \"router\"\n";
 fn debug_lines(output: &Output) -> Vec<String> {
     stderr_of(output)
         .lines()
-        .filter(|line| line.starts_with("ssh-pass: debug: "))
+        .filter(|line| line.starts_with("nyckel: debug: "))
         .map(str::to_owned)
         .collect()
 }
@@ -27,7 +27,7 @@ fn debug_lines(output: &Output) -> Vec<String> {
 #[test]
 fn sc162_invocations_without_a_destination_pass_through() {
     // (args, argv record, env record, pid record, expected argv, -G count). The second `-V` is
-    // the one that replaced ssh-pass; the first is the version check.
+    // the one that replaced nyckel; the first is the version check.
     let rows: [(&str, [&str; 3], &[&str], usize); 3] = [
         ("", ["argv", "env", "pid"], &[], 0),
         ("-V", ["argv_V.2", "env_V.2", "pid_V.2"], &["-V"], 1),
@@ -43,7 +43,7 @@ fn sc162_invocations_without_a_destination_pass_through() {
         sandbox.write_config(CATCH_ALL);
         let mut line = vec!["--ssh"];
         line.extend(words(args).into_iter().filter(|w| !w.is_empty()));
-        let mut cmd = sandbox.ssh_pass(&line);
+        let mut cmd = sandbox.nyckel(&line);
 
         let (output, pid) = run_with_pid(&mut cmd);
 
@@ -58,7 +58,7 @@ fn sc162_invocations_without_a_destination_pass_through() {
         let entry = sandbox
             .record_list(env)
             .into_iter()
-            .find(|var| var.starts_with("SSH_PASS_ENTRY="));
+            .find(|var| var.starts_with("NYCKEL_ENTRY="));
         assert_eq!(entry, None, "{shown}");
         assert_eq!(g_count(&sandbox), g, "{shown}");
         assert_eq!(sandbox.fake_store().total_operations(), 0, "{shown}");
@@ -71,9 +71,9 @@ fn sc161_the_proxy_form_without_arguments_never_selects_askpass_mode() {
     let sandbox = Sandbox::new();
     sandbox.write_config(OTHER_RULE);
     let orig = install_orig_askpass(&sandbox);
-    let mut cmd = sandbox.ssh_pass(&["--ssh"]);
-    cmd.env("SSH_PASS_ENTRY", "router")
-        .env("SSH_PASS_ORIG_ASKPASS", orig);
+    let mut cmd = sandbox.nyckel(&["--ssh"]);
+    cmd.env("NYCKEL_ENTRY", "router")
+        .env("NYCKEL_ORIG_ASKPASS", orig);
 
     let output = sandbox.run(&mut cmd);
 
@@ -101,7 +101,7 @@ fn sc165_dry_run_and_explain_without_a_destination_report_pass_through() {
         let mut line = vec!["-v"];
         line.extend(words(args));
 
-        let output = sandbox.run(&mut sandbox.ssh_pass(&line));
+        let output = sandbox.run(&mut sandbox.nyckel(&line));
 
         let stderr = stderr_of(&output);
         assert_eq!(output.status.code(), Some(0), "{args}: {stderr}");
@@ -112,10 +112,10 @@ fn sc165_dry_run_and_explain_without_a_destination_report_pass_through() {
         assert!(
             !debug
                 .iter()
-                .any(|l| l.starts_with("ssh-pass: debug: destination:")),
+                .any(|l| l.starts_with("nyckel: debug: destination:")),
             "{args}: {stderr}"
         );
-        assert!(debug.contains(&"ssh-pass: debug: rule: none (pass-through)".to_owned()));
+        assert!(debug.contains(&"nyckel: debug: rule: none (pass-through)".to_owned()));
     }
 }
 
@@ -126,7 +126,7 @@ fn e68_a_config_syntax_error_ends_the_run_before_the_no_arguments_skip() {
         let sandbox = Sandbox::new();
         sandbox.write_config("this is not toml");
 
-        let output = sandbox.run(&mut sandbox.ssh_pass(args));
+        let output = sandbox.run(&mut sandbox.nyckel(args));
 
         let stderr = stderr_of(&output);
         assert_eq!(output.status.code(), Some(10), "{args:?}: {stderr}");
@@ -141,7 +141,7 @@ fn a_valid_config_and_no_arguments_run_no_ssh_g() {
     let sandbox = Sandbox::new();
     sandbox.write_config(CATCH_ALL);
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["--ssh"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["--ssh"]));
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     assert_eq!(g_count(&sandbox), 0);

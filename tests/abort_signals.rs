@@ -75,8 +75,5 @@ fn sigterm_while_the_backend_read_is_pending_ends_ssh_and_exits_143() {
     assert_eq!(sandbox.record("askpass_status"), b"exit 143");
     assert_eq!(sandbox.record("answer"), b"");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("ssh-pass: terminated by SIGTERM"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("nyckel: terminated by SIGTERM"), "{stderr}");
 }

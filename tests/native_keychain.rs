@@ -1,14 +1,16 @@
-//! Native macOS Keychain backend tests (SC-64, SC-86 at backend level; FR-38..42).
+//! Native macOS Keychain backend tests (SC-64, SC-86 at backend level, SC-267; FR-38..42).
 //!
 //! Every test is `#[ignore]` and runs only on a CI macOS runner:
-//! `SSH_PASS_NATIVE_TESTS=1 cargo test --features test-backend --test native_keychain -- --ignored`
+//! `NYCKEL_NATIVE_TESTS=1 cargo test --features test-backend --test native_keychain -- --ignored`
 //! Each test enters a `KeychainGuard`, which makes a temporary keychain the default one and
 //! restores the previous default and search list afterwards. Never run these on a machine
 //! whose keychain setup matters. The guard's own tests (fake `security`) run without `--ignored`.
 //!
 //! The package is a binary crate, so the backend is compiled into this test through `#[path]`
 //! and used through its public entry `backend::open()`, exactly as `main` does.
-//! The CLI assertions of SC-64 and SC-86 run the built `ssh-pass` against the same keychain.
+//! The CLI assertions of SC-64 and SC-86 run the built `nyckel` against the same keychain.
+//! SC-267 runs the entry code of `migrate` in this process instead: macOS shows a dialog when a
+//! program reads an item that another program stored, and nobody answers it on a CI runner.
 #![cfg(target_os = "macos")]
 
 #[allow(
@@ -32,6 +34,20 @@ mod backend;
 mod display;
 #[allow(
     dead_code,
+    reason = "only part of the modules is used by this test crate"
+)]
+#[path = "../src/error.rs"]
+mod error;
+#[path = "../src/migrate/entries.rs"]
+mod migrate_entries;
+/// Stands in for the module of `add` and `set`, of which `migrate_entries` uses the label only.
+mod mgmt {
+    pub fn label(entry: &crate::backend::EntryName) -> String {
+        format!("nyckel: {entry}")
+    }
+}
+#[allow(
+    dead_code,
     reason = "only part of the shared helpers is used by this test crate"
 )]
 #[path = "common/executable.rs"]
@@ -49,12 +65,17 @@ mod process_guard;
 #[path = "common/runner.rs"]
 mod runner;
 
+use std::cell::RefCell;
 use std::sync::{Mutex, PoisonError};
 
 use backend::{Backend, BackendError, EntryName, WriteMode, WriteRequest};
 use keychain_guard::KeychainGuard;
+use migrate_entries::Entries;
 use secret::Secret;
 use security_framework::os::macos::keychain::SecKeychain;
+
+/// The service of the entries that `migrate` copies.
+const OLD_SERVICE: &str = "ssh-pass";
 
 /// A guarded native backend: the default keychain is the temporary one while this lives.
 struct Fixture {
@@ -65,10 +86,10 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         assert!(
-            std::env::var_os("SSH_PASS_TEST_BACKEND").is_none(),
-            "SSH_PASS_TEST_BACKEND would select the fake backend"
+            std::env::var_os("NYCKEL_TEST_BACKEND").is_none(),
+            "NYCKEL_TEST_BACKEND would select the fake backend"
         );
-        let guard = KeychainGuard::enter().expect("enter keychain guard (SSH_PASS_NATIVE_TESTS=1)");
+        let guard = KeychainGuard::enter().expect("enter keychain guard (NYCKEL_NATIVE_TESTS=1)");
         // A panic here drops `guard`, which restores the previous default and search list.
         assert_in_process_default_is(guard.keychain_path());
         Self {
@@ -113,7 +134,7 @@ impl Fixture {
     fn write(&self, name: &str, secret: &str, mode: WriteMode) -> Result<(), BackendError> {
         let entry = entry(name);
         let secret = Secret::new(secret.as_bytes().to_vec());
-        let label = format!("ssh-pass: {name}");
+        let label = format!("nyckel: {name}");
         self.backend.write(&WriteRequest {
             entry: &entry,
             secret: secret.as_bytes(),
@@ -173,7 +194,7 @@ fn entry(name: &str) -> EntryName {
 /// in the same process would still use the keychain of the first one. Runs the test `name` in a
 /// new process and returns true; returns false in that new process, where the test body runs.
 fn rerun_in_own_process(name: &str) -> bool {
-    const CHILD_VAR: &str = "SSH_PASS_TEST_KEYCHAIN_CHILD";
+    const CHILD_VAR: &str = "NYCKEL_TEST_KEYCHAIN_CHILD";
     // The tests change the default keychain of the user, so only one may run at a time.
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     if std::env::var_os(CHILD_VAR).is_some() {
@@ -195,19 +216,19 @@ fn rerun_in_own_process(name: &str) -> bool {
     true
 }
 
-/// Runs the built `ssh-pass` against the real keychain: the fake backend and the askpass
+/// Runs the built `nyckel` against the real keychain: the fake backend and the askpass
 /// variable are removed from its environment. The temporary keychain is the default one for
 /// the child too, because the guard switched it for the user session.
-fn ssh_pass(args: &[&str], stdin: &[u8]) -> std::process::Output {
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_ssh-pass"));
+fn nyckel(args: &[&str], stdin: &[u8]) -> std::process::Output {
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_nyckel"));
     cmd.args(args)
-        .env_remove("SSH_PASS_TEST_BACKEND")
-        .env_remove("SSH_PASS_ENTRY");
+        .env_remove("NYCKEL_TEST_BACKEND")
+        .env_remove("NYCKEL_ENTRY");
     runner::run_with_stdin(&mut cmd, stdin)
 }
 
 #[test]
-#[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
+#[ignore = "native: needs a macOS CI runner and NYCKEL_NATIVE_TESTS=1"]
 fn create_read_replace_delete_round_trip() {
     if rerun_in_own_process("create_read_replace_delete_round_trip") {
         return;
@@ -227,7 +248,7 @@ fn create_read_replace_delete_round_trip() {
 }
 
 #[test]
-#[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
+#[ignore = "native: needs a macOS CI runner and NYCKEL_NATIVE_TESTS=1"]
 fn stored_item_has_service_account_and_label() {
     if rerun_in_own_process("stored_item_has_service_account_and_label") {
         return;
@@ -236,13 +257,13 @@ fn stored_item_has_service_account_and_label() {
 
     fx.write("it-test-1", "pw", WriteMode::CreateOnly).unwrap();
 
-    let attributes = fx.find("ssh-pass", "it-test-1").unwrap();
+    let attributes = fx.find("nyckel", "it-test-1").unwrap();
     assert!(
-        attributes.contains(r#"0x00000007 <blob>="ssh-pass: it-test-1""#),
+        attributes.contains(r#"0x00000007 <blob>="nyckel: it-test-1""#),
         "{attributes}"
     );
     assert!(
-        attributes.contains(r#""svce"<blob>="ssh-pass""#),
+        attributes.contains(r#""svce"<blob>="nyckel""#),
         "{attributes}"
     );
     assert!(
@@ -252,7 +273,7 @@ fn stored_item_has_service_account_and_label() {
 }
 
 #[test]
-#[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
+#[ignore = "native: needs a macOS CI runner and NYCKEL_NATIVE_TESTS=1"]
 fn replace_refreshes_label_and_creates_a_missing_item() {
     if rerun_in_own_process("replace_refreshes_label_and_creates_a_missing_item") {
         return;
@@ -263,14 +284,14 @@ fn replace_refreshes_label_and_creates_a_missing_item() {
 
     assert_eq!(fx.read("fresh").unwrap(), b"pw");
     assert!(
-        fx.find("ssh-pass", "fresh")
+        fx.find("nyckel", "fresh")
             .unwrap()
-            .contains("ssh-pass: fresh")
+            .contains("nyckel: fresh")
     );
 }
 
 #[test]
-#[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
+#[ignore = "native: needs a macOS CI runner and NYCKEL_NATIVE_TESTS=1"]
 fn create_only_on_an_existing_entry_is_exists_and_keeps_the_secret() {
     if rerun_in_own_process("create_only_on_an_existing_entry_is_exists_and_keeps_the_secret") {
         return;
@@ -286,7 +307,7 @@ fn create_only_on_an_existing_entry_is_exists_and_keeps_the_secret() {
 }
 
 #[test]
-#[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
+#[ignore = "native: needs a macOS CI runner and NYCKEL_NATIVE_TESTS=1"]
 fn missing_entry_is_not_found_for_read_and_delete() {
     if rerun_in_own_process("missing_entry_is_not_found_for_read_and_delete") {
         return;
@@ -302,9 +323,9 @@ fn missing_entry_is_not_found_for_read_and_delete() {
 }
 
 #[test]
-#[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
-fn list_is_empty_for_a_keychain_without_ssh_pass_items() {
-    if rerun_in_own_process("list_is_empty_for_a_keychain_without_ssh_pass_items") {
+#[ignore = "native: needs a macOS CI runner and NYCKEL_NATIVE_TESTS=1"]
+fn list_is_empty_for_a_keychain_without_nyckel_items() {
+    if rerun_in_own_process("list_is_empty_for_a_keychain_without_nyckel_items") {
         return;
     }
     let fx = Fixture::new();
@@ -314,7 +335,7 @@ fn list_is_empty_for_a_keychain_without_ssh_pass_items() {
 }
 
 #[test]
-#[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
+#[ignore = "native: needs a macOS CI runner and NYCKEL_NATIVE_TESTS=1"]
 fn foreign_items_are_never_listed_read_or_deleted() {
     if rerun_in_own_process("foreign_items_are_never_listed_read_or_deleted") {
         return;
@@ -341,13 +362,13 @@ fn foreign_items_are_never_listed_read_or_deleted() {
         "foreign item was removed"
     );
     assert!(
-        fx.find("ssh-pass", "it-test-1").is_err(),
-        "ssh-pass item remained"
+        fx.find("nyckel", "it-test-1").is_err(),
+        "nyckel item remained"
     );
 }
 
 #[test]
-#[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
+#[ignore = "native: needs a macOS CI runner and NYCKEL_NATIVE_TESTS=1"]
 fn entries_that_differ_only_in_case_are_distinct() {
     if rerun_in_own_process("entries_that_differ_only_in_case_are_distinct") {
         return;
@@ -365,7 +386,7 @@ fn entries_that_differ_only_in_case_are_distinct() {
 }
 
 #[test]
-#[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
+#[ignore = "native: needs a macOS CI runner and NYCKEL_NATIVE_TESTS=1"]
 fn locked_keychain_without_interaction_is_locked_for_every_operation() {
     if rerun_in_own_process("locked_keychain_without_interaction_is_locked_for_every_operation") {
         return;
@@ -394,7 +415,7 @@ fn locked_keychain_without_interaction_is_locked_for_every_operation() {
 
 /// SC-64 through the CLI: set, ls, rm against the temporary keychain, foreign item untouched.
 #[test]
-#[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
+#[ignore = "native: needs a macOS CI runner and NYCKEL_NATIVE_TESTS=1"]
 fn cli_set_ls_rm_round_trip_leaves_foreign_item_alone() {
     if rerun_in_own_process("cli_set_ls_rm_round_trip_leaves_foreign_item_alone") {
         return;
@@ -402,21 +423,21 @@ fn cli_set_ls_rm_round_trip_leaves_foreign_item_alone() {
     let fx = Fixture::new();
     fx.add_foreign("other", "it-test-1");
 
-    let set = ssh_pass(&["set", "it-test-1"], b"pw\n");
+    let set = nyckel(&["set", "it-test-1"], b"pw\n");
 
     assert_eq!(set.status.code(), Some(0), "{:?}", set.stderr);
-    let attributes = fx.find("ssh-pass", "it-test-1").unwrap();
+    let attributes = fx.find("nyckel", "it-test-1").unwrap();
     assert!(
-        attributes.contains(r#"0x00000007 <blob>="ssh-pass: it-test-1""#),
+        attributes.contains(r#"0x00000007 <blob>="nyckel: it-test-1""#),
         "{attributes}"
     );
-    let ls = ssh_pass(&["ls"], b"");
+    let ls = nyckel(&["ls"], b"");
     assert_eq!(ls.status.code(), Some(0), "{:?}", ls.stderr);
     let listing = String::from_utf8(ls.stdout).unwrap();
     assert_eq!(listing.lines().filter(|l| *l == "it-test-1").count(), 1);
-    let rm = ssh_pass(&["rm", "it-test-1"], b"");
+    let rm = nyckel(&["rm", "it-test-1"], b"");
     assert_eq!(rm.status.code(), Some(0), "{:?}", rm.stderr);
-    assert!(fx.find("ssh-pass", "it-test-1").is_err(), "item remained");
+    assert!(fx.find("nyckel", "it-test-1").is_err(), "item remained");
     assert!(
         fx.find("other", "it-test-1").is_ok(),
         "foreign item removed"
@@ -426,7 +447,7 @@ fn cli_set_ls_rm_round_trip_leaves_foreign_item_alone() {
 /// SC-86 through the CLI: a locked keychain and no GUI session give exit 4. In a GUI session macOS
 /// shows its unlock dialog instead; native.yml starts the tests in a session without one.
 #[test]
-#[ignore = "native: needs a macOS CI runner and SSH_PASS_NATIVE_TESTS=1"]
+#[ignore = "native: needs a macOS CI runner and NYCKEL_NATIVE_TESTS=1"]
 fn cli_ls_on_a_locked_keychain_exits_4() {
     if rerun_in_own_process("cli_ls_on_a_locked_keychain_exits_4") {
         return;
@@ -435,8 +456,79 @@ fn cli_ls_on_a_locked_keychain_exits_4() {
     fx.write("it-test-2", "pw", WriteMode::CreateOnly).unwrap();
     fx.guard.lock().unwrap();
 
-    let ls = ssh_pass(&["ls"], b"");
+    let ls = nyckel(&["ls"], b"");
 
     assert_eq!(ls.status.code(), Some(4), "{:?}", ls.stderr);
-    assert!(ls.stderr.starts_with(b"ssh-pass: "), "{:?}", ls.stderr);
+    assert!(ls.stderr.starts_with(b"nyckel: "), "{:?}", ls.stderr);
+}
+
+/// Migrates every old entry of the default keychain; returns whether all succeeded, and stdout.
+fn migrate(old: &dyn Backend, delete_old: bool) -> (bool, String) {
+    let stdout = RefCell::new(String::new());
+    let entries = Entries {
+        current: &*backend::open(),
+        old,
+        delete_old,
+    };
+    let complete = entries.migrate_all(&|line| {
+        stdout.borrow_mut().push_str(line);
+        Ok(())
+    });
+    (complete.expect("the keychain works"), stdout.into_inner())
+}
+
+fn store_old(old: &dyn Backend, name: &str, secret: &[u8]) {
+    old.write(&WriteRequest {
+        entry: &entry(name),
+        secret,
+        mode: WriteMode::CreateOnly,
+        label: &format!("{OLD_SERVICE}: {name}"),
+    })
+    .expect("store an old item");
+}
+
+/// SC-267: the bytes, service, account and label of the copies, then the deletion.
+#[test]
+#[ignore = "native: needs a macOS CI runner and NYCKEL_NATIVE_TESTS=1"]
+fn migrate_copies_and_deletes_in_the_real_store() {
+    if rerun_in_own_process("migrate_copies_and_deletes_in_the_real_store") {
+        return;
+    }
+    // NUL, CR, LF and a byte that is not UTF-8.
+    let entries: [(&str, &[u8]); 2] = [
+        ("it-mig-1", b"\x61\x00\x0D\x0A\xFF\x62"),
+        ("it-mig-2", b"pw"),
+    ];
+    let fx = Fixture::new();
+    let old = backend::open_old();
+    for (name, secret) in entries {
+        store_old(&*old, name, secret);
+        fx.find(OLD_SERVICE, name).expect("it has the old service");
+    }
+    fx.add_foreign("other", "it-mig-1");
+    let foreign = fx.find("other", "it-mig-1").unwrap();
+
+    let copied = migrate(&*old, false);
+
+    let stdout = "it-mig-1: copied\nit-mig-2: copied\n";
+    assert_eq!(copied, (true, stdout.to_owned()));
+    for (name, secret) in entries {
+        assert_eq!(fx.read(name).as_deref(), Ok(secret), "{name}");
+        let attributes = fx.find("nyckel", name).unwrap();
+        let label = format!(r#"0x00000007 <blob>="nyckel: {name}""#);
+        assert!(attributes.contains(&label), "{attributes}");
+        let kept = old.read(&entry(name)).expect("the old item is kept");
+        assert_eq!(kept.as_bytes(), secret, "{name}");
+    }
+
+    let deleted = migrate(&*old, true);
+
+    let stdout = "it-mig-1: already in nyckel, old entry deleted\n\
+                  it-mig-2: already in nyckel, old entry deleted\n";
+    assert_eq!(deleted, (true, stdout.to_owned()));
+    for (name, secret) in entries {
+        assert_eq!(fx.read(name).as_deref(), Ok(secret), "{name}");
+        assert!(fx.find(OLD_SERVICE, name).is_err(), "{name} remained");
+    }
+    assert_eq!(fx.find("other", "it-mig-1").unwrap(), foreign);
 }

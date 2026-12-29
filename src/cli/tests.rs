@@ -156,6 +156,18 @@ fn management_commands_carry_their_validated_entry() {
 }
 
 #[test]
+fn migrate_takes_the_delete_old_flag() {
+    for (list, delete_old) in [
+        (&["migrate"][..], false),
+        (&["migrate", "--delete-old"], true),
+    ] {
+        let mode = parse_with(list, None).unwrap();
+
+        assert_eq!(mode, Mode::Migrate { delete_old }, "{list:?}");
+    }
+}
+
+#[test]
 fn management_commands_without_an_entry_name_are_e49() {
     for verb in ["add", "set", "rm"] {
         let failure = parse_with(&[verb], None).unwrap_err();
@@ -229,7 +241,7 @@ fn mapping_mode_takes_every_argument_as_an_ssh_argument() {
 }
 
 #[test]
-fn proxy_form_takes_the_words_after_ssh_pass_options_and_ssh() {
+fn proxy_form_takes_the_words_after_nyckel_options_and_ssh() {
     let both = Options {
         verbose: true,
         dry_run: true,
@@ -303,7 +315,7 @@ fn ssh_is_reserved_so_a_single_ssh_argument_is_never_askpass() {
 }
 
 #[test]
-fn ssh_pass_options_precede_the_pass_forms() {
+fn nyckel_options_precede_the_pass_forms() {
     assert_eq!(
         parse_with(&["-v", "--pass", "router", "h"], None).unwrap(),
         plain(VERBOSE, "router", &["h"])

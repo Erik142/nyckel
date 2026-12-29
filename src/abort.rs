@@ -156,7 +156,7 @@ pub fn abort_connection(requester: &Requester, entry: &OsStr, reason: &str) -> !
 fn run_abort(os: &impl Os, entry: &OsStr, reason: &str, err: &mut impl Write) -> i32 {
     let _ = writeln!(
         err,
-        "ssh-pass: {reason} (entry '{}'); aborting connection",
+        "nyckel: {reason} (entry '{}'); aborting connection",
         display_one_line(entry)
     );
     os.close_stdout();
@@ -216,12 +216,12 @@ fn wait_for_exit(os: &impl Os) -> bool {
 fn report_gone(err: &mut impl Write, pid: Pid) {
     let _ = writeln!(
         err,
-        "ssh-pass: ssh process {pid} already gone; no signal sent"
+        "nyckel: ssh process {pid} already gone; no signal sent"
     );
 }
 
 fn report_failure(err: &mut impl Write, pid: Pid, error: &io::Error) {
-    let _ = writeln!(err, "ssh-pass: could not stop ssh process {pid}: {error}");
+    let _ = writeln!(err, "nyckel: could not stop ssh process {pid}: {error}");
 }
 
 #[cfg(test)]

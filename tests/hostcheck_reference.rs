@@ -19,13 +19,13 @@ use support::{ORIG_ANSWER, install_orig_askpass, text_record};
 const REFERENCE: &str = "op://Infra/router/password";
 const GOOD_PROMPT: &str = "admin@good's password: ";
 
-/// `ssh-pass --pass <entry> -- ssh-runner <destination>` with one rule `admin@good -> rule_entry`.
+/// `nyckel --pass <entry> -- ssh-runner <destination>` with one rule `admin@good -> rule_entry`.
 fn run_generic(sandbox: &Sandbox, entry: &str, rule_entry: &str, destination: &str) -> Output {
     sandbox.write_config(&format!(
         "[[host]]\nmatch = \"admin@good\"\nentry = \"{rule_entry}\"\n"
     ));
     let orig = install_orig_askpass(sandbox);
-    let mut cmd = sandbox.ssh_pass(&["--pass", entry, "--", "ssh-runner", destination]);
+    let mut cmd = sandbox.nyckel(&["--pass", entry, "--", "ssh-runner", destination]);
     cmd.env("SSH_ASKPASS", orig)
         .env("FAKE_SSH_PROMPT", GOOD_PROMPT);
     let output = sandbox.run(&mut cmd);
@@ -34,7 +34,7 @@ fn run_generic(sandbox: &Sandbox, entry: &str, rule_entry: &str, destination: &s
 }
 
 fn not_bound_line(entry: &str, destination: &str) -> String {
-    format!("ssh-pass: entry '{entry}' is not bound to {destination}; prompt delegated")
+    format!("nyckel: entry '{entry}' is not bound to {destination}; prompt delegated")
 }
 
 // SC-187, E-59: the bound host gets the secret from `op`, another host gets nothing
@@ -83,16 +83,11 @@ fn sc189_references_differing_in_case_are_different_entries() {
     sandbox
         .write_config("[[host]]\nmatch = \"admin@good\"\nentry = \"op://infra/router/password\"\n");
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&[
-        "--pass",
-        REFERENCE,
-        "--",
-        "ssh-runner",
-        "admin@good",
-    ]));
+    let output =
+        sandbox.run(&mut sandbox.nyckel(&["--pass", REFERENCE, "--", "ssh-runner", "admin@good"]));
 
     let message = format!(
-        "ssh-pass: entry '{REFERENCE}' is bound to no host in {}\n",
+        "nyckel: entry '{REFERENCE}' is bound to no host in {}\n",
         sandbox.config_path().display()
     );
     assert_eq!(stderr_of(&output), message);
@@ -101,18 +96,18 @@ fn sc189_references_differing_in_case_are_different_entries() {
     assert_eq!(sandbox.fake_store().total_operations(), 0);
 }
 
-// SC-147 with a reference, E-59 beats E-18: an invalid reference in SSH_PASS_ENTRY fails the host
+// SC-147 with a reference, E-59 beats E-18: an invalid reference in NYCKEL_ENTRY fails the host
 // check, so the prompt is delegated and neither `op` nor the backend is asked for a secret
 #[test]
-fn an_invalid_reference_as_ssh_pass_entry_is_delegated_not_aborted() {
+fn an_invalid_reference_as_nyckel_entry_is_delegated_not_aborted() {
     let sandbox = Sandbox::new();
     sandbox.write_config(&format!(
         "[[host]]\nmatch = \"*\"\nentry = \"{REFERENCE}\"\n"
     ));
     let orig = install_orig_askpass(&sandbox);
     let invalid = "op://Infra/router";
-    let entry = format!("SSH_PASS_ENTRY={invalid}");
-    let mut cmd = sandbox.ssh_pass(&[
+    let entry = format!("NYCKEL_ENTRY={invalid}");
+    let mut cmd = sandbox.nyckel(&[
         "--pass",
         REFERENCE,
         "--",

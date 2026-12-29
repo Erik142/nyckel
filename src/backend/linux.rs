@@ -1,25 +1,26 @@
 //! Linux Secret Service backend: items live in the default collection with attributes
-//! `service=ssh-pass` and `account=<entry>` (BR-01, FR-40). Foreign items never match the
-//! searches below, so they are invisible (FR-42). A locked collection is unlocked through the
-//! provider's `Unlock` prompt before any operation (FR-65). Client choice and rationale:
-//! docs/decisions/linux-backend.md.
+//! `service=nyckel` and `account=<entry>` (BR-01, FR-40). Items outside the `Service` of the
+//! backend never match the searches below, so they are invisible (FR-42). A locked collection is
+//! unlocked through the provider's `Unlock` prompt before any operation (FR-65). Client choice
+//! and rationale: docs/decisions/linux-backend.md.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use secret_service::blocking::{Collection, Item, SecretService as Client};
 use secret_service::{EncryptionType, Error};
 use zbus::DBusError as _;
 
-use super::{Backend, BackendError, EntryName, WriteMode, WriteRequest};
+use super::{Backend, BackendError, Deletion, EntryName, Service, WriteMode, WriteRequest};
 use crate::secret::Secret;
 
-const NAMESPACE: &str = "ssh-pass";
 const SERVICE_ATTR: &str = "service";
 const ACCOUNT_ATTR: &str = "account";
 const CONTENT_TYPE: &str = "text/plain";
 const DBUS_ACCESS_DENIED: &str = "org.freedesktop.DBus.Error.AccessDenied";
 
-pub struct SecretService;
+pub struct SecretService {
+    pub service: Service,
+}
 
 /// Failure classes of E-10 (exit 4) and E-11 (exit 5). A dismissed prompt and a collection that
 /// stays locked are `Locked`; everything else, including `NoReply`, `Timeout`, a missing bus or
@@ -95,12 +96,13 @@ fn connect_and_run<T>(
     op(&collection)
 }
 
-/// Items of the `ssh-pass` namespace, narrowed to one entry when `entry` is given.
+/// Items of `service`, narrowed to one entry when `entry` is given.
 fn find<'a>(
     collection: &'a Collection<'a>,
+    service: Service,
     entry: Option<&EntryName>,
 ) -> Result<Vec<Item<'a>>, BackendError> {
-    let mut attributes = HashMap::from([(SERVICE_ATTR, NAMESPACE)]);
+    let mut attributes = HashMap::from([(SERVICE_ATTR, service.name())]);
     if let Some(entry) = entry {
         attributes.insert(ACCOUNT_ATTR, entry.as_str());
     }
@@ -109,23 +111,27 @@ fn find<'a>(
 
 impl Backend for SecretService {
     fn exists(&self, entry: &EntryName) -> Result<bool, BackendError> {
-        with_collection(|c| Ok(!find(c, Some(entry))?.is_empty()))
+        with_collection(|c| Ok(!find(c, self.service, Some(entry))?.is_empty()))
     }
 
     fn read(&self, entry: &EntryName) -> Result<Secret, BackendError> {
-        with_collection(|c| read_secret(c, entry))
+        with_collection(|c| read_secret(c, self.service, entry))
     }
 
     fn write(&self, request: &WriteRequest<'_>) -> Result<(), BackendError> {
-        with_collection(|c| write_item(c, request))
+        with_collection(|c| write_item(c, self.service, request))
     }
 
     fn delete(&self, entry: &EntryName) -> Result<(), BackendError> {
-        with_collection(|c| delete_items(c, entry))
+        with_collection(|c| delete_items(c, self.service, entry))
     }
 
     fn list(&self) -> Result<Vec<String>, BackendError> {
-        with_collection(list_names)
+        with_collection(|c| list_names(c, self.service))
+    }
+
+    fn delete_single(&self, entry: &EntryName) -> Result<Deletion, BackendError> {
+        with_collection(|c| delete_single_item(c, self.service, entry))
     }
 
     fn label(&self) -> &'static str {
@@ -133,21 +139,29 @@ impl Backend for SecretService {
     }
 }
 
-fn read_secret<'a>(c: &'a Collection<'a>, entry: &EntryName) -> Result<Secret, BackendError> {
-    let items = find(c, Some(entry))?;
+fn read_secret<'a>(
+    c: &'a Collection<'a>,
+    service: Service,
+    entry: &EntryName,
+) -> Result<Secret, BackendError> {
+    let items = find(c, service, Some(entry))?;
     let item = items.first().ok_or(BackendError::NotFound)?;
     Ok(Secret::new(item.get_secret()?))
 }
 
-fn write_item<'a>(c: &'a Collection<'a>, request: &WriteRequest<'_>) -> Result<(), BackendError> {
+fn write_item<'a>(
+    c: &'a Collection<'a>,
+    service: Service,
+    request: &WriteRequest<'_>,
+) -> Result<(), BackendError> {
     let replace = request.mode == WriteMode::Replace;
     // The Secret Service `replace` flag only replaces an item with identical attributes;
     // without it a second item would be created, so create-only checks first.
-    if !replace && !find(c, Some(request.entry))?.is_empty() {
+    if !replace && !find(c, service, Some(request.entry))?.is_empty() {
         return Err(BackendError::Exists);
     }
     let attributes = HashMap::from([
-        (SERVICE_ATTR, NAMESPACE),
+        (SERVICE_ATTR, service.name()),
         (ACCOUNT_ATTR, request.entry.as_str()),
     ]);
     let created = c.create_item(
@@ -164,7 +178,7 @@ fn write_item<'a>(c: &'a Collection<'a>, request: &WriteRequest<'_>) -> Result<(
     // does not refuse a second item, so look again: when any other item of this entry exists,
     // withdraw the one just created. Of two racing calls both may withdraw, which fails closed
     // (both report `Exists`, nothing is stored, a retry works); one never overwrites the other.
-    let found = find(c, Some(request.entry))?;
+    let found = find(c, service, Some(request.entry))?;
     if has_other(&created.item_path, found.iter().map(|item| &item.item_path)) {
         created.delete()?;
         return Err(BackendError::Exists);
@@ -177,21 +191,43 @@ fn has_other<'p, P: PartialEq + 'p>(mine: &P, mut found: impl Iterator<Item = &'
     found.any(|path| path != mine)
 }
 
-fn delete_items<'a>(c: &'a Collection<'a>, entry: &EntryName) -> Result<(), BackendError> {
-    let items = find(c, Some(entry))?;
+fn delete_items<'a>(
+    c: &'a Collection<'a>,
+    service: Service,
+    entry: &EntryName,
+) -> Result<(), BackendError> {
+    let items = find(c, service, Some(entry))?;
     if items.is_empty() {
         return Err(BackendError::NotFound);
     }
     items.iter().try_for_each(|item| Ok(item.delete()?))
 }
 
-/// Entry names, sorted in byte order and without duplicates.
-fn list_names<'a>(c: &'a Collection<'a>) -> Result<Vec<String>, BackendError> {
-    let mut names = BTreeSet::new();
-    for item in find(c, None)? {
+/// One search decides and names the item to delete, so an item that another program adds at the
+/// same time is never deleted with it.
+fn delete_single_item<'a>(
+    c: &'a Collection<'a>,
+    service: Service,
+    entry: &EntryName,
+) -> Result<Deletion, BackendError> {
+    match find(c, service, Some(entry))?.as_slice() {
+        [] => Err(BackendError::NotFound),
+        [item] => {
+            item.delete()?;
+            Ok(Deletion::Deleted)
+        }
+        _ => Ok(Deletion::SeveralItems),
+    }
+}
+
+/// The entry name of each item, in byte order.
+fn list_names<'a>(c: &'a Collection<'a>, service: Service) -> Result<Vec<String>, BackendError> {
+    let mut names = Vec::new();
+    for item in find(c, service, None)? {
         names.extend(item.get_attributes()?.remove(ACCOUNT_ATTR));
     }
-    Ok(names.into_iter().collect())
+    names.sort_unstable();
+    Ok(names)
 }
 
 #[cfg(test)]

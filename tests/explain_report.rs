@@ -23,7 +23,7 @@ fn rule_for(pattern: &str, entry: &str) -> String {
 fn explain(sandbox: &Sandbox, args: &[&str]) -> Output {
     let mut words = vec!["explain"];
     words.extend(args);
-    sandbox.run(&mut sandbox.ssh_pass(&words))
+    sandbox.run(&mut sandbox.nyckel(&words))
 }
 
 fn assert_no_secret_read(sandbox: &Sandbox) {
@@ -71,7 +71,7 @@ const OUTCOME_TAIL: &str = "host check: each password prompt\nbackend: test\nent
 fn sc125_row(setup: impl FnOnce(&Sandbox), env: &[(&str, &str)], code: i32, stdout: &str) {
     let sandbox = Sandbox::new();
     setup(&sandbox);
-    let mut cmd = sandbox.ssh_pass(&["explain", "admin@h"]);
+    let mut cmd = sandbox.nyckel(&["explain", "admin@h"]);
     cmd.envs(env.iter().copied());
 
     let output = sandbox.run(&mut cmd);
@@ -184,7 +184,7 @@ fn sc148_the_warning_follows_the_rule_line_only_for_a_star_not_followed_by_a_dot
     for (pattern, hostname, warned) in rows {
         let sandbox = Sandbox::new();
         sandbox.write_config(&rule_for(pattern, "router"));
-        let mut cmd = sandbox.ssh_pass(&["explain", "t"]);
+        let mut cmd = sandbox.nyckel(&["explain", "t"]);
         cmd.env("FAKE_SSH_G_TABLE", format!("t\tadmin\t{hostname}"));
 
         let output = sandbox.run(&mut cmd);
@@ -218,23 +218,23 @@ fn close_stderr(cmd: &mut std::process::Command) {
     }
 }
 
-// SC-131. A closed descriptor 2 does not reach ssh-pass's own code: the Rust runtime reopens
+// SC-131. A closed descriptor 2 does not reach nyckel's own code: the Rust runtime reopens
 // it as the null device at start. The row still shows that such a start changes nothing.
 #[test]
 fn sc131_a_closed_or_broken_stderr_does_not_change_stdout_or_the_exit_status() {
     let sandbox = Sandbox::new();
     sandbox.write_config(&rule_for("admin@h", "router"));
-    let reference = sandbox.run(&mut sandbox.ssh_pass(&["-v", "explain", "admin@h"]));
+    let reference = sandbox.run(&mut sandbox.nyckel(&["-v", "explain", "admin@h"]));
     let before = std::fs::read(sandbox.config_path()).unwrap();
 
-    let mut closed = sandbox.ssh_pass(&["-v", "explain", "admin@h"]);
+    let mut closed = sandbox.nyckel(&["-v", "explain", "admin@h"]);
     close_stderr(&mut closed);
     let closed = sandbox.run(&mut closed);
 
-    // `Sandbox::run` would replace stderr, so the broken pipe row starts ssh-pass itself.
+    // `Sandbox::run` would replace stderr, so the broken pipe row starts nyckel itself.
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
-    let mut broken = sandbox.ssh_pass(&["-v", "explain", "admin@h"]);
+    let mut broken = sandbox.nyckel(&["-v", "explain", "admin@h"]);
     broken
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -254,9 +254,9 @@ fn explain_with_v_writes_the_pre_flight_debug_lines_on_stderr_only() {
     let sandbox = Sandbox::new();
     sandbox.write_config(&rule_for("admin@h", "router"));
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["-v", "explain", "admin@h"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["-v", "explain", "admin@h"]));
 
-    assert!(stderr_of(&output).contains("ssh-pass: debug: entry: router\n"));
+    assert!(stderr_of(&output).contains("nyckel: debug: entry: router\n"));
     assert!(!stdout_of(&output).contains("debug"));
 }
 
@@ -265,7 +265,7 @@ fn explain_with_v_writes_the_pre_flight_debug_lines_on_stderr_only() {
 fn sc148_explain_with_v_writes_the_warning_to_both_streams() {
     let sandbox = Sandbox::new();
     sandbox.write_config(&rule_for("10.0.0.*", "router"));
-    let mut cmd = sandbox.ssh_pass(&["-v", "explain", "t"]);
+    let mut cmd = sandbox.nyckel(&["-v", "explain", "t"]);
     cmd.env("FAKE_SSH_G_TABLE", "t\tadmin\t10.0.0.7");
 
     let output = sandbox.run(&mut cmd);
@@ -275,6 +275,6 @@ fn sc148_explain_with_v_writes_the_warning_to_both_streams() {
     assert!(
         stderr_of(&output)
             .lines()
-            .any(|l| l == format!("ssh-pass: debug: {warning}"))
+            .any(|l| l == format!("nyckel: debug: {warning}"))
     );
 }

@@ -4,12 +4,12 @@ You need Rust 1.87 or later. On Linux you also need a C linker, for example from
 `build-essential`.
 
 ```sh
-git clone https://github.com/Erik142/ssh-pass
-cd ssh-pass
+git clone https://github.com/Erik142/nyckel
+cd nyckel
 cargo build --release --locked
 ```
 
-The program is `target/release/ssh-pass`. `cargo install --path . --locked` installs it. A build of your own
+The program is `target/release/nyckel`. `cargo install --path . --locked` installs it. A build of your own
 prints the version in `Cargo.toml`; a released binary prints the version of the release.
 
 ## Test
@@ -32,25 +32,25 @@ cargo test --locked --features test-backend
 ```
 
 > [!WARNING]
-> Do not set `SSH_PASS_NATIVE_TESTS`, and do not run the ignored tests as a whole. The native tests replace the
+> Do not set `NYCKEL_NATIVE_TESTS`, and do not run the ignored tests as a whole. The native tests replace the
 > default keychain while they run, and belong on CI.
 
 ## Run a build by hand
 
-`cargo test` without `--features test-backend` overwrites `target/debug/ssh-pass` with a build that has **no**
+`cargo test` without `--features test-backend` overwrites `target/debug/nyckel` with a build that has **no**
 fake backend. Started by hand, that program uses your real keychain. Build into a directory of its own, and
 check that the fake backend is in the program:
 
 ```sh
 CARGO_TARGET_DIR=target/tb cargo build --features test-backend --bins
-strings target/tb/debug/ssh-pass | grep -c SSH_PASS_TEST_BACKEND
+strings target/tb/debug/nyckel | grep -c NYCKEL_TEST_BACKEND
 ```
 
-The second command must print a number above 0. The fake backend is used only when `SSH_PASS_TEST_BACKEND` names
+The second command must print a number above 0. The fake backend is used only when `NYCKEL_TEST_BACKEND` names
 a file for its data:
 
 ```sh
-env SSH_PASS_TEST_BACKEND=/tmp/ssh-pass-state target/tb/debug/ssh-pass ls
+env NYCKEL_TEST_BACKEND=/tmp/nyckel-state target/tb/debug/nyckel ls
 ```
 
 ## Other checks

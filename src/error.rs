@@ -1,11 +1,11 @@
-//! Exit codes (BR-09) and the `ssh-pass: ` diagnostic format.
+//! Exit codes (BR-09) and the `nyckel: ` diagnostic format.
 
 use std::io::Write;
 use std::process::ExitCode;
 
-use crate::backend::BackendError;
+use crate::backend::{Backend, BackendError, EntryName};
 
-/// Exit codes that ssh-pass determines itself (BR-09). Only codes with a caller are listed.
+/// Exit codes that nyckel determines itself (BR-09). Only codes with a caller are listed.
 pub mod code {
     pub const FAILURE: u8 = 1;
     pub const USAGE: u8 = 2;
@@ -25,6 +25,9 @@ pub mod code {
     pub const NOT_EXECUTABLE: u8 = 126;
     pub const NOT_FOUND: u8 = 127;
 }
+
+/// Appended to "not found" when the old service still holds the entry (BR-53).
+const MIGRATE_HINT: &str = "; it is still stored under the old name ssh-pass: run 'nyckel migrate'";
 
 /// A failure that ends the process: exit code plus a one-line diagnostic.
 /// The message must never contain a secret (FR-46).
@@ -47,10 +50,19 @@ impl Failure {
         Self::new(code::FAILURE, message)
     }
 
-    /// Writes `ssh-pass: <message>` to stderr (BR-09) and returns the exit status.
+    /// Adds the hint of BR-53 to a "not found" failure when `old` holds `entry` (FR-257). Only
+    /// then is `old` asked, with one existence check (FR-258); a failed check adds nothing.
+    pub fn with_migrate_hint(mut self, entry: &EntryName, old: &dyn Backend) -> Self {
+        if self.code == code::ENTRY_NOT_FOUND && old.exists(entry) == Ok(true) {
+            self.message.push_str(MIGRATE_HINT);
+        }
+        self
+    }
+
+    /// Writes `nyckel: <message>` to stderr (BR-09) and returns the exit status.
     pub fn report(self) -> ExitCode {
         // A closed stderr must not change the exit status, so the write result is dropped.
-        let _ = writeln!(std::io::stderr(), "ssh-pass: {}", self.message);
+        let _ = writeln!(std::io::stderr(), "nyckel: {}", self.message);
         ExitCode::from(self.code)
     }
 }

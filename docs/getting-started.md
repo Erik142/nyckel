@@ -8,7 +8,7 @@ and the entry `network/switch1` are made up: use your own.
 You need OpenSSH 8.4 or later (`ssh -V` prints the version). With Rust 1.87 or later:
 
 ```sh
-cargo install --git https://github.com/Erik142/ssh-pass --tag v0.3.0 --locked
+cargo install --git https://github.com/Erik142/nyckel --tag v0.4.0 --locked
 ```
 
 [Installation](installation.md) has the prebuilt binaries and the other details.
@@ -25,16 +25,16 @@ the host key is what keeps the password from going to another machine.
 ## 3. Store the password
 
 ```sh
-ssh-pass add network/switch1
+nyckel add network/switch1
 ```
 
-ssh-pass asks for the password twice and shows nothing while you type. The password goes to the macOS
+nyckel asks for the password twice and shows nothing while you type. The password goes to the macOS
 Keychain or the Linux Secret Service. If it is in 1Password already, skip this step and use its
 [reference](1password.md) as the entry name.
 
 ## 4. Write a rule
 
-Create `~/.config/ssh-pass/config.toml`:
+Create `~/.config/nyckel/config.toml`:
 
 ```toml
 [[host]]
@@ -47,12 +47,12 @@ entry = "network/switch1"
 ## 5. Check it
 
 ```sh
-ssh-pass explain admin@switch1.example.net
+nyckel explain admin@switch1.example.net
 ```
 
 ```text
 destination: admin@switch1.example.net
-rule: /home/you/.config/ssh-pass/config.toml:1 admin@switch1.example.net
+rule: /home/you/.config/nyckel/config.toml:1 admin@switch1.example.net
 entry: network/switch1
 host check: each password prompt
 backend: Secret Service
@@ -65,19 +65,19 @@ the rule does not match the `destination` line.
 ## 6. Log in
 
 ```sh
-ssh-pass admin@switch1.example.net
+nyckel admin@switch1.example.net
 ```
 
 ## 7. Leave out the name
 
-With the [shell setup](shell-setup.md), plain `ssh`, `scp`, `sftp`, `rsync` and `git` use ssh-pass. Add
+With the [shell setup](shell-setup.md), plain `ssh`, `scp`, `sftp`, `rsync` and `git` use nyckel. Add
 the line for your shell to its start file and open a new shell:
 
 | Shell | File | Line |
 |---|---|---|
-| fish | `~/.config/fish/config.fish` | `ssh-pass --eval fish \| source` |
-| bash | `~/.bashrc` | `eval "$(ssh-pass --eval bash)"` |
-| zsh | `~/.zshrc` | `eval "$(ssh-pass --eval zsh)"` |
+| fish | `~/.config/fish/config.fish` | `nyckel --eval fish \| source` |
+| bash | `~/.bashrc` | `eval "$(nyckel --eval bash)"` |
+| zsh | `~/.zshrc` | `eval "$(nyckel --eval zsh)"` |
 
 ```sh
 ssh admin@switch1.example.net

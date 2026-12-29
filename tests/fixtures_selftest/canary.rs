@@ -31,9 +31,9 @@ fn canary_guard_finds_the_canary_in_home_tmp_xdg_and_recorded_argv_and_env() {
     let embedded = [b"\0\x01 before ".as_slice(), CANARY.as_bytes(), b" after\0"].concat();
 
     assert_found_at(&sandbox, "home/.ssh/config", &embedded);
-    assert_found_at(&sandbox, "tmp/ssh-pass-501/record", CANARY.as_bytes());
-    assert_found_at(&sandbox, "xdg/ssh-pass/1234-5", CANARY.as_bytes());
-    assert_found_at(&sandbox, "config/ssh-pass/config.toml", CANARY.as_bytes());
+    assert_found_at(&sandbox, "tmp/nyckel-501/record", CANARY.as_bytes());
+    assert_found_at(&sandbox, "xdg/nyckel/1234-5", CANARY.as_bytes());
+    assert_found_at(&sandbox, "config/nyckel/config.toml", CANARY.as_bytes());
     assert_found_at(&sandbox, "records/argv", CANARY.as_bytes());
     assert_found_at(&sandbox, "records/env", CANARY.as_bytes());
     assert_found_at(&sandbox, "records/scp/argv", CANARY.as_bytes());

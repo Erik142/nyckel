@@ -254,11 +254,11 @@ fn self_bind_option_exports_its_own_pid_and_start_time() {
     let pid = text(sandbox.record("pid"));
     let start = text(sandbox.record("start"));
     assert!(
-        env.contains(&format!("SSH_PASS_WRAPPER_PID={pid}")),
+        env.contains(&format!("NYCKEL_WRAPPER_PID={pid}")),
         "{env:?}"
     );
     assert!(
-        env.contains(&format!("SSH_PASS_WRAPPER_START={start}")),
+        env.contains(&format!("NYCKEL_WRAPPER_START={start}")),
         "{env:?}"
     );
 }

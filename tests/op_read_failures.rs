@@ -95,12 +95,12 @@ fn an_empty_first_stderr_line_falls_back_to_the_exit_status() {
     assert!(!stderr_of(&output).contains("second"));
 }
 
-// BR-47: the test knob starts with SSH_PASS_, so the op child never sees it.
+// BR-47: the test knob starts with NYCKEL_, so the op child never sees it.
 #[test]
 fn the_timeout_knob_does_not_reach_the_op_child() {
     let sandbox = Sandbox::new();
     let mut cmd = asking_once(&sandbox);
-    cmd.env("SSH_PASS_TEST_OP_TIMEOUT_MS", "60000");
+    cmd.env("NYCKEL_TEST_OP_TIMEOUT_MS", "60000");
 
     let output = sandbox.run(&mut cmd);
 
@@ -185,7 +185,7 @@ fn an_op_file_that_cannot_be_started_aborts_with_the_os_error() {
     let stderr = stderr_of(&output);
     let line = stderr
         .lines()
-        .find(|line| line.starts_with("ssh-pass: 1Password unavailable: cannot run op: "))
+        .find(|line| line.starts_with("nyckel: 1Password unavailable: cannot run op: "))
         .unwrap_or_else(|| panic!("no unavailable line in {stderr:?}"));
     assert!(line.contains("Permission denied"), "{line}");
     assert!(line.ends_with("; aborting connection"), "{line}");

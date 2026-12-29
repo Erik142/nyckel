@@ -3,20 +3,24 @@
 
 use zeroize::Zeroizing;
 
-use crate::backend::{BackendError, EntryName};
+use super::fault::{Fault, Faults};
+use crate::backend::{BackendError, EntryName, Service};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Unlocked,
     LockedUnlockSucceeds,
     LockedUnlockCancelled,
+    /// Stays locked, with the error of the native stores.
+    Locked,
     Unavailable,
 }
 
-const MODES: [(&str, Mode); 4] = [
+const MODES: [(&str, Mode); 5] = [
     ("unlocked", Mode::Unlocked),
     ("locked-unlock-succeeds", Mode::LockedUnlockSucceeds),
     ("locked-unlock-cancelled", Mode::LockedUnlockCancelled),
+    ("locked", Mode::Locked),
     ("unavailable", Mode::Unavailable),
 ];
 
@@ -43,7 +47,24 @@ impl Op {
     }
 }
 
+/// One operation as the counters and faults name it.
+pub(super) struct Operation<'a> {
+    pub(super) service: Service,
+    pub(super) op: Op,
+    pub(super) entry: &'a str,
+}
+
+impl Operation<'_> {
+    pub(super) fn key(&self) -> String {
+        match self.service {
+            Service::Current => self.op.name().to_owned(),
+            Service::Old => format!("old-{}", self.op.name()),
+        }
+    }
+}
+
 pub(super) struct Item {
+    pub(super) service: Service,
     pub(super) name: String,
     pub(super) secret: Zeroizing<Vec<u8>>,
     pub(super) label: Option<String>,
@@ -53,7 +74,10 @@ pub(super) struct Item {
 /// have to survive a rewrite.
 pub(super) struct State {
     mode: Mode,
-    pub(super) block_read: bool,
+    /// Operations left before the store changes to this mode.
+    mode_after: Option<(u64, Mode)>,
+    block_read: bool,
+    faults: Faults,
     pub(super) items: Vec<Item>,
     foreign: Vec<Vec<u8>>,
     counts: Vec<(String, String, u64)>,
@@ -63,11 +87,23 @@ fn text(field: &[u8]) -> String {
     String::from_utf8_lossy(field).into_owned()
 }
 
+fn mode_named(raw: &[u8]) -> Mode {
+    let found = MODES.iter().find(|(name, _)| name.as_bytes() == raw);
+    found.map_or(Mode::Unavailable, |(_, mode)| *mode)
+}
+
+fn mode_name(wanted: Mode) -> &'static str {
+    let found = MODES.iter().find(|(_, mode)| *mode == wanted);
+    found.map_or("unavailable", |(name, _)| *name)
+}
+
 impl State {
     pub(super) fn parse(raw: &[u8]) -> Self {
         let mut state = State {
             mode: Mode::Unlocked,
+            mode_after: None,
             block_read: false,
+            faults: Faults::default(),
             items: Vec::new(),
             foreign: Vec::new(),
             counts: Vec::new(),
@@ -81,10 +117,11 @@ impl State {
     fn parse_line(&mut self, line: &[u8]) {
         let fields: Vec<&[u8]> = line.splitn(4, |b| *b == b'\t').collect();
         match (fields[0], &fields[1..]) {
-            (b"!mode", [mode]) => {
-                let found = MODES.iter().find(|(name, _)| name.as_bytes() == *mode);
-                self.mode = found.map_or(Mode::Unavailable, |(_, mode)| *mode);
+            (b"!mode", [mode]) => self.mode = mode_named(mode),
+            (b"!after", [n, mode]) => {
+                self.mode_after = Some((text(n).parse().unwrap_or(0), mode_named(mode)));
             }
+            (b"!fault", [key, entry, kind]) => self.faults.add(text(key), text(entry), kind),
             (b"!block-read", _) => self.block_read = true,
             (b"!foreign", _) => self.foreign.push(line.to_vec()),
             (b"!label", [name, label]) => self.set_label(name, label),
@@ -92,20 +129,27 @@ impl State {
                 let n = text(n).parse().unwrap_or(0);
                 self.counts.push((text(op), text(entry), n));
             }
-            (name, _) => {
-                // Not `fields[1]`: a secret may itself contain tabs.
-                let secret = line.get(name.len() + 1..).unwrap_or_default();
-                self.items.push(Item {
-                    name: text(name),
-                    secret: Zeroizing::new(secret.to_vec()),
-                    label: None,
-                });
-            }
+            (b"!old", _) => self.add_item(Service::Old, &line[b"!old\t".len()..]),
+            _ => self.add_item(Service::Current, line),
         }
     }
 
+    /// `record` is `<name>TAB<secret>`; only the first TAB separates, a secret may hold more.
+    fn add_item(&mut self, service: Service, record: &[u8]) {
+        let mut fields = record.splitn(2, |b| *b == b'\t');
+        let name = text(fields.next().unwrap_or_default());
+        let secret = fields.next().unwrap_or_default().to_vec();
+        self.items.push(Item {
+            service,
+            name,
+            secret: Zeroizing::new(secret),
+            label: None,
+        });
+    }
+
     fn set_label(&mut self, name: &[u8], label: &[u8]) {
-        let item = self.items.iter_mut().find(|i| i.name.as_bytes() == name);
+        let mut current = self.items.iter_mut();
+        let item = current.find(|i| i.service == Service::Current && i.name.as_bytes() == name);
         if let Some(item) = item {
             item.label = Some(text(label));
         }
@@ -113,13 +157,19 @@ impl State {
 
     pub(super) fn render(&self) -> Zeroizing<Vec<u8>> {
         let mut out = Zeroizing::new(Vec::new());
-        if let Some((name, _)) = MODES.iter().find(|(_, mode)| *mode == self.mode) {
-            out.extend_from_slice(format!("!mode\t{name}\n").as_bytes());
+        out.extend_from_slice(format!("!mode\t{}\n", mode_name(self.mode)).as_bytes());
+        if let Some((n, mode)) = self.mode_after {
+            out.extend_from_slice(format!("!after\t{n}\t{}\n", mode_name(mode)).as_bytes());
         }
+        out.extend_from_slice(self.faults.render().as_bytes());
         if self.block_read {
             out.extend_from_slice(b"!block-read\n");
         }
         for item in &self.items {
+            out.extend_from_slice(match item.service {
+                Service::Current => b"",
+                Service::Old => b"!old\t",
+            });
             out.extend_from_slice(item.name.as_bytes());
             out.push(b'\t');
             out.extend_from_slice(&item.secret);
@@ -138,38 +188,89 @@ impl State {
         out
     }
 
-    pub(super) fn count(&mut self, op: Op, entry: &str) {
+    pub(super) fn count(&mut self, operation: &Operation<'_>) {
+        let (key, entry) = (operation.key(), operation.entry);
         let slot = self
             .counts
             .iter_mut()
-            .find(|(o, e, _)| o == op.name() && e == entry);
+            .find(|(o, e, _)| *o == key && e == entry);
         match slot {
             Some((_, _, n)) => *n += 1,
-            None => self.counts.push((op.name().into(), entry.into(), 1)),
+            None => self.counts.push((key, entry.into(), 1)),
         }
     }
 
     /// Applies the configured store state to one operation: unavailable fails, a locked store
-    /// is unlocked (counted) or the unlock is refused.
-    pub(super) fn gate(&mut self, entry: &str) -> Result<(), BackendError> {
+    /// is unlocked (counted) or the unlock is refused. Then the faults of the operation apply.
+    pub(super) fn gate(&mut self, operation: &Operation<'_>) -> Result<(), BackendError> {
+        self.mode_after = match self.mode_after {
+            Some((0, mode)) => {
+                self.mode = mode;
+                None
+            }
+            later => later.map(|(n, mode)| (n - 1, mode)),
+        };
+        self.check_mode(operation)?;
+        let present = |i: &Item| i.service == operation.service && i.name == operation.entry;
+        match self.faults.of(operation) {
+            Some(Fault::Denied) => return Err(BackendError::AccessDenied),
+            Some(Fault::Appears) if !self.items.iter().any(present) => self.add_foreign(operation),
+            Some(Fault::Twin) => self.add_foreign(operation),
+            Some(Fault::Vanishes) => self.items.retain(|i| !present(i)),
+            Some(Fault::Appears | Fault::Block) | None => {}
+        }
+        Ok(())
+    }
+
+    /// What another program would do: writes an item with the name of `operation`.
+    fn add_foreign(&mut self, operation: &Operation<'_>) {
+        let label = "written by another program".to_owned();
+        self.items.push(Item {
+            service: operation.service,
+            name: operation.entry.to_owned(),
+            secret: Zeroizing::new(b"appeared".to_vec()),
+            label: (operation.service == Service::Current).then_some(label),
+        });
+    }
+
+    fn check_mode(&mut self, operation: &Operation<'_>) -> Result<(), BackendError> {
+        let unlock = Operation {
+            op: Op::Unlock,
+            ..*operation
+        };
         match self.mode {
             Mode::Unlocked => Ok(()),
             Mode::Unavailable => Err(BackendError::Unavailable(
                 "fake backend: unavailable".into(),
             )),
             Mode::LockedUnlockSucceeds => {
-                self.count(Op::Unlock, entry);
+                self.count(&unlock);
                 self.mode = Mode::Unlocked;
                 Ok(())
             }
             Mode::LockedUnlockCancelled => {
-                self.count(Op::Unlock, entry);
+                self.count(&unlock);
                 Err(BackendError::AccessDenied)
+            }
+            Mode::Locked => {
+                self.count(&unlock);
+                Err(BackendError::Locked)
             }
         }
     }
 
-    pub(super) fn position(&self, entry: &EntryName) -> Option<usize> {
-        self.items.iter().position(|i| i.name == entry.as_str())
+    pub(super) fn position(&self, service: Service, entry: &EntryName) -> Option<usize> {
+        let wanted = |i: &Item| i.service == service && i.name == entry.as_str();
+        self.items.iter().position(wanted)
+    }
+
+    /// True when a read of `entry` has to wait for the `.go` file.
+    pub(super) fn blocks_read(&self, service: Service, entry: &EntryName) -> bool {
+        let read = Operation {
+            service,
+            op: Op::Read,
+            entry: entry.as_str(),
+        };
+        self.block_read || self.faults.of(&read) == Some(Fault::Block)
     }
 }

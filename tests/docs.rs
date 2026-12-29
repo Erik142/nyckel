@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use common::{Sandbox, stderr_of, stdout_of};
 
-const REPOSITORY: &str = "https://github.com/Erik142/ssh-pass/";
+const REPOSITORY: &str = "https://github.com/Erik142/nyckel/";
 /// Files in `docs/` that are not pages of the site.
 const NOT_PAGES: [&str; 2] = ["SUMMARY.md", "security-inspection.md"];
 
@@ -54,7 +54,7 @@ fn explained(config: &str, destination: &str) -> (String, String) {
     }
     store.entry("lab/shared", "x").save();
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["explain", destination]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["explain", destination]));
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     let report = stdout_of(&output);
@@ -134,7 +134,7 @@ fn every_toml_block_of_the_documentation_is_a_valid_config() {
 
             // An invalid file is exit 10; no rule of the blocks matches this destination, and an
             // entry that is only a `default` is missing from the store (exit 3).
-            let output = sandbox.run(&mut sandbox.ssh_pass(&["explain", "u@unknown.invalid"]));
+            let output = sandbox.run(&mut sandbox.nyckel(&["explain", "u@unknown.invalid"]));
 
             let shown = format!("{}: {block}{}", document.display(), stderr_of(&output));
             assert!(matches!(output.status.code(), Some(0 | 3)), "{shown}");

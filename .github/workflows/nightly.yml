@@ -47,18 +47,18 @@ jobs:
       - name: container probe
         run: e2e/probe.sh
 
-      # tests/e2e.rs contract: SSH_PASS_E2E=1 enables the ignored tests (without it they fail);
-      # SSH_PASS_E2E_CLIENT=openssh-8.4p1|distro declares which client is first on PATH (the
-      # test checks `ssh -V`); SSH_PASS_E2E_RECORD_DIR is where SC-85 writes prompt fixtures.
+      # tests/e2e.rs contract: NYCKEL_E2E=1 enables the ignored tests (without it they fail);
+      # NYCKEL_E2E_CLIENT=openssh-8.4p1|distro declares which client is first on PATH (the
+      # test checks `ssh -V`); NYCKEL_E2E_RECORD_DIR is where SC-85 writes prompt fixtures.
       # The 8.4p1 client is found first on PATH via E2E_OPENSSH84_BIN.
       - name: SC-78..SC-85, SC-142, SC-143, SC-154, SC-155, SC-175, SC-176 with OpenSSH 8.4p1
         env:
-          SSH_PASS_E2E: "1"
-          SSH_PASS_E2E_CLIENT: openssh-8.4p1
-          SSH_PASS_E2E_RECORD_DIR: ${{ runner.temp }}/fixtures
+          NYCKEL_E2E: "1"
+          NYCKEL_E2E_CLIENT: openssh-8.4p1
+          NYCKEL_E2E_RECORD_DIR: ${{ runner.temp }}/fixtures
         run: |
           set -euo pipefail
-          mkdir -p "$SSH_PASS_E2E_RECORD_DIR"
+          mkdir -p "$NYCKEL_E2E_RECORD_DIR"
           PATH="$E2E_OPENSSH84_BIN:$PATH"
           ssh -V 2>&1 | grep -q '^OpenSSH_8\.4p1'
           cargo test --locked --features test-backend --test e2e -- --ignored --test-threads=1
@@ -66,12 +66,12 @@ jobs:
         run: e2e/run.sh reset-logs
       - name: SC-85 with the distribution client
         env:
-          SSH_PASS_E2E: "1"
-          SSH_PASS_E2E_CLIENT: distro
-          SSH_PASS_E2E_RECORD_DIR: ${{ runner.temp }}/fixtures
+          NYCKEL_E2E: "1"
+          NYCKEL_E2E_CLIENT: distro
+          NYCKEL_E2E_RECORD_DIR: ${{ runner.temp }}/fixtures
         run: |
           set -euo pipefail
-          mkdir -p "$SSH_PASS_E2E_RECORD_DIR"
+          mkdir -p "$NYCKEL_E2E_RECORD_DIR"
           ssh -V
           cargo test --locked --features test-backend --test e2e sc_85 -- --ignored --test-threads=1
 

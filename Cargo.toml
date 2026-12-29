@@ -1,6 +1,6 @@
 [package]
-name = "ssh-pass"
-version = "0.3.0"
+name = "nyckel"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.87"
 description = "Supply SSH passwords from the OS secret store"
@@ -33,7 +33,7 @@ zbus = { version = "=5.19.2", default-features = false, features = ["blocking-ap
 tempfile = "3"
 
 [[bin]]
-name = "ssh-pass"
+name = "nyckel"
 path = "src/main.rs"
 
 [[bin]]

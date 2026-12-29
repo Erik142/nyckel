@@ -182,7 +182,7 @@ fn the_handler_zeroes_the_buffer_before_it_ends_the_op_child() {
     assert_ne!(unsafe { libc::kill(op, 0) }, 0, "op stand-in still exists");
     assert_eq!(
         String::from_utf8_lossy(&result.stderr),
-        "ssh-pass: terminated by SIGTERM\n"
+        "nyckel: terminated by SIGTERM\n"
     );
 }
 

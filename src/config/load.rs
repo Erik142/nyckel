@@ -74,7 +74,7 @@ fn read_limited(file: File) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn cannot_read(error: &std::io::Error) -> String {
+pub(super) fn cannot_read(error: &std::io::Error) -> String {
     format!("cannot read: {error}")
 }
 

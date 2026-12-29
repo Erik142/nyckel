@@ -15,7 +15,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// The argument with which `run_once` starts a script; the script's guard line exits on it.
-const WARM_UP: &str = "--ssh-pass-test-warm-up";
+const WARM_UP: &str = "--nyckel-test-warm-up";
 
 /// A system program with a cleared environment and a system-only `PATH`: no `op` can be found
 /// (NFR-20).
@@ -44,13 +44,13 @@ pub fn copy_executable(source: impl AsRef<Path>, dest: impl AsRef<Path>) {
     }
 }
 
-/// ssh-pass gives `ssh -V`, `ssh -G` and `op --version` 5 s.
+/// nyckel gives `ssh -V`, `ssh -G` and `op --version` 5 s.
 fn runs_under_a_time_limit(path: &Path) -> bool {
     path.file_name().is_some_and(|n| n == "ssh" || n == "op")
 }
 
 /// macOS checks a new executable file when it first runs, which can take seconds on a loaded
-/// machine. That check has to be over before a test starts ssh-pass, which limits how long `ssh`
+/// machine. That check has to be over before a test starts nyckel, which limits how long `ssh`
 /// and `op` may take. Without their record directory the fakes record nothing.
 fn run_once(fake: &Path, argument: &str) {
     Command::new(fake)

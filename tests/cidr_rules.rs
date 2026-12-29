@@ -44,12 +44,12 @@ fn assert_rejected(value: &str, reason: &str) {
         "[[host]]\nmatch = \"{value}\"\nentry = \"router\"\n"
     ));
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["admin@h"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["admin@h"]));
 
     let stderr = stderr_of(&output);
     let path = sandbox.config_path().display().to_string();
     assert_eq!(output.status.code(), Some(10), "{value}: {stderr}");
-    assert_eq!(stderr, format!("ssh-pass: {path}:2: {reason}\n"), "{value}");
+    assert_eq!(stderr, format!("nyckel: {path}:2: {reason}\n"), "{value}");
     assert!(!stderr.contains(value), "{value}: {stderr}");
     assert!(!stderr.contains(CANARY), "{value}");
     assert_eq!(
@@ -82,7 +82,7 @@ fn sc170_a_range_selects_its_entry_for_numeric_addresses_only() {
         sandbox.write_config(SC170_CONFIG);
         let store = sandbox.fake_store();
         store.configure().entry("lan", "pw").save();
-        let mut cmd = sandbox.ssh_pass(&["t"]);
+        let mut cmd = sandbox.nyckel(&["t"]);
         cmd.env("FAKE_SSH_G_TABLE", format!("t\t{user}\t{hostname}"));
 
         let output = sandbox.run(&mut cmd);
@@ -92,10 +92,10 @@ fn sc170_a_range_selects_its_entry_for_numeric_addresses_only() {
         let selected: Vec<String> = sandbox
             .record_list("env")
             .into_iter()
-            .filter(|line| line.starts_with("SSH_PASS_ENTRY="))
+            .filter(|line| line.starts_with("NYCKEL_ENTRY="))
             .collect();
         let expected: Vec<String> = entry
-            .map(|name| format!("SSH_PASS_ENTRY={name}"))
+            .map(|name| format!("NYCKEL_ENTRY={name}"))
             .into_iter()
             .collect();
         assert_eq!(selected, expected, "{case}");
@@ -115,13 +115,13 @@ fn sc173_a_range_gets_no_wildcard_warning_in_any_report() {
         (
             &["-v", "t"],
             false,
-            "ssh-pass: debug: rule: <P>:1 *@10.0.5.0/24",
+            "nyckel: debug: rule: <P>:1 *@10.0.5.0/24",
         ),
     ];
     for (args, on_stdout, line) in rows {
         let sandbox = Sandbox::new();
         sandbox.write_config("[[host]]\nmatch = \"*@10.0.5.0/24\"\nentry = \"router\"\n");
-        let mut cmd = sandbox.ssh_pass(args);
+        let mut cmd = sandbox.nyckel(args);
         cmd.env("FAKE_SSH_G_TABLE", "t\tadmin\t10.0.5.7");
 
         let output = sandbox.run(&mut cmd);

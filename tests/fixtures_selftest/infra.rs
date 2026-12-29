@@ -34,9 +34,9 @@ fn sandbox_environment_contains_exactly_the_documented_variables() {
         "FAKE_SSH_RECORD_DIR",
         "HOME",
         "PATH",
-        "SSH_PASS_TEST_BACKEND",
-        "SSH_PASS_TEST_OP_VERSION_TIMEOUT_MS",
-        "SSH_PASS_TEST_SSH_TIMEOUT_MS",
+        "NYCKEL_TEST_BACKEND",
+        "NYCKEL_TEST_OP_VERSION_TIMEOUT_MS",
+        "NYCKEL_TEST_SSH_TIMEOUT_MS",
         "TMPDIR",
         "XDG_CONFIG_HOME",
     ];
@@ -73,10 +73,10 @@ fn sandbox_puts_its_bin_directory_first_in_path_and_locates_release_records_unde
     assert!(records.starts_with(base), "{records:?} is not below {base}");
     assert!(
         records.ends_with(if cfg!(target_os = "linux") {
-            "ssh-pass".to_owned()
+            "nyckel".to_owned()
         } else {
             // SAFETY: getuid cannot fail.
-            format!("ssh-pass-{}", unsafe { libc::getuid() })
+            format!("nyckel-{}", unsafe { libc::getuid() })
         }),
         "{records:?}"
     );
@@ -84,11 +84,11 @@ fn sandbox_puts_its_bin_directory_first_in_path_and_locates_release_records_unde
 
 // --- fake backend through the product ---
 
-/// Runs `ssh-pass --pass <entry>` with fake-ssh asking one password prompt; the answer is
+/// Runs `nyckel --pass <entry>` with fake-ssh asking one password prompt; the answer is
 /// in the `answer` record under `records_dir`.
 fn command_for_entry(sandbox: &Sandbox, entry: &str, records_dir: &Path) -> Command {
     fs::create_dir_all(records_dir).unwrap();
-    let mut cmd = sandbox.ssh_pass(&["--pass", entry, "admin@10.0.0.1"]);
+    let mut cmd = sandbox.nyckel(&["--pass", entry, "admin@10.0.0.1"]);
     cmd.env("FAKE_SSH_PROMPT", "admin@10.0.0.1's password: ")
         .env("FAKE_SSH_RECORD_DIR", records_dir);
     cmd
@@ -108,7 +108,7 @@ fn run_entry(sandbox: &Sandbox, entry: &str) -> (Output, Vec<u8>) {
 }
 
 #[test]
-fn counters_are_exact_across_concurrent_ssh_pass_processes_sharing_the_state_file() {
+fn counters_are_exact_across_concurrent_nyckel_processes_sharing_the_state_file() {
     const PROCESSES: usize = 4;
     let sandbox = Sandbox::new();
     let mut commands: Vec<Command> = (0..PROCESSES)
@@ -163,7 +163,7 @@ fn configured_entries_foreign_items_and_labels_are_kept_apart() {
     store
         .configure()
         .without_router()
-        .labelled_entry("lab", "pw-lab", "ssh-pass: lab")
+        .labelled_entry("lab", "pw-lab", "nyckel: lab")
         .foreign("other", "it-test-1", "foreign-pw")
         .save();
 
@@ -181,7 +181,7 @@ fn configured_entries_foreign_items_and_labels_are_kept_apart() {
     assert_eq!(foreign.status.code(), Some(3));
     assert!(!foreign_records.join("answer").exists());
     assert_eq!(store.entries(), ["lab"]);
-    assert_eq!(store.label_of("lab").as_deref(), Some("ssh-pass: lab"));
+    assert_eq!(store.label_of("lab").as_deref(), Some("nyckel: lab"));
     assert_eq!(store.secret_of("it-test-1"), None);
 }
 
@@ -294,7 +294,7 @@ fn write_config_creates_the_file_with_mode_0600_under_xdg_config_home() {
         fs::metadata(&path).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    assert!(path.ends_with("config/ssh-pass/config.toml"), "{path:?}");
+    assert!(path.ends_with("config/nyckel/config.toml"), "{path:?}");
     let mut probe = sandbox.command("/usr/bin/env");
     let env = text(sandbox.run(&mut probe).stdout);
     let expected = format!(

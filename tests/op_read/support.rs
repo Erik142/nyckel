@@ -14,7 +14,7 @@ pub const REFERENCE: &str = "op://Infra/router/password";
 /// A fake ssh that asks the prompts (LF separated) for the reference `REFERENCE`.
 pub fn asking(sandbox: &Sandbox, prompts: &str) -> Command {
     let mut cmd = self_bound(sandbox, "ssh", prompts);
-    cmd.env("SSH_PASS_ENTRY", REFERENCE);
+    cmd.env("NYCKEL_ENTRY", REFERENCE);
     cmd
 }
 
@@ -25,7 +25,7 @@ pub fn asking_once(sandbox: &Sandbox) -> Command {
 
 /// The stderr line of an abort for `REFERENCE` (BR-13).
 pub fn abort_line(reason: &str) -> String {
-    format!("ssh-pass: {reason} (entry '{REFERENCE}'); aborting connection")
+    format!("nyckel: {reason} (entry '{REFERENCE}'); aborting connection")
 }
 
 /// BR-46 g: the connection is aborted with exactly `reason`, nothing is answered, and the
@@ -66,7 +66,7 @@ const MARGIN: Duration = Duration::from_secs(8);
 
 /// Call right after the run: it ended within `timeout` plus a margin of the start of `op`. Not
 /// measured from the start of the run, because starting the programs takes long on a loaded
-/// machine and says nothing about ssh-pass.
+/// machine and says nothing about nyckel.
 pub fn assert_ended_in_time(sandbox: &Sandbox, timeout: Duration) {
     let started = std::fs::metadata(sandbox.op_records_dir().join("pid_read"))
         .and_then(|record| record.modified())

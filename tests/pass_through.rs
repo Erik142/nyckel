@@ -35,13 +35,13 @@ fn sc158_pass_through_starts_ssh_with_the_environment_and_arguments_it_was_given
         let sandbox = Sandbox::new();
         sandbox.write_config(OTHER_RULE);
         let orig = install_orig_askpass(&sandbox);
-        let mut cmd = sandbox.ssh_pass(&words(args));
+        let mut cmd = sandbox.nyckel(&words(args));
         cmd.env("SSH_ASKPASS", orig)
             .env("SSH_ASKPASS_REQUIRE", "prefer")
-            .env("SSH_PASS_VERBOSE", "1")
-            .env("SSH_PASS_BINDING", "stale")
+            .env("NYCKEL_VERBOSE", "1")
+            .env("NYCKEL_BINDING", "stale")
             // macOS adds this variable to a process without it as soon as CoreFoundation loads
-            // (ssh-pass links it); a login session always has it, so the test sets it.
+            // (nyckel links it); a login session always has it, so the test sets it.
             .env("__CF_USER_TEXT_ENCODING", "0x1F5:0x0:0x7")
             .env("FAKE_SSH_PROMPT", PASSWORD_PROMPT);
         let given = env_lines(&cmd);
@@ -61,7 +61,7 @@ fn sc158_pass_through_starts_ssh_with_the_environment_and_arguments_it_was_given
     }
 }
 
-/// The connecting ssh got the environment of ssh-pass as a whole, and is the `ssh` that answered
+/// The connecting ssh got the environment of nyckel as a whole, and is the `ssh` that answered
 /// `-V` (the first `ssh` on `PATH`).
 fn assert_whole_environment(sandbox: &Sandbox, given: &[String], row: &str) {
     let mut recorded = sandbox.record_list("env");
@@ -87,7 +87,7 @@ fn sc159_pass_through_does_not_touch_a_locked_backend() {
         .mode(StoreMode::LockedUnlockCancelled)
         .save();
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["admin@h"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["admin@h"]));
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     assert_eq!(sandbox.record_list("argv"), ["admin@h"]);
@@ -111,7 +111,7 @@ fn sc160_the_proxy_form_passes_every_argument_to_ssh() {
         let mut line = vec!["--ssh"];
         line.extend(words(args));
 
-        let output = sandbox.run(&mut sandbox.ssh_pass(&line));
+        let output = sandbox.run(&mut sandbox.nyckel(&line));
 
         let shown = format!("{args}: {}", stderr_of(&output));
         assert_eq!(output.status.code(), Some(0), "{shown}");
@@ -119,7 +119,7 @@ fn sc160_the_proxy_form_passes_every_argument_to_ssh() {
         resolution.extend(words(args));
         assert_eq!(sandbox.record_list("argv_G"), resolution, "{args}");
         assert_eq!(sandbox.record_list("argv"), argv, "{args}");
-        assert!(!has_variable(&sandbox, "SSH_PASS_ENTRY"), "{args}");
+        assert!(!has_variable(&sandbox, "NYCKEL_ENTRY"), "{args}");
         assert_quiet_and_intact(&sandbox, &output, args);
     }
 }
@@ -129,7 +129,7 @@ fn sc160_a_mapped_destination_after_ssh_gets_the_entry_and_the_prompt_limit() {
     let sandbox = Sandbox::new();
     sandbox.write_config(OTHER_RULE);
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["--ssh", "-v", "admin@other"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["--ssh", "-v", "admin@other"]));
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     assert_eq!(sandbox.record_list("argv_G"), ["-G", "-v", "admin@other"]);
@@ -138,11 +138,11 @@ fn sc160_a_mapped_destination_after_ssh_gets_the_entry_and_the_prompt_limit() {
         ["-o", "NumberOfPasswordPrompts=1", "-v", "admin@other"]
     );
     let env = sandbox.record_list("env");
-    assert!(env.contains(&"SSH_PASS_ENTRY=router".to_owned()));
+    assert!(env.contains(&"NYCKEL_ENTRY=router".to_owned()));
     assert_quiet_and_intact(&sandbox, &output, "admin@other");
 }
 
-/// No `ssh-pass: ` line on stderr, no write or delete in the backend, and `router` still held.
+/// No `nyckel: ` line on stderr, no write or delete in the backend, and `router` still held.
 fn assert_quiet_and_intact(sandbox: &Sandbox, output: &Output, row: &str) {
     let store = sandbox.fake_store();
     assert_eq!(store.count("delete", "router"), 0, "{row}");
@@ -153,7 +153,7 @@ fn assert_quiet_and_intact(sandbox: &Sandbox, output: &Output, row: &str) {
     assert!(held, "{row}: router is gone or changed");
     let stderr = stderr_of(output);
     assert!(
-        !stderr.lines().any(|l| l.starts_with("ssh-pass: ")),
+        !stderr.lines().any(|l| l.starts_with("nyckel: ")),
         "{row}: {stderr}"
     );
 }
@@ -164,9 +164,9 @@ fn sc161_ssh_with_a_host_never_selects_askpass_mode() {
     let sandbox = Sandbox::new();
     sandbox.write_config(OTHER_RULE);
     let orig = install_orig_askpass(&sandbox);
-    let mut cmd = sandbox.ssh_pass(&["--ssh", "myhost"]);
-    cmd.env("SSH_PASS_ENTRY", "router")
-        .env("SSH_PASS_ORIG_ASKPASS", orig);
+    let mut cmd = sandbox.nyckel(&["--ssh", "myhost"]);
+    cmd.env("NYCKEL_ENTRY", "router")
+        .env("NYCKEL_ORIG_ASKPASS", orig);
 
     let output = sandbox.run(&mut cmd);
 
@@ -182,13 +182,13 @@ fn sc166_without_rules_and_default_a_run_skips_ssh_g_and_explain_does_not() {
     let sandbox = Sandbox::new();
     sandbox.write_config("# no rules\n");
 
-    let run = sandbox.run(&mut sandbox.ssh_pass(&["admin@h"]));
+    let run = sandbox.run(&mut sandbox.nyckel(&["admin@h"]));
 
     assert_eq!(run.status.code(), Some(0), "{}", stderr_of(&run));
     assert_eq!(sandbox.record_list("argv"), ["admin@h"]);
     assert_eq!(g_count(&sandbox), 0);
 
-    let explain = sandbox.run(&mut sandbox.ssh_pass(&["explain", "admin@h"]));
+    let explain = sandbox.run(&mut sandbox.nyckel(&["explain", "admin@h"]));
 
     assert_eq!(explain.status.code(), Some(0), "{}", stderr_of(&explain));
     assert_eq!(
@@ -197,7 +197,7 @@ fn sc166_without_rules_and_default_a_run_skips_ssh_g_and_explain_does_not() {
     );
     assert_eq!(g_count(&sandbox), 1);
 
-    let dry = sandbox.run(&mut sandbox.ssh_pass(&["--dry-run", "admin@h"]));
+    let dry = sandbox.run(&mut sandbox.nyckel(&["--dry-run", "admin@h"]));
 
     assert_eq!(dry.status.code(), Some(0), "{}", stderr_of(&dry));
     assert!(

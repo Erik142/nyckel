@@ -42,7 +42,7 @@ jobs:
         run: e2e/probe.sh
       - name: E2E tests SC-78..SC-83, SC-142, SC-143, SC-154, SC-155, SC-175, SC-176 (the target also runs SC-84 and SC-85 for the distribution client)
         env:
-          SSH_PASS_E2E: "1"
+          NYCKEL_E2E: "1"
         run: cargo test --locked --features test-backend --test e2e -- --ignored --test-threads=1
       - name: upload sshd logs
         if: failure() && env.E2E_LOG_DIR != ''

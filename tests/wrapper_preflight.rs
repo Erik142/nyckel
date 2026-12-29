@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use common::{CANARY, SSH_LIMIT, Sandbox, StoreMode, stderr_of};
 
 fn run_wrapper(sandbox: &Sandbox, args: &[&str], version: Option<&str>) -> Output {
-    let mut cmd = sandbox.ssh_pass(args);
+    let mut cmd = sandbox.nyckel(args);
     if let Some(text) = version {
         cmd.env("FAKE_SSH_VERSION", text);
     }
@@ -26,7 +26,7 @@ fn target_started(sandbox: &Sandbox) -> bool {
 fn assert_refused_before_backend(sandbox: &Sandbox, output: &Output, text: &[&str]) {
     let stderr = stderr_of(output);
     assert_eq!(output.status.code(), Some(6), "{stderr}");
-    assert!(stderr.starts_with("ssh-pass: "), "{stderr}");
+    assert!(stderr.starts_with("nyckel: "), "{stderr}");
     for needle in text {
         assert!(stderr.contains(needle), "{needle:?} missing in {stderr}");
     }
@@ -38,7 +38,7 @@ fn assert_refused_before_backend(sandbox: &Sandbox, output: &Output, text: &[&st
 fn sc20_ssh_not_on_path_is_exit_6() {
     let sandbox = Sandbox::new();
     fs::remove_file(sandbox.bin_dir().join("ssh")).unwrap();
-    let mut cmd = sandbox.ssh_pass(&["--pass", "router", "h"]);
+    let mut cmd = sandbox.nyckel(&["--pass", "router", "h"]);
     cmd.env("PATH", sandbox.bin_dir());
 
     let output = sandbox.run(&mut cmd);
@@ -116,7 +116,7 @@ fn is_dead_soon(pid: i32) -> bool {
 fn the_test_knob_replaces_the_time_limit_of_the_version_probe() {
     let sandbox = Sandbox::new();
     sandbox.install_script("ssh", "exec sleep 120");
-    let mut cmd = sandbox.ssh_pass(&["--pass", "router", "h"]);
+    let mut cmd = sandbox.nyckel(&["--pass", "router", "h"]);
     cmd.env(SSH_LIMIT, "1000");
 
     let output = sandbox.run(&mut cmd);
@@ -132,7 +132,7 @@ fn sc20_version_probe_that_hangs_is_killed_after_five_seconds() {
         r#"sleep 120 & echo $! > "$FAKE_SSH_RECORD_DIR/grandchild_pid"
 echo $$ > "$FAKE_SSH_RECORD_DIR/probe_pid"; wait"#,
     );
-    let mut cmd = sandbox.ssh_pass(&["--pass", "router", "h"]);
+    let mut cmd = sandbox.nyckel(&["--pass", "router", "h"]);
     Sandbox::use_standard_limits(&mut cmd);
     let started = Instant::now();
 
@@ -162,7 +162,7 @@ fn sc21_missing_entry_is_exit_3_naming_it_and_starts_nothing() {
     let stderr = stderr_of(&output);
     assert_eq!(output.status.code(), Some(3), "{stderr}");
     assert!(
-        stderr.starts_with("ssh-pass: ") && stderr.contains("nosuch"),
+        stderr.starts_with("nyckel: ") && stderr.contains("nosuch"),
         "{stderr}"
     );
     assert!(!target_started(&sandbox));
@@ -208,7 +208,7 @@ fn sc23_cancelled_unlock_is_exit_4_and_starts_nothing() {
     let output = run_wrapper(&sandbox, &["--pass", "router", "h"], None);
 
     assert_eq!(output.status.code(), Some(4), "{}", stderr_of(&output));
-    assert_eq!(stderr_of(&output), "ssh-pass: access denied\n");
+    assert_eq!(stderr_of(&output), "nyckel: access denied\n");
     assert_eq!(sandbox.fake_store().count("unlock", "router"), 1);
     assert!(!target_started(&sandbox));
 }
@@ -227,7 +227,7 @@ fn sc23_unavailable_backend_is_exit_5_naming_the_backend() {
     let stderr = stderr_of(&output);
     assert_eq!(output.status.code(), Some(5), "{stderr}");
     assert!(
-        stderr.starts_with("ssh-pass: ") && stderr.contains("backend"),
+        stderr.starts_with("nyckel: ") && stderr.contains("backend"),
         "{stderr}"
     );
     assert!(!target_started(&sandbox));
@@ -241,7 +241,7 @@ fn sc24_unknown_target_is_exit_127() {
     let output = run_wrapper(&sandbox, &["--pass", "router", "--", "no-such-cmd"], None);
 
     assert_eq!(output.status.code(), Some(127));
-    assert!(stderr_of(&output).contains("ssh-pass: no-such-cmd: not found"));
+    assert!(stderr_of(&output).contains("nyckel: no-such-cmd: not found"));
 }
 
 #[test]
@@ -257,7 +257,7 @@ fn sc25_target_without_execute_permission_is_exit_126() {
     let stderr = stderr_of(&output);
     assert_eq!(output.status.code(), Some(126), "{stderr}");
     assert!(
-        stderr.starts_with("ssh-pass: ") && stderr.contains("tool"),
+        stderr.starts_with("nyckel: ") && stderr.contains("tool"),
         "{stderr}"
     );
 }
@@ -265,7 +265,7 @@ fn sc25_target_without_execute_permission_is_exit_126() {
 #[test]
 fn sc26_target_exit_status_passes_through_after_one_askpass_run() {
     let sandbox = Sandbox::new();
-    let mut cmd = sandbox.ssh_pass(&["--pass", "router", "h"]);
+    let mut cmd = sandbox.nyckel(&["--pass", "router", "h"]);
     cmd.env("FAKE_SSH_PROMPT", "admin@h's password: ")
         .env("FAKE_SSH_EXIT", "255");
 
@@ -289,7 +289,7 @@ fn sc88_only_the_named_entry_is_read_and_only_it_is_named_in_the_environment() {
         .configure()
         .entry("other", "other-secret")
         .save();
-    let mut cmd = sandbox.ssh_pass(&["--pass", "router", "h"]);
+    let mut cmd = sandbox.nyckel(&["--pass", "router", "h"]);
     cmd.env("FAKE_SSH_PROMPT", "admin@h's password: ");
 
     let output = sandbox.run(&mut cmd);
@@ -299,7 +299,7 @@ fn sc88_only_the_named_entry_is_read_and_only_it_is_named_in_the_environment() {
     assert_eq!(store.count("read", "router"), 1);
     assert_eq!(store.count("read", "other"), 0);
     let env = sandbox.record_list("env");
-    assert!(env.contains(&"SSH_PASS_ENTRY=router".to_owned()));
+    assert!(env.contains(&"NYCKEL_ENTRY=router".to_owned()));
     assert!(
         env.iter()
             .all(|line| line.split_once('=').is_none_or(|(_, v)| v != "other")),

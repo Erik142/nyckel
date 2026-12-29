@@ -32,7 +32,7 @@ fn prompt_time_failure(sandbox: &Sandbox, configure: impl FnOnce(&mut Command)) 
 fn assert_aborted(sandbox: &Sandbox, output: &Output, reason: &str, entry: &str) {
     assert_ended_by_signal(output, libc::SIGTERM);
     let stderr = stderr_of(output);
-    assert!(stderr.starts_with("ssh-pass: "), "{stderr}");
+    assert!(stderr.starts_with("nyckel: "), "{stderr}");
     assert!(stderr.contains(reason), "{reason:?} not in {stderr}");
     assert!(stderr.contains(&format!("(entry '{entry}')")), "{stderr}");
     assert!(stderr.contains("aborting connection"), "{stderr}");
@@ -119,7 +119,7 @@ fn invalid_entry_name_aborts_before_the_backend_is_read() {
     let sandbox = Sandbox::new();
 
     let output = prompt_time_failure(&sandbox, |cmd| {
-        cmd.env("SSH_PASS_ENTRY", "bad name");
+        cmd.env("NYCKEL_ENTRY", "bad name");
     });
 
     assert_aborted(&sandbox, &output, "invalid entry name", "bad name");

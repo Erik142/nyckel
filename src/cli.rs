@@ -1,5 +1,5 @@
 //! Mode dispatch (FR-01 to FR-05, FR-120 to FR-124, BR-12, BR-26, BR-38). Pure: arguments and
-//! `SSH_PASS_ENTRY` in, `Mode` out.
+//! `NYCKEL_ENTRY` in, `Mode` out.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
@@ -10,32 +10,43 @@ use crate::shell_init::Shell;
 
 pub const USAGE: &str = "\
 Usage:
-  ssh-pass [-v] [--dry-run] <ssh arguments...>    mapping mode: the config file picks the entry
-  ssh-pass [-v] [--dry-run] --ssh [<ssh arguments...>]
-                                                  mapping mode; every word after --ssh goes to ssh
-  ssh-pass [-v] explain <ssh arguments...>        show which entry and rule ssh would use
-  ssh-pass [-v] [--dry-run] --pass <entry> <ssh arguments...>
-                                                  run ssh with the password of <entry>
-  ssh-pass [-v] [--dry-run] --pass <entry> -- <command> [args...]
-                                                  run <command> (scp, sftp, git, ...)
-  ssh-pass add <entry>                            store a new entry
-  ssh-pass set <entry>                            store or replace an entry
-  ssh-pass rm <entry>                             delete an entry
-  ssh-pass ls                                     list entries
-  ssh-pass --eval <fish|bash|zsh> [--no-git]      print shell setup code
-  ssh-pass --help | --version
+  nyckel [-v] [--dry-run] <ssh arguments...>    mapping mode: the config file picks the entry
+  nyckel [-v] [--dry-run] --ssh [<ssh arguments...>]
+                                                mapping mode; every word after --ssh goes to ssh
+  nyckel [-v] explain <ssh arguments...>        show which entry and rule ssh would use
+  nyckel [-v] [--dry-run] --pass <entry> <ssh arguments...>
+                                                run ssh with the password of <entry>
+  nyckel [-v] [--dry-run] --pass <entry> -- <command> [args...]
+                                                run <command> (scp, sftp, git, ...)
+  nyckel add <entry>                            store a new entry
+  nyckel set <entry>                            store or replace an entry
+  nyckel rm <entry>                             delete an entry
+  nyckel ls                                     list entries
+  nyckel migrate [--delete-old]                 copy the entries stored by ssh-pass
+  nyckel --eval <fish|bash|zsh> [--no-git]      print shell setup code
+  nyckel --help | --version
 
-  -v         write debug lines (ssh-pass: debug: ...) to stderr
+  -v         write debug lines (nyckel: debug: ...) to stderr
   --dry-run  run the checks and report; do not start the program
 ";
 
 /// Words that never select askpass mode (BR-12).
 const RESERVED_WORDS: [&str; 7] = ["ls", "-h", "--help", "-V", "--version", "--ssh", "--eval"];
 
-/// Words that no ssh-pass option may precede (BR-26 a) and that are never destinations.
-const STANDALONE_WORDS: [&str; 8] = ["-h", "--help", "-V", "--version", "add", "set", "rm", "ls"];
+/// Words that no nyckel option may precede (BR-26 a) and that are never destinations.
+const STANDALONE_WORDS: [&str; 9] = [
+    "-h",
+    "--help",
+    "-V",
+    "--version",
+    "add",
+    "set",
+    "rm",
+    "ls",
+    "migrate",
+];
 
-/// An ssh-pass option in the leading position (BR-26).
+/// A nyckel option in the leading position (BR-26).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flag {
     Verbose,
@@ -59,7 +70,7 @@ impl Flag {
     }
 }
 
-/// The ssh-pass options of an invocation (FR-120).
+/// The nyckel options of an invocation (FR-120).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options {
     pub verbose: bool,
@@ -90,7 +101,7 @@ pub enum Target {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
     Askpass {
-        /// Raw value of `SSH_PASS_ENTRY`; validated by askpass mode (E-18).
+        /// Raw value of `NYCKEL_ENTRY`; validated by askpass mode (E-18).
         entry: OsString,
         prompt: OsString,
     },
@@ -111,6 +122,10 @@ pub enum Mode {
         ssh_args: Vec<OsString>,
     },
     Management(MgmtCommand),
+    /// `migrate [--delete-old]`: copy the entries of the old service (FR-259).
+    Migrate {
+        delete_old: bool,
+    },
     /// `--eval <shell> [--no-git]`: print the shell setup code (FR-247).
     Eval {
         shell: Shell,
@@ -128,7 +143,7 @@ fn is_reserved(word: &OsStr) -> bool {
     word.to_str().is_some_and(|w| RESERVED_WORDS.contains(&w))
 }
 
-/// FR-01: a non-empty `SSH_PASS_ENTRY` plus exactly one non-reserved argument means askpass.
+/// FR-01: a non-empty `NYCKEL_ENTRY` plus exactly one non-reserved argument means askpass.
 fn askpass_mode(args: &[OsString], askpass_entry: Option<&OsStr>) -> Option<Mode> {
     match (askpass_entry.filter(|e| !e.is_empty()), args) {
         (Some(entry), [prompt]) if !is_reserved(prompt) => Some(Mode::Askpass {
@@ -139,7 +154,7 @@ fn askpass_mode(args: &[OsString], askpass_entry: Option<&OsStr>) -> Option<Mode
     }
 }
 
-/// Splits the leading ssh-pass options (each at most once) from the rest (BR-26). Also returns
+/// Splits the leading nyckel options (each at most once) from the rest (BR-26). Also returns
 /// the first option, which names the culprit in "cannot be used with" (BR-38).
 fn split_options(args: &[OsString]) -> Result<(Options, Option<Flag>, &[OsString]), Failure> {
     let mut options = Options::default();
@@ -204,7 +219,7 @@ fn is_eval(word: &OsStr) -> bool {
     word == "--eval" || word.as_bytes().starts_with(b"--eval=")
 }
 
-/// `--eval` in the leading position (BR-26 g, E-82). `flag` is the first ssh-pass option.
+/// `--eval` in the leading position (BR-26 g, E-82). `flag` is the first nyckel option.
 fn eval_mode(flag: Option<Flag>, head: &OsStr, tail: &[OsString]) -> Result<Mode, Failure> {
     const NEEDS_SHELL: &str = "--eval needs a shell: fish, bash or zsh";
     if let Some(flag) = flag {
@@ -249,17 +264,27 @@ fn management_mode(verb: &str, args: &[OsString]) -> Result<Mode, Failure> {
     Ok(Mode::Management(command))
 }
 
-/// The forms without ssh-pass options (BR-26 a): help, version and management.
+fn migrate_mode(args: &[OsString]) -> Result<Mode, Failure> {
+    let delete_old = match args {
+        [] => false,
+        [flag] if flag == "--delete-old" => true,
+        _ => return Err(usage_error("migrate takes at most --delete-old")),
+    };
+    Ok(Mode::Migrate { delete_old })
+}
+
+/// The forms without nyckel options (BR-26 a): help, version, management and migration.
 fn standalone_mode(verb: &str, rest: &[OsString]) -> Result<Mode, Failure> {
     match (verb, rest) {
         ("--help" | "-h", []) => Ok(Mode::Help),
         ("--version" | "-V", []) => Ok(Mode::Version),
         ("--help" | "-h" | "--version" | "-V", _) => Err(usage_error("unrecognised arguments")),
+        ("migrate", _) => migrate_mode(rest),
         _ => management_mode(verb, rest),
     }
 }
 
-/// Chooses the mode. `askpass_entry` is the value of `SSH_PASS_ENTRY`, if set.
+/// Chooses the mode. `askpass_entry` is the value of `NYCKEL_ENTRY`, if set.
 /// Diagnostics never echo the arguments, which may be surplus input (E-30).
 pub fn parse(args: &[OsString], askpass_entry: Option<&OsStr>) -> Result<Mode, Failure> {
     if let Some(mode) = askpass_mode(args, askpass_entry) {

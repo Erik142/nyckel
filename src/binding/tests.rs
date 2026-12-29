@@ -206,7 +206,7 @@ fn found(start: &str) -> StartLookup {
 
 #[test]
 fn br50_a_gone_or_restarted_wrapper_has_no_commands() {
-    let table = Table::default().with(10, "scp", 1).with(30, "ssh-pass", 10);
+    let table = Table::default().with(10, "scp", 1).with(30, "nyckel", 10);
 
     assert!(command_of_10(&table, found("100")));
     assert!(command_of_10(&table, StartLookup::Unknown));
@@ -219,8 +219,8 @@ fn br50_an_ssh_on_the_way_to_the_wrapper_or_as_the_wrapper_ends_it() {
     let between = Table::default()
         .with(10, "git", 1)
         .with(20, "ssh", 10)
-        .with(30, "ssh-pass", 20);
-    let wrapper = Table::default().with(10, "ssh", 1).with(30, "ssh-pass", 10);
+        .with(30, "nyckel", 20);
+    let wrapper = Table::default().with(10, "ssh", 1).with(30, "nyckel", 10);
 
     assert!(!command_of_10(&between, found("100")));
     assert!(!command_of_10(&wrapper, found("100")));
@@ -229,8 +229,8 @@ fn br50_an_ssh_on_the_way_to_the_wrapper_or_as_the_wrapper_ends_it() {
 #[test]
 fn br50_an_unreadable_or_unrelated_parent_chain_counts_as_a_command() {
     // 20 is missing from the table, so the walk cannot pass it.
-    let unreadable = Table::default().with(10, "git", 1).with(30, "ssh-pass", 20);
-    let unrelated = Table::default().with(30, "ssh-pass", 1).with(1, "init", 0);
+    let unreadable = Table::default().with(10, "git", 1).with(30, "nyckel", 20);
+    let unrelated = Table::default().with(30, "nyckel", 1).with(1, "init", 0);
 
     assert!(command_of_10(&unreadable, found("100")));
     assert!(command_of_10(&unrelated, found("100")));

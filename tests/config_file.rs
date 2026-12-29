@@ -1,6 +1,7 @@
-//! The config file through the binary: location (SC-120), missing file (SC-115) and the checks
-//! of BR-28 (SC-116). Every exit-10 row also shows that nothing started after the version check:
-//! no `ssh -G`, no connecting ssh, no backend operation, and no canary in stderr.
+//! The config file through the binary: location (SC-120), missing file (SC-115), the checks of
+//! BR-28 (SC-116) and the fallback to the old file (BR-52). Every exit-10 row
+//! also shows that nothing started after the version check: no `ssh -G`, no connecting ssh, no
+//! backend operation, and no canary in stderr.
 #![cfg(feature = "test-backend")]
 
 mod common;
@@ -9,29 +10,43 @@ use std::ffi::CString;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{CANARY, Sandbox, invocations, stderr_of};
+use common::{CANARY, OLD_NAME, Sandbox, invocations, stderr_of, stdout_of};
 
 const RULE: &str = "[[host]]\nmatch = \"admin@h\"\nentry = \"router\"\n";
 
 /// Writes the config file with exactly `mode` (`Sandbox::write_config` always uses 0600).
 fn write_with_mode(sandbox: &Sandbox, content: &[u8], mode: u32) {
-    let path = sandbox.config_path();
+    write_at(&sandbox.config_path(), content, mode);
+}
+
+fn write_at(path: &Path, content: &[u8], mode: u32) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(&path, content).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    fs::write(path, content).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// The config file of the old name, next to the directory of the new one.
+fn old_config_path(sandbox: &Sandbox) -> PathBuf {
+    let new_dir = sandbox.config_path().parent().unwrap().to_owned();
+    new_dir.with_file_name(OLD_NAME).join("config.toml")
 }
 
 fn run_admin(sandbox: &Sandbox) -> Output {
-    sandbox.run(&mut sandbox.ssh_pass(&["admin@h"]))
+    sandbox.run(&mut sandbox.nyckel(&["admin@h"]))
 }
 
 /// SC-116 "Then" for the exit-10 rows. Returns stderr for row-specific checks.
 fn assert_rejected(sandbox: &Sandbox, output: &Output) -> String {
+    assert_rejected_at(&sandbox.config_path(), sandbox, output)
+}
+
+fn assert_rejected_at(path: &Path, sandbox: &Sandbox, output: &Output) -> String {
     let stderr = stderr_of(output);
     assert_eq!(output.status.code(), Some(10), "{stderr}");
-    let prefix = format!("ssh-pass: {}", sandbox.config_path().display());
+    let prefix = format!("nyckel: {}:", path.display());
     assert!(stderr.starts_with(&prefix), "{stderr}");
     assert!(!stderr.contains(CANARY), "{stderr}");
     assert_eq!(invocations(sandbox), ["V"], "only the version check ran");
@@ -61,7 +76,7 @@ fn sc116_a_file_writable_by_group_or_others_is_rejected() {
         let (sandbox, stderr) = rejected_with(RULE.as_bytes(), mode);
 
         let expected = format!(
-            "ssh-pass: {}: writable by group or others\n",
+            "nyckel: {}: writable by group or others\n",
             sandbox.config_path().display()
         );
         assert_eq!(stderr, expected, "{mode:o}");
@@ -128,7 +143,7 @@ fn sc116_a_byte_0xff_in_a_comment_is_not_valid_utf8_on_its_line() {
     let (sandbox, stderr) = rejected_with(&content, 0o600);
 
     let expected = format!("{}:4: not valid UTF-8\n", sandbox.config_path().display());
-    assert_eq!(stderr, format!("ssh-pass: {expected}"));
+    assert_eq!(stderr, format!("nyckel: {expected}"));
 }
 
 #[test]
@@ -236,7 +251,7 @@ fn sc116_a_symbolic_link_to_a_0600_file_is_accepted() {
 }
 
 #[test]
-fn sc116_an_empty_file_has_no_rules_so_ssh_passes_through_without_ssh_g() {
+fn sc116_an_empty_file_has_no_rules_so_the_run_passes_through_without_ssh_g() {
     let sandbox = Sandbox::new();
     write_with_mode(&sandbox, b"", 0o600);
 
@@ -254,20 +269,20 @@ fn sc116_an_empty_file_has_no_rules_so_ssh_passes_through_without_ssh_g() {
 #[test]
 fn sc115_a_missing_file_is_no_config_and_pass_still_works() {
     let sandbox = Sandbox::new();
-    let missing = sandbox.run(&mut sandbox.ssh_pass(&["admin@h"]));
+    let missing = sandbox.run(&mut sandbox.nyckel(&["admin@h"]));
     assert_eq!(missing.status.code(), Some(0), "{}", stderr_of(&missing));
     assert_eq!(stderr_of(&missing), "");
     assert_eq!(invocations(&sandbox), ["V", "connect"]);
     assert_eq!(sandbox.record_list("argv"), ["admin@h"]);
     assert!(!entry_recorded(&sandbox));
 
-    let explicit = sandbox.run(&mut sandbox.ssh_pass(&["--pass", "router", "admin@h"]));
+    let explicit = sandbox.run(&mut sandbox.nyckel(&["--pass", "router", "admin@h"]));
 
     assert_eq!(explicit.status.code(), Some(0), "{}", stderr_of(&explicit));
     assert!(
         sandbox
             .record_list("env")
-            .contains(&"SSH_PASS_ENTRY=router".to_owned())
+            .contains(&"NYCKEL_ENTRY=router".to_owned())
     );
 }
 
@@ -287,9 +302,24 @@ fn sc115_a_symbolic_link_to_a_missing_file_is_no_config() {
         !sandbox
             .record_list("env")
             .iter()
-            .any(|var| var.starts_with("SSH_PASS_ENTRY=")),
-        "SSH_PASS_ENTRY must be absent from the connecting environment"
+            .any(|var| var.starts_with("NYCKEL_ENTRY=")),
+        "NYCKEL_ENTRY must be absent from the connecting environment"
     );
+}
+
+#[test]
+fn sc115_a_directory_that_is_a_link_to_nowhere_is_no_config() {
+    let sandbox = Sandbox::new();
+    let config_path = sandbox.config_path();
+    let dir = config_path.parent().unwrap();
+    fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    symlink(sandbox.home_dir().join("gone"), dir).unwrap();
+
+    let output = run_admin(&sandbox);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    assert_eq!(stderr_of(&output), "");
+    assert_eq!(invocations(&sandbox), ["V", "connect"]);
 }
 
 // ---- SC-120 ----
@@ -297,7 +327,7 @@ fn sc115_a_symbolic_link_to_a_missing_file_is_no_config() {
 fn entry_recorded(sandbox: &Sandbox) -> bool {
     sandbox
         .record_list("env")
-        .contains(&"SSH_PASS_ENTRY=router".to_owned())
+        .contains(&"NYCKEL_ENTRY=router".to_owned())
 }
 
 #[test]
@@ -315,11 +345,11 @@ fn sc120_xdg_config_home_is_used_when_absolute() {
 fn sc120_home_is_used_when_xdg_is_unset_or_relative() {
     for xdg in [None, Some("relative/xdg")] {
         let sandbox = Sandbox::new();
-        let path = sandbox.home_dir().join(".config/ssh-pass/config.toml");
+        let path = sandbox.home_dir().join(".config/nyckel/config.toml");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, RULE).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        let mut cmd = sandbox.ssh_pass(&["admin@h"]);
+        let mut cmd = sandbox.nyckel(&["admin@h"]);
         match xdg {
             Some(value) => cmd.env("XDG_CONFIG_HOME", value),
             None => cmd.env_remove("XDG_CONFIG_HOME"),
@@ -338,10 +368,10 @@ fn sc120_home_is_used_when_xdg_is_unset_or_relative() {
 }
 
 #[test]
-fn sc120_without_any_variable_there_is_no_location_so_ssh_passes_through() {
+fn sc120_without_any_variable_there_is_no_location_so_the_run_passes_through() {
     let sandbox = Sandbox::new();
     sandbox.write_config(RULE);
-    let mut cmd = sandbox.ssh_pass(&["admin@h"]);
+    let mut cmd = sandbox.nyckel(&["admin@h"]);
     cmd.env_remove("XDG_CONFIG_HOME").env_remove("HOME");
 
     let output = sandbox.run(&mut cmd);
@@ -350,4 +380,178 @@ fn sc120_without_any_variable_there_is_no_location_so_ssh_passes_through() {
     assert_eq!(stderr_of(&output), "");
     assert_eq!(invocations(&sandbox), ["V", "connect"]);
     assert!(!entry_recorded(&sandbox));
+}
+
+// ---- BR-52: the config file of the old name ----
+
+/// The `nyckel` directory of an SC-242 row.
+enum NewDir {
+    Missing,
+    Empty,
+    LinkToEmpty,
+}
+
+// SC-242
+#[test]
+fn the_old_config_file_is_read_when_the_new_one_is_missing() {
+    for (label, use_home, new_dir) in [
+        ("XDG_CONFIG_HOME", false, NewDir::Missing),
+        ("HOME", true, NewDir::Missing),
+        ("nyckel directory without config.toml", false, NewDir::Empty),
+        ("link to such a directory", false, NewDir::LinkToEmpty),
+    ] {
+        let sandbox = Sandbox::new();
+        let old = if use_home {
+            let base = sandbox.home_dir().join(".config");
+            base.join(OLD_NAME).join("config.toml")
+        } else {
+            old_config_path(&sandbox)
+        };
+        write_at(&old, RULE.as_bytes(), 0o600);
+        let config_path = sandbox.config_path();
+        let dir = config_path.parent().unwrap();
+        match new_dir {
+            NewDir::Missing => (),
+            NewDir::Empty => fs::create_dir(dir).unwrap(),
+            NewDir::LinkToEmpty => {
+                let target = sandbox.home_dir().join("dotfiles");
+                fs::create_dir(&target).unwrap();
+                symlink(target, dir).unwrap();
+            }
+        }
+        let mut cmd = sandbox.nyckel(&["explain", "admin@h"]);
+        if use_home {
+            cmd.env_remove("XDG_CONFIG_HOME");
+        }
+
+        let output = sandbox.run(&mut cmd);
+
+        let stderr = stderr_of(&output);
+        assert_eq!(output.status.code(), Some(0), "{label}: {stderr}");
+        let rule = format!("rule: {}:1 admin@h", old.display());
+        let stdout = stdout_of(&output);
+        assert!(stdout.lines().any(|line| line == rule), "{label}: {stdout}");
+    }
+}
+
+// SC-243
+#[test]
+fn the_new_config_file_wins_and_the_old_one_is_not_read() {
+    let sandbox = Sandbox::new();
+    write_with_mode(&sandbox, RULE.as_bytes(), 0o600);
+    write_at(&old_config_path(&sandbox), b"unknown = 1\n", 0o600);
+
+    let output = sandbox.run(&mut sandbox.nyckel(&["explain", "admin@h"]));
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    let rule = format!("rule: {}:1 admin@h", sandbox.config_path().display());
+    let stdout = stdout_of(&output);
+    assert!(stdout.lines().any(|line| line == rule), "{stdout}");
+}
+
+// SC-244
+#[test]
+fn an_invalid_new_config_file_does_not_fall_back() {
+    for (label, content, mode, reason) in [
+        ("group-writable", RULE, 0o620, "writable by group or others"),
+        ("unknown key", "unknown = 1\n", 0o600, "unknown key"),
+    ] {
+        let sandbox = Sandbox::new();
+        write_with_mode(&sandbox, content.as_bytes(), mode);
+        write_at(&old_config_path(&sandbox), RULE.as_bytes(), 0o600);
+
+        let stderr = assert_rejected(&sandbox, &run_admin(&sandbox));
+
+        assert!(stderr.contains(reason), "{label}: {stderr}");
+    }
+}
+
+// SC-245
+#[test]
+fn an_invalid_old_config_file_is_an_error() {
+    let sandbox = Sandbox::new();
+    let old = old_config_path(&sandbox);
+    write_at(&old, RULE.as_bytes(), 0o620);
+
+    let stderr = assert_rejected_at(&old, &sandbox, &run_admin(&sandbox));
+
+    assert!(stderr.contains("writable by group or others"), "{stderr}");
+}
+
+// SC-246
+#[test]
+fn without_any_config_file_messages_name_the_new_path() {
+    let sandbox = Sandbox::new();
+
+    let output = sandbox.run(&mut sandbox.nyckel(&["-v", "myhost"]));
+
+    let stderr = stderr_of(&output);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    let line = format!("config: {}: not found", sandbox.config_path().display());
+    assert!(stderr.lines().any(|l| l.ends_with(&line)), "{stderr}");
+    assert_eq!(invocations(&sandbox), ["V", "connect"]);
+}
+
+// SC-274. The link rows without an old file are SC-115.
+#[test]
+fn a_new_config_path_that_is_not_plainly_missing_does_not_fall_back() {
+    // Root searches any directory, so that row would prove nothing.
+    // SAFETY: geteuid cannot fail and takes no arguments.
+    assert_ne!(unsafe { libc::geteuid() }, 0, "needs a non-root user");
+    for row in [
+        "link to a missing file",
+        "directory link to nowhere",
+        "unsearchable",
+        "regular file",
+    ] {
+        let sandbox = Sandbox::new();
+        write_at(&old_config_path(&sandbox), RULE.as_bytes(), 0o600);
+        let path = sandbox.config_path();
+        let dir = path.parent().unwrap();
+        match row {
+            "link to a missing file" => {
+                fs::create_dir(dir).unwrap();
+                symlink(sandbox.home_dir().join("gone.toml"), &path).unwrap();
+            }
+            "directory link to nowhere" => {
+                symlink(sandbox.home_dir().join("gone"), dir).unwrap();
+            }
+            "unsearchable" => {
+                fs::create_dir(dir).unwrap();
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            _ => fs::write(dir, "").unwrap(),
+        }
+
+        let output = run_admin(&sandbox);
+
+        if row == "unsearchable" {
+            // The sandbox is searched for canaries and removed at the end.
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let stderr = assert_rejected(&sandbox, &output);
+        assert!(stderr.contains(": cannot read: "), "{row}: {stderr}");
+    }
+}
+
+// BR-52: every message names the file that was read. SC-242 covers the report.
+#[test]
+fn debug_lines_and_errors_name_the_old_config_file_when_it_was_read() {
+    let sandbox = Sandbox::new();
+    let old = old_config_path(&sandbox);
+    let other = "[[host]]\nmatch = \"admin@h\"\nentry = \"other\"\n";
+    write_at(&old, other.as_bytes(), 0o600);
+
+    let output = sandbox.run(&mut sandbox.nyckel(&["-v", "--pass", "router", "--", "git"]));
+
+    let stderr = stderr_of(&output);
+    assert_eq!(output.status.code(), Some(9), "{stderr}");
+    let shown = old.display();
+    let config_line = format!("config: {shown}: 1 rules, no default");
+    assert!(
+        stderr.lines().any(|l| l.ends_with(&config_line)),
+        "{stderr}"
+    );
+    let error = format!("nyckel: entry 'router' is bound to no host in {shown}\n");
+    assert!(stderr.ends_with(&error), "{stderr}");
 }

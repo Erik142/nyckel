@@ -13,7 +13,7 @@ mod support;
 
 use std::os::unix::process::CommandExt;
 
-use common::{CANARY, CHAIN_EXE, FAKE_SSH_EXE, Sandbox, ssh_pass_exe, stderr_of};
+use common::{CANARY, CHAIN_EXE, FAKE_SSH_EXE, Sandbox, nyckel_exe, stderr_of};
 use support::{
     ORIG_ANSWER, PASSWORD_PROMPT, askpass_env, generic, record_names, self_bound, wrapper,
 };
@@ -91,10 +91,7 @@ fn nested_wrapper_with_its_own_entry_releases_each_hops_secret() {
     sandbox.catch_all_config("jumppw");
     sandbox.install_script(
         "proxy",
-        &format!(
-            "exec '{}' --pass jumppw -- ssh \"$@\" jump@j",
-            ssh_pass_exe()
-        ),
+        &format!("exec '{}' --pass jumppw -- ssh \"$@\" jump@j", nyckel_exe()),
     );
     let mut cmd = wrapper(&sandbox, "router", PASSWORD_PROMPT);
     cmd.env("FAKE_SSH_CHILD", sandbox.bin_dir().join("proxy"))
@@ -132,8 +129,8 @@ fn wrapper_variables_that_are_missing_or_invalid_leave_the_prompt_to_the_operato
         let mut cmd = self_bound(&sandbox, "ssh", PASSWORD_PROMPT);
         cmd.env("FAKE_SSH_SELF_BIND", "0");
         if let Some(pid) = pid {
-            cmd.env("SSH_PASS_WRAPPER_PID", pid)
-                .env("SSH_PASS_WRAPPER_START", "1");
+            cmd.env("NYCKEL_WRAPPER_PID", pid)
+                .env("NYCKEL_WRAPPER_START", "1");
         }
 
         run_ok(&sandbox, &mut cmd);
@@ -150,7 +147,7 @@ fn wrapper_start_time_that_does_not_match_means_a_reused_pid_and_is_delegated() 
     let mut cmd = sandbox.command("/bin/sh");
     cmd.args([
         "-c",
-        r#"SSH_PASS_WRAPPER_PID=$$ SSH_PASS_WRAPPER_START=1.999999 exec "$0" admin@10.0.0.1"#,
+        r#"NYCKEL_WRAPPER_PID=$$ NYCKEL_WRAPPER_START=1.999999 exec "$0" admin@10.0.0.1"#,
     ])
     .arg(sandbox.bin_dir().join("ssh"));
     askpass_env(&sandbox, &mut cmd, PASSWORD_PROMPT);

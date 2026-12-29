@@ -1,4 +1,4 @@
-//! Zeroizing secret buffer (FR-47). Every secret held by ssh-pass's own code lives in this type.
+//! Zeroizing secret buffer (FR-47). Every secret held by nyckel's own code lives in this type.
 
 use zeroize::Zeroize;
 

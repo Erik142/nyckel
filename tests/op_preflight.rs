@@ -33,10 +33,10 @@ fn the_wrapper_runs_op_version_once_and_reads_nothing() {
     );
     let env = sandbox.record_list("env");
     assert!(
-        env.contains(&format!("SSH_PASS_ENTRY={REFERENCE}")),
+        env.contains(&format!("NYCKEL_ENTRY={REFERENCE}")),
         "{env:?}"
     );
-    assert!(!env.iter().any(|v| v.starts_with("SSH_PASS_BINDING=")));
+    assert!(!env.iter().any(|v| v.starts_with("NYCKEL_BINDING=")));
     assert_eq!(sandbox.op_invocations(), ["version"]);
     assert_eq!(sandbox.op_record_list("argv_version"), ["--version"]);
     assert_eq!(
@@ -78,7 +78,7 @@ fn a_native_entry_does_not_look_up_op() {
     let sandbox = Sandbox::new();
     sandbox.remove_op();
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["--pass", "router", "h"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["--pass", "router", "h"]));
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     assert!(target_started(&sandbox));
@@ -90,7 +90,7 @@ fn a_native_entry_does_not_look_up_op() {
 fn dry_run_looks_op_up_without_starting_it() {
     let sandbox = Sandbox::new();
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["--dry-run", "--pass", REFERENCE, "h"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["--dry-run", "--pass", REFERENCE, "h"]));
 
     assert_eq!(sandbox.op_invocations(), Vec::<String>::new());
     assert!(!target_started(&sandbox));
@@ -117,13 +117,13 @@ fn assert_row(row: &Row) {
          [[host]]\nmatch = \"root@h\"\nentry = \"router\"\n"
     ));
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&[dest]));
+    let output = sandbox.run(&mut sandbox.nyckel(&[dest]));
 
     let stderr = stderr_of(&output);
     assert_eq!(output.status.code(), Some(0), "{dest}: {stderr}");
     let env = sandbox.record_list("env");
-    assert!(env.contains(&format!("SSH_PASS_ENTRY={entry}")), "{dest}");
-    let binding = env.iter().find_map(|v| v.strip_prefix("SSH_PASS_BINDING="));
+    assert!(env.contains(&format!("NYCKEL_ENTRY={entry}")), "{dest}");
+    let binding = env.iter().find_map(|v| v.strip_prefix("NYCKEL_BINDING="));
     assert_eq!(binding, row.binding, "{dest}");
     let versions = vec!["version"; row.versions];
     assert_eq!(sandbox.op_invocations(), versions, "{dest}");
@@ -183,17 +183,17 @@ fn the_wrapper_started_run_releases_the_field_after_the_version_check() {
 
 // SC-204, E-81, A-77: a handled signal while `op --version` runs
 #[test]
-fn sigterm_during_op_version_ends_ssh_pass_and_leaves_the_child() {
+fn sigterm_during_op_version_ends_nyckel_and_leaves_the_child() {
     signal_during_op_version(libc::SIGTERM);
 }
 
 #[test]
-fn sigquit_during_op_version_ends_ssh_pass_and_leaves_the_child() {
+fn sigquit_during_op_version_ends_nyckel_and_leaves_the_child() {
     signal_during_op_version(libc::SIGQUIT);
 }
 
 #[test]
-fn sigint_during_op_version_ends_ssh_pass_and_leaves_the_child() {
+fn sigint_during_op_version_ends_nyckel_and_leaves_the_child() {
     signal_during_op_version(libc::SIGINT);
 }
 
@@ -204,7 +204,7 @@ fn signal_during_op_version(signal: libc::c_int) {
     // limit is 5 s, too short for a loaded host, so it is raised.
     let go = sandbox.home_dir().join("go");
     cmd.env("FAKE_OP_VERSION_WAIT", &go)
-        .env("SSH_PASS_TEST_OP_VERSION_TIMEOUT_MS", "60000")
+        .env("NYCKEL_TEST_OP_VERSION_TIMEOUT_MS", "60000")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -217,15 +217,15 @@ fn signal_during_op_version(signal: libc::c_int) {
             Ok(())
         });
     }
-    let mut ssh_pass = guarded(&mut cmd).spawn().expect("start ssh-pass");
+    let mut nyckel = guarded(&mut cmd).spawn().expect("start nyckel");
     let records = sandbox.op_records_dir();
     wait_until("the op --version child", || {
         records.join("open_fds_version").exists()
     });
 
     // SAFETY: kill takes a PID and a signal number; no memory is involved.
-    let sent = unsafe { libc::kill(ssh_pass.id() as libc::pid_t, signal) };
-    let status = wait_bounded(&mut ssh_pass);
+    let sent = unsafe { libc::kill(nyckel.id() as libc::pid_t, signal) };
+    let status = wait_bounded(&mut nyckel);
 
     assert_eq!(sent, 0);
     // Checked first, so that a missed window reads as "target started" rather than a bare status.
@@ -235,7 +235,7 @@ fn signal_during_op_version(signal: libc::c_int) {
     );
     assert_eq!(status.signal(), Some(signal), "signal {signal}: {status:?}");
     assert_eq!(sandbox.op_invocations(), ["version"], "signal {signal}");
-    // The child has outlived ssh-pass; now it ends by itself and records that it wrote.
+    // The child has outlived nyckel; now it ends by itself and records that it wrote.
     assert!(!records.join("version_end").exists(), "signal {signal}");
     std::fs::write(&go, "").expect("let the op --version child go on");
     wait_until("the op --version child to end by itself", || {
@@ -246,12 +246,12 @@ fn signal_during_op_version(signal: libc::c_int) {
 fn wait_bounded(child: &mut std::process::Child) -> std::process::ExitStatus {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        if let Some(status) = child.try_wait().expect("wait for ssh-pass") {
+        if let Some(status) = child.try_wait().expect("wait for nyckel") {
             return status;
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
-            panic!("ssh-pass did not end after the signal");
+            panic!("nyckel did not end after the signal");
         }
         std::thread::sleep(Duration::from_millis(10));
     }

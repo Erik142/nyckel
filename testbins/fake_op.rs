@@ -353,7 +353,7 @@ fn version(dir: &Path) -> Result<(), String> {
     if !env_flag("FAKE_OP_VERSION_NO_LF") {
         text.push('\n');
     }
-    // A reader that has gone (a killed ssh-pass, SC-204) is no error: the process still ends
+    // A reader that has gone (a killed nyckel, SC-204) is no error: the process still ends
     // by itself and records that it did.
     let mut stdout = std::io::stdout();
     let _ = stdout

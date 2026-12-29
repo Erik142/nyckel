@@ -1,16 +1,21 @@
 # Configuration
 
-ssh-pass reads one TOML file. It maps hosts to entry names and never holds a password.
+nyckel reads one TOML file. It maps hosts to entry names and never holds a password.
 
 ## Location
 
-`$XDG_CONFIG_HOME/ssh-pass/config.toml` if `XDG_CONFIG_HOME` is an absolute path, else
-`~/.config/ssh-pass/config.toml`. This is the same on macOS and Linux.
+`$XDG_CONFIG_HOME/nyckel/config.toml` if `XDG_CONFIG_HOME` is an absolute path, else
+`~/.config/nyckel/config.toml`. This is the same on macOS and Linux.
 
-Without a file, ssh-pass has no rules, and `ssh-pass user@host` behaves like `ssh user@host`.
+If nothing exists at that path, nyckel reads the file of its old name from the same base directory, for
+example `~/.config/ssh-pass/config.toml`. It never merges the two. If something is at the new path, even a
+file that fails the checks below or a symbolic link to nothing, the old file is not read. Messages and
+`explain` name the file that was read.
+
+Without a file, nyckel has no rules, and `nyckel user@host` behaves like `ssh user@host`.
 
 The file must be a regular file (a symbolic link to one is fine) that belongs to you or root, that
-group and others cannot write, and that is at most 64 KiB large. Otherwise ssh-pass stops with
+group and others cannot write, and that is at most 64 KiB large. Otherwise nyckel stops with
 [exit status](command-line.md#exit-status) 10.
 
 ## Example
@@ -44,13 +49,13 @@ Any other key is an error, so a typing mistake cannot switch a rule off without 
 
 ## Which rule applies
 
-ssh-pass compares `match` with the `user@hostname` that `ssh -G` prints for your arguments. That is the
+nyckel compares `match` with the `user@hostname` that `ssh -G` prints for your arguments. That is the
 result **after** your OpenSSH configuration: with `HostName 192.0.2.10` in the `Host` block of `nas`,
-`ssh-pass nas` is compared as `192.0.2.10`, not as `nas`.
+`nyckel nas` is compared as `192.0.2.10`, not as `nas`.
 
 The first rule that matches wins, from top to bottom. Put exact hosts above patterns.
 
-`ssh-pass explain <ssh arguments>` prints the destination, the rule with its line number, and the
+`nyckel explain <ssh arguments>` prints the destination, the rule with its line number, and the
 entry.
 
 ## Patterns
@@ -97,20 +102,20 @@ default = "lab/shared"
 ```
 
 `default` must stand above the first `[[host]]`. Below it, TOML reads it as a key of that rule, and
-ssh-pass reports `unknown key`.
+nyckel reports `unknown key`.
 
 > [!CAUTION]
-> With a `default`, ssh-pass answers the password prompt of **every** server that no rule matches, and
+> With a `default`, nyckel answers the password prompt of **every** server that no rule matches, and
 > without the host check. With the [shell setup](shell-setup.md) this includes hosts that `git` takes
 > from a submodule URL. Leave it out unless you need it. Generic mode does not use it.
 
 ## Errors
 
-A file with a mistake stops ssh-pass before it connects. The message has the file, the line and the
-reason; it has no line when ssh-pass refuses the whole file. Only `ssh-pass --pass <entry> user@host` does not read the file.
+A file with a mistake stops nyckel before it connects. The message has the file, the line and the
+reason; it has no line when nyckel refuses the whole file. Only `nyckel --pass <entry> user@host` does not read the file.
 
 ```text
-ssh-pass: /home/you/.config/ssh-pass/config.toml:2: 'match' has host bits set beyond the prefix length
+nyckel: /home/you/.config/nyckel/config.toml:2: 'match' has host bits set beyond the prefix length
 ```
 
 [Troubleshooting](troubleshooting.md#the-configuration-file) lists the reasons.

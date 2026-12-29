@@ -51,7 +51,7 @@ fn sc113_the_first_matching_rule_then_the_default_selects_the_entry() {
         let sandbox = Sandbox::new();
         sandbox.write_config(SC113_CONFIG);
         store_with(&sandbox, &ENTRIES);
-        let mut cmd = sandbox.ssh_pass(&["t"]);
+        let mut cmd = sandbox.nyckel(&["t"]);
         cmd.env("FAKE_SSH_G_TABLE", format!("t\t{user}\t{hostname}"));
 
         let output = sandbox.run(&mut cmd);
@@ -60,7 +60,7 @@ fn sc113_the_first_matching_rule_then_the_default_selects_the_entry() {
         assert_eq!(output.status.code(), Some(0), "{case}");
         let env = sandbox.record_list("env");
         assert!(
-            env.contains(&format!("SSH_PASS_ENTRY={entry}")),
+            env.contains(&format!("NYCKEL_ENTRY={entry}")),
             "{case}: {env:?}"
         );
         let store = sandbox.fake_store();
@@ -79,7 +79,7 @@ fn sc114_no_rule_and_no_default_passes_through_and_touches_nothing() {
         let sandbox = Sandbox::new();
         sandbox.write_config("[[host]]\nmatch = \"nobody@nowhere\"\nentry = \"router\"\n");
 
-        let output = sandbox.run(&mut sandbox.ssh_pass(args));
+        let output = sandbox.run(&mut sandbox.nyckel(args));
 
         assert_eq!(output.status.code(), Some(0), "{args:?}");
         assert_eq!(stderr_of(&output), "", "{args:?}");
@@ -89,7 +89,7 @@ fn sc114_no_rule_and_no_default_passes_through_and_touches_nothing() {
         assert_eq!(sandbox.record_list("argv_G"), resolution, "{args:?}");
         assert_eq!(sandbox.record_list("argv"), args, "{args:?}");
         let env = sandbox.record_list("env");
-        for name in ["SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "SSH_PASS_ENTRY"] {
+        for name in ["SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "NYCKEL_ENTRY"] {
             assert!(
                 !env.iter().any(|line| line.starts_with(&format!("{name}="))),
                 "{args:?}: {name} in {env:?}"
@@ -102,11 +102,11 @@ fn sc114_no_rule_and_no_default_passes_through_and_touches_nothing() {
 #[test]
 fn sc114_a_missing_file_and_a_missing_location_pass_through_without_ssh_g() {
     let sandbox = Sandbox::new();
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["admin@h"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["admin@h"]));
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(stderr_of(&output), "");
 
-    let mut cmd = sandbox.ssh_pass(&["admin@h"]);
+    let mut cmd = sandbox.nyckel(&["admin@h"]);
     cmd.env_remove("XDG_CONFIG_HOME").env_remove("HOME");
     let output = sandbox.run(&mut cmd);
     assert_eq!(output.status.code(), Some(0));
@@ -120,12 +120,12 @@ fn sc118_pass_never_reads_the_config_and_runs_no_ssh_g() {
     let sandbox = Sandbox::new();
     sandbox.write_config_mode("this is = = not toml", 0o666);
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["--pass", "router", "admin@h"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["--pass", "router", "admin@h"]));
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     assert_eq!(invocations(&sandbox), ["V", "connect"]);
     let env = sandbox.record_list("env");
-    assert!(env.contains(&"SSH_PASS_ENTRY=router".to_owned()), "{env:?}");
+    assert!(env.contains(&"NYCKEL_ENTRY=router".to_owned()), "{env:?}");
 }
 
 // SC-119
@@ -136,11 +136,11 @@ fn sc119_an_explicit_entry_wins_over_the_rule_and_the_default() {
         .write_config("default = \"fallback\"\n[[host]]\nmatch = \"admin@h\"\nentry = \"lan\"\n");
     store_with(&sandbox, &["router", "lan", "fallback"]);
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["--pass", "router", "admin@h"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["--pass", "router", "admin@h"]));
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     let env = sandbox.record_list("env");
-    assert!(env.contains(&"SSH_PASS_ENTRY=router".to_owned()), "{env:?}");
+    assert!(env.contains(&"NYCKEL_ENTRY=router".to_owned()), "{env:?}");
     let store = sandbox.fake_store();
     assert_eq!(store.count("exists", "router"), 1);
     assert_eq!(store.count("exists", "lan"), 0);
@@ -160,7 +160,7 @@ fn sc123_the_default_entry_is_the_only_one_tried_and_carries_no_binding() {
         .entry("router", "pw")
         .entry("other", "pw")
         .save();
-    let mut cmd = sandbox.ssh_pass(&["admin@h"]);
+    let mut cmd = sandbox.nyckel(&["admin@h"]);
     cmd.env("FAKE_SSH_PROMPT", "admin@h's password: ")
         .env("FAKE_SSH_EXIT", "255");
 
@@ -173,7 +173,7 @@ fn sc123_the_default_entry_is_the_only_one_tried_and_carries_no_binding() {
     assert_eq!(store.count("read", "other"), 0);
     let env = sandbox.record_list("env");
     assert!(
-        env.iter().all(|v| !v.starts_with("SSH_PASS_BINDING=")),
+        env.iter().all(|v| !v.starts_with("NYCKEL_BINDING=")),
         "{env:?}"
     );
     let g_runs = invocations(&sandbox).iter().filter(|l| *l == "G").count();
@@ -190,12 +190,12 @@ fn e09_a_selected_entry_that_does_not_exist_is_exit_3_naming_it() {
         let sandbox = Sandbox::new();
         sandbox.write_config(config);
 
-        let output = sandbox.run(&mut sandbox.ssh_pass(&["admin@h"]));
+        let output = sandbox.run(&mut sandbox.nyckel(&["admin@h"]));
 
         assert_eq!(output.status.code(), Some(3), "{entry}");
         assert_eq!(
             stderr_of(&output),
-            format!("ssh-pass: entry '{entry}' not found\n")
+            format!("nyckel: entry '{entry}' not found\n")
         );
         assert_eq!(invocations(&sandbox), ["V", "G"], "{entry}: not started");
     }

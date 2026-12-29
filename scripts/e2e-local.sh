@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Release checklist step (NFR-12): run the end-to-end scenarios SC-78 to SC-83 with the local
 # OpenSSH client (on the macOS development machine: the 10.6p1 that ships with the OS) against
-# the E2E sshd container. Needs Docker running. ssh-pass uses the fake backend, never the
+# the E2E sshd container. Needs Docker running. nyckel uses the fake backend, never the
 # Keychain.
 #
 #   scripts/e2e-local.sh            start the container, run, stop the container
@@ -22,7 +22,7 @@ e2e/run.sh up >/dev/null
 eval "$(e2e/run.sh env)"
 e2e/run.sh reset-logs
 
-export SSH_PASS_E2E=1
+export NYCKEL_E2E=1
 if ! cargo test --features test-backend --test e2e -- --ignored --test-threads=1 \
     sc_78 sc_79 sc_80 sc_81 sc_82 sc_83 sc_202; then
     echo "e2e-local.sh: failed; sshd logs follow" >&2

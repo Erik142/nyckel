@@ -150,7 +150,7 @@ fn password_after_planting(plant: impl FnOnce(&Path, &str) + Send + 'static) -> 
     );
     let prompts = format!("Enter passphrase for key '/k': \n{PASSWORD_PROMPT}");
     let mut cmd = self_bound(&sandbox, "ssh", &prompts);
-    cmd.env("SSH_PASS_ORIG_ASKPASS", sandbox.bin_dir().join("orig-wait"))
+    cmd.env("NYCKEL_ORIG_ASKPASS", sandbox.bin_dir().join("orig-wait"))
         .env("GO", &go);
     let (records_dir, process_dir) = (sandbox.release_record_dir(), sandbox.records_dir());
     // `ancestors` is the last file fake-ssh records before it starts asking.

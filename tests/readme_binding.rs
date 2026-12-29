@@ -3,23 +3,23 @@
 //! only". The README links to the page.
 
 /// BR-37 of REQS.md, copied verbatim; change it only together with the spec.
-const BR_37_SECTION: &str = r#"## Mapping mode (`ssh-pass user@host`)
+const BR_37_SECTION: &str = r#"## Mapping mode (`nyckel user@host`)
 
-`ssh-pass [ssh arguments]` picks the password entry from the `[[host]]` rules in `config.toml`:
+`nyckel [ssh arguments]` picks the password entry from the `[[host]]` rules in `config.toml`:
 the first rule that matches the `user@hostname` that `ssh -G` resolves from the arguments, or else
-the `default` entry. When there is neither, ssh-pass runs `ssh` with your arguments and your
+the `default` entry. When there is neither, nyckel runs `ssh` with your arguments and your
 environment unchanged and reads no password: `ssh` then uses your keys, your agent or its own
-password prompt, as it does without ssh-pass. `ssh-pass explain <ssh arguments>` shows which rule
-applies. To use ssh-pass for every `ssh` command, define a shell function that passes `--ssh`,
+password prompt, as it does without nyckel. `nyckel explain <ssh arguments>` shows which rule
+applies. To use nyckel for every `ssh` command, define a shell function that passes `--ssh`,
 for example in fish:
 
-    function ssh; ssh-pass --ssh $argv; end
+    function ssh; nyckel --ssh $argv; end
 
-ssh-pass reads none of the arguments after `--ssh`, so `ssh -v host`, `ssh -V` and a host named
+nyckel reads none of the arguments after `--ssh`, so `ssh -v host`, `ssh -V` and a host named
 `ls` reach `ssh` unchanged. Without `--ssh`, a first argument such as `-v`, `-V`, `ls`, `rm` or
-`explain` is an ssh-pass option or command.
+`explain` is a nyckel option or command.
 
-Through the function, ssh-pass stops with its own exit status instead of running `ssh` in these
+Through the function, nyckel stops with its own exit status instead of running `ssh` in these
 cases: 6 when `ssh` is not OpenSSH 8.4 or later, 10 when `config.toml` is invalid, and 11 when
 `config.toml` has a rule or a `default` and `ssh -G` fails, for example for `ssh -h` or
 `ssh -p 22` without a host, or when `Match exec` or hostname canonicalisation takes longer than 5 s.
@@ -32,18 +32,18 @@ IPv6 in lowercase with `::` (`2001:db8:5::7`). An IPv6 address with a zone, such
 
 ## Generic mode (`--`): bound to hosts
 
-`ssh-pass --pass <entry> -- <command> ...` runs any command that starts OpenSSH `ssh`, for example
+`nyckel --pass <entry> -- <command> ...` runs any command that starts OpenSSH `ssh`, for example
 `git` over SSH, `scp`, or a script that calls `ssh` several times. An `ssh` process that the
 command starts gets the password of `<entry>` only if the first `[[host]]` rule in `config.toml`
 that matches its destination names `<entry>`. The destination is the `user@hostname` that
 `ssh -G` resolves from that process's own arguments, not the host named in the password prompt.
 Any other `ssh` process does not get the password; its prompt goes to your original
-`SSH_ASKPASS` or to the terminal. When ssh-pass checks a destination and it is not bound, or
-cannot be determined, ssh-pass prints a line that says so. The `ssh` processes that `ProxyJump`
-or `ProxyCommand` starts for a hop never get the password, and ssh-pass prints no line for them.
-ssh-pass refuses to start (exit 9) when no rule names `<entry>`. The `default` entry is not used
+`SSH_ASKPASS` or to the terminal. When nyckel checks a destination and it is not bound, or
+cannot be determined, nyckel prints a line that says so. The `ssh` processes that `ProxyJump`
+or `ProxyCommand` starts for a hop never get the password, and nyckel prints no line for them.
+nyckel refuses to start (exit 9) when no rule names `<entry>`. The `default` entry is not used
 in generic mode; add a rule with `match = "*"` to bind an entry to every host that no earlier rule
-matches. `ssh-pass user@host` without `--pass` checks the destination of its `ssh` process in the
+matches. `nyckel user@host` without `--pass` checks the destination of its `ssh` process in the
 same way when a rule, not `default`, selected the entry; if that rule is `match = "*"`, every host
 that no earlier rule matches passes the check.
 
@@ -57,7 +57,7 @@ and addresses that `ssh -G` prints, not the machines behind them, and relies on 
 check: keep `known_hosts` filled and do not set `StrictHostKeyChecking` to `no` or `accept-new`.
 It does not notice an OpenSSH configuration whose `ProxyCommand`, `ProxyJump` or `Match exec`
 sends a bound name to another machine. It does not protect against other programs that run under
-your user account: they can change the configuration or start `ssh` with ssh-pass themselves.
+your user account: they can change the configuration or start `ssh` with nyckel themselves.
 "#;
 
 const OLD_HEADING: &str = "Generic mode (`--`): trusted commands only";
@@ -85,7 +85,7 @@ fn usage_page_contains_the_br_37_section_exactly() {
 
 #[test]
 fn readme_links_to_the_page_with_the_br_37_section() {
-    let link = "](https://github.com/Erik142/ssh-pass/blob/main/docs/usage.md)";
+    let link = "](https://github.com/Erik142/nyckel/blob/main/docs/usage.md)";
 
     assert!(document("README.md").contains(link));
 }

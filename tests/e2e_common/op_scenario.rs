@@ -9,7 +9,7 @@ use crate::common::{CANARY, stderr_of};
 const REFERENCE: &str = "op://E2E/admin/password";
 
 #[test]
-#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+#[ignore = "needs the E2E sshd container: NYCKEL_E2E=1 and `e2e/run.sh up`"]
 fn sc_202_a_1password_entry_logs_in_once_through_the_fake_op() {
     let env = E2eEnv::require();
     let world = World::new(&env);

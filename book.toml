@@ -1,6 +1,6 @@
 # Documentation site (mdBook). Build: `mdbook build`, preview: `mdbook serve --open`.
 [book]
-title = "ssh-pass"
+title = "nyckel"
 description = "Log in to password-only SSH hosts with passwords from your keychain or 1Password"
 language = "en"
 # Markdown files in docs/ that SUMMARY.md does not list, such as docs/decisions, are not published.
@@ -12,6 +12,6 @@ build-dir = "target/book"
 create-missing = false
 
 [output.html]
-site-url = "/ssh-pass/"
-git-repository-url = "https://github.com/Erik142/ssh-pass"
-edit-url-template = "https://github.com/Erik142/ssh-pass/edit/main/{path}"
+site-url = "/nyckel/"
+git-repository-url = "https://github.com/Erik142/nyckel"
+edit-url-template = "https://github.com/Erik142/nyckel/edit/main/{path}"

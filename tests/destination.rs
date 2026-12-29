@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use common::{Sandbox, invocations, stderr_of};
 
 const ROUTER_RULE: &str = "[[host]]\nmatch = \"admin@h\"\nentry = \"router\"\n";
-const PREFIX: &str = "ssh-pass: cannot resolve the destination with ssh -G: ";
+const PREFIX: &str = "nyckel: cannot resolve the destination with ssh -G: ";
 
 /// Whether a process started from this sandbox's `bin/` still runs.
 fn sandbox_process_runs(sandbox: &Sandbox) -> bool {
@@ -44,7 +44,7 @@ fn sc121_every_failure_is_exit_11_with_its_cause_and_no_connection() {
     for (knobs, cause) in rows {
         let sandbox = Sandbox::new();
         sandbox.write_config(ROUTER_RULE);
-        let mut cmd = sandbox.ssh_pass(&["admin@h"]);
+        let mut cmd = sandbox.nyckel(&["admin@h"]);
         cmd.envs(knobs.iter().copied());
 
         let output = sandbox.run(&mut cmd);
@@ -62,7 +62,7 @@ fn sc121_every_failure_is_exit_11_with_its_cause_and_no_connection() {
 fn sc121_a_child_that_sleeps_past_5_s_is_killed_and_the_run_ends_at_the_5_s_deadline() {
     let sandbox = Sandbox::new();
     sandbox.write_config(ROUTER_RULE);
-    let mut cmd = sandbox.ssh_pass(&["admin@h"]);
+    let mut cmd = sandbox.nyckel(&["admin@h"]);
     cmd.env("FAKE_SSH_G_SLEEP_MS", "30000");
     Sandbox::use_standard_limits(&mut cmd);
     let started = Instant::now();
@@ -86,7 +86,7 @@ fn sc121_a_child_that_sleeps_past_5_s_is_killed_and_the_run_ends_at_the_5_s_dead
 fn a_cause_with_a_control_character_is_shown_in_display_form() {
     let sandbox = Sandbox::new();
     sandbox.write_config(ROUTER_RULE);
-    let mut cmd = sandbox.ssh_pass(&["admin@h"]);
+    let mut cmd = sandbox.nyckel(&["admin@h"]);
     cmd.env("FAKE_SSH_G_EXIT", "255")
         .env("FAKE_SSH_G_STDERR", "bad\u{1b}[2Joption\n");
 
@@ -101,7 +101,7 @@ fn a_cause_with_a_control_character_is_shown_in_display_form() {
 fn sc122_the_g_child_reads_the_null_device_and_its_output_stays_private() {
     let sandbox = Sandbox::new();
     sandbox.write_config(ROUTER_RULE);
-    let mut cmd = sandbox.ssh_pass(&["admin@h"]);
+    let mut cmd = sandbox.nyckel(&["admin@h"]);
     cmd.env("FAKE_SSH_G_MARKER", "1");
 
     let output = sandbox.run(&mut cmd);

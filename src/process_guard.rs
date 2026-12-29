@@ -1,6 +1,6 @@
 //! Process-level protection for secrets: core-dump limit (FR-48) and the signal guard
 //! (FR-70 to FR-72). On SIGINT, SIGTERM, SIGHUP or SIGQUIT the guard zeroes every live `ProtectedLine`,
-//! restores a changed terminal echo state, writes one `ssh-pass: ` stderr line and exits with
+//! restores a changed terminal echo state, writes one `nyckel: ` stderr line and exits with
 //! 128 plus the signal number, without writing to stdout.
 //!
 //! The handler may only call async-signal-safe functions, so everything it needs lives in
@@ -96,7 +96,7 @@ impl ProtectedLine {
     /// Allocates and registers the buffer.
     ///
     /// # Errors
-    /// When `SLOTS` lines are already live. No flow of ssh-pass needs more than two (the two
+    /// When `SLOTS` lines are already live. No flow of nyckel needs more than two (the two
     /// answers of `add`/`set`), so this only happens under heavy parallel tests.
     pub fn new() -> io::Result<Self> {
         let mut bytes = Box::new([0u8; LINE_CAPACITY]);
@@ -298,7 +298,7 @@ impl Drop for SignalGuard {
 
 /// Installs `on_signal` for `signal` and returns the old action, or `None` when the signal was
 /// ignored and is left that way. The old action is read first, so the handler is never in place
-/// for an ignored signal, not even for a moment. Nothing else in ssh-pass changes these
+/// for an ignored signal, not even for a moment. Nothing else in nyckel changes these
 /// dispositions, so the action cannot change between the two calls.
 fn replace_handler(signal: libc::c_int) -> io::Result<Option<libc::sigaction>> {
     // SAFETY: all-zero is a valid `sigaction` to receive the old action.
@@ -426,10 +426,10 @@ fn restore_echo() {
 /// Async-signal-safe: one `write` of a static text to stderr; a failed write is ignored.
 fn write_notice(signal: libc::c_int) {
     let text: &[u8] = match signal {
-        libc::SIGHUP => b"ssh-pass: terminated by SIGHUP\n",
-        libc::SIGINT => b"ssh-pass: interrupted by SIGINT\n",
-        libc::SIGQUIT => b"ssh-pass: terminated by SIGQUIT\n",
-        _ => b"ssh-pass: terminated by SIGTERM\n",
+        libc::SIGHUP => b"nyckel: terminated by SIGHUP\n",
+        libc::SIGINT => b"nyckel: interrupted by SIGINT\n",
+        libc::SIGQUIT => b"nyckel: terminated by SIGQUIT\n",
+        _ => b"nyckel: terminated by SIGTERM\n",
     };
     // SAFETY: `text` is valid for `text.len()` bytes.
     unsafe { libc::write(libc::STDERR_FILENO, text.as_ptr().cast(), text.len()) };

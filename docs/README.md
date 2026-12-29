@@ -1,6 +1,6 @@
-# ssh-pass
+# nyckel
 
-ssh-pass logs in to SSH hosts that accept only a password. It takes the password from the macOS
+nyckel logs in to SSH hosts that accept only a password. It takes the password from the macOS
 Keychain, the Linux Secret Service or 1Password and hands it to OpenSSH through `SSH_ASKPASS`, the
 interface that OpenSSH has for this.
 
@@ -13,7 +13,7 @@ works, use a key.
 
 - **Picks the password by host.** Rules in one file map hosts to entry names. The file holds no
   passwords.
-- **Leaves every other host alone.** For a host without a rule, ssh-pass runs plain `ssh` with your
+- **Leaves every other host alone.** For a host without a rule, nyckel runs plain `ssh` with your
   keys, your agent and its own prompt, unless you set a [`default`](configuration.md#the-default-entry)
   entry.
 - **Works with your tools.** One line of [shell setup](shell-setup.md) covers `ssh`, `scp`, `sftp`,
@@ -21,15 +21,15 @@ works, use a key.
 - **Checks the host before it answers.** An `ssh` process gets a password only if a rule binds the
   password to the host that this process connects to. The exceptions are entries that you name with
   `--pass` for one `ssh` run, and the `default` entry.
-- **Tries once.** ssh-pass never answers twice for the same connection, so a wrong password costs one
+- **Tries once.** nyckel never answers twice for the same connection, so a wrong password costs one
   attempt and not three.
 
 ## How it works
 
-1. You run `ssh-pass user@host`, or `ssh` through the shell setup.
-2. ssh-pass asks `ssh -G` which user and host name your arguments mean, and looks for a rule.
+1. You run `nyckel user@host`, or `ssh` through the shell setup.
+2. nyckel asks `ssh -G` which user and host name your arguments mean, and looks for a rule.
 3. It starts `ssh` with itself as the askpass program. Only the *name* of the entry is passed on.
-4. When the server asks for a password, `ssh` runs ssh-pass, which checks that it was started by that
+4. When the server asks for a password, `ssh` runs nyckel, which checks that it was started by that
    `ssh`, reads the password and writes it to `ssh`.
 
 Every other question, such as a new host key, a key passphrase or a one-time code, goes to you.

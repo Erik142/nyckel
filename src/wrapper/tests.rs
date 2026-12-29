@@ -31,7 +31,7 @@ fn plan(route: Route) -> Plan {
 
 fn sample_env(orig: OrigAskpass) -> AskpassEnv {
     AskpassEnv {
-        askpass: "/opt/bin/ssh-pass".into(),
+        askpass: "/opt/bin/nyckel".into(),
         entry: "router".into(),
         pid: 4242,
         start: procinfo::StartTime::new("12345".into()),
@@ -125,10 +125,9 @@ fn unset_or_empty_askpass_removes_the_original() {
 }
 
 #[test]
-fn askpass_that_is_ssh_pass_keeps_the_stored_original() {
-    let orig = OrigAskpass::from_inherited(Some("/link/to/ssh-pass".into()), |v| {
-        v == "/link/to/ssh-pass"
-    });
+fn askpass_that_is_nyckel_keeps_the_stored_original() {
+    let orig =
+        OrigAskpass::from_inherited(Some("/link/to/nyckel".into()), |v| v == "/link/to/nyckel");
 
     assert_eq!(orig, OrigAskpass::Keep);
 }
@@ -143,14 +142,14 @@ fn apply_sets_the_contract_variables_and_the_original() {
     assert_eq!(
         env_of(&command),
         [
-            some("SSH_ASKPASS", "/opt/bin/ssh-pass"),
+            ("NYCKEL_BINDING".to_owned(), None),
+            some("NYCKEL_ENTRY", "router"),
+            some("NYCKEL_ORIG_ASKPASS", "/my/askpass"),
+            ("NYCKEL_VERBOSE".to_owned(), None),
+            some("NYCKEL_WRAPPER_PID", "4242"),
+            some("NYCKEL_WRAPPER_START", "12345"),
+            some("SSH_ASKPASS", "/opt/bin/nyckel"),
             some("SSH_ASKPASS_REQUIRE", "force"),
-            ("SSH_PASS_BINDING".to_owned(), None),
-            some("SSH_PASS_ENTRY", "router"),
-            some("SSH_PASS_ORIG_ASKPASS", "/my/askpass"),
-            ("SSH_PASS_VERBOSE".to_owned(), None),
-            some("SSH_PASS_WRAPPER_PID", "4242"),
-            some("SSH_PASS_WRAPPER_START", "12345"),
         ]
     );
 }
@@ -161,7 +160,7 @@ fn apply_removes_a_stale_original() {
 
     sample_env(OrigAskpass::Remove).apply(&mut command);
 
-    assert!(env_of(&command).contains(&("SSH_PASS_ORIG_ASKPASS".to_owned(), None)));
+    assert!(env_of(&command).contains(&("NYCKEL_ORIG_ASKPASS".to_owned(), None)));
 }
 
 #[test]
@@ -180,16 +179,13 @@ fn binding_data_is_set_when_the_plan_has_it_and_removed_otherwise() {
     let var = |command: &Command| {
         env_of(command)
             .into_iter()
-            .find(|(k, _)| k == "SSH_PASS_BINDING")
+            .find(|(k, _)| k == "NYCKEL_BINDING")
     };
     assert_eq!(
         var(&with),
-        Some((
-            "SSH_PASS_BINDING".to_owned(),
-            Some("1\nrouter\th".to_owned())
-        ))
+        Some(("NYCKEL_BINDING".to_owned(), Some("1\nrouter\th".to_owned())))
     );
-    assert_eq!(var(&without), Some(("SSH_PASS_BINDING".to_owned(), None)));
+    assert_eq!(var(&without), Some(("NYCKEL_BINDING".to_owned(), None)));
 }
 
 #[test]
@@ -208,13 +204,13 @@ fn the_verbose_marker_follows_v() {
     let var = |command: &Command| {
         env_of(command)
             .into_iter()
-            .find(|(k, _)| k == "SSH_PASS_VERBOSE")
+            .find(|(k, _)| k == "NYCKEL_VERBOSE")
     };
     assert_eq!(
         var(&on),
-        Some(("SSH_PASS_VERBOSE".to_owned(), Some("1".to_owned())))
+        Some(("NYCKEL_VERBOSE".to_owned(), Some("1".to_owned())))
     );
-    assert_eq!(var(&off), Some(("SSH_PASS_VERBOSE".to_owned(), None)));
+    assert_eq!(var(&off), Some(("NYCKEL_VERBOSE".to_owned(), None)));
 }
 
 #[test]
@@ -239,6 +235,6 @@ fn apply_leaves_the_original_alone_for_a_nested_wrapper() {
     assert!(
         env_of(&command)
             .iter()
-            .all(|(k, _)| k != "SSH_PASS_ORIG_ASKPASS")
+            .all(|(k, _)| k != "NYCKEL_ORIG_ASKPASS")
     );
 }

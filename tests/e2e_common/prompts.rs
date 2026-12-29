@@ -91,7 +91,7 @@ fn escape(text: &str) -> String {
 
 /// The fixture text for `prompts`. Every prompt of a password or keyboard-interactive login
 /// to these servers is the password prompt, so its expected class (BR-03) is `password`;
-/// `tests/classify.rs` checks that ssh-pass agrees.
+/// `tests/classify.rs` checks that nyckel agrees.
 pub fn fixture_text(banner: &str, server: Server, prompts: &[RecordedPrompt]) -> String {
     let mut text = format!(
         "# Recorded by the E2E suite (SC-85) from `{banner}` against {}.\n\
@@ -116,7 +116,7 @@ pub fn fixture_path(env: &E2eEnv, banner: &str, server: Server) -> Option<PathBu
     Some(dir.join(format!("openssh-{version}-{}.txt", server.name())))
 }
 
-/// Records `server`, checks that something was recorded and, when `SSH_PASS_E2E_RECORD_DIR`
+/// Records `server`, checks that something was recorded and, when `NYCKEL_E2E_RECORD_DIR`
 /// is set, writes the fixture file. Returns the prompts.
 pub fn record_fixture(world: &World, server: Server) -> Vec<RecordedPrompt> {
     let banner = client_banner();

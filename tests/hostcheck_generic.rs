@@ -22,14 +22,14 @@ const SC134_CONFIG: &str = "[[host]]\nmatch = \"admin@good\"\nentry = \"router\"
      [[host]]\nmatch = \"*@*.lan\"\nentry = \"router\"\n";
 const CATCH_ALL: &str = "[[host]]\nmatch = \"*\"\nentry = \"router\"\n";
 
-/// `ssh-pass --pass router -- ssh-runner <runner_args>` with `config`, the original askpass
+/// `nyckel --pass router -- ssh-runner <runner_args>` with `config`, the original askpass
 /// `orig-askpass` and a fake-ssh that asks `prompt` once.
 fn generic(sandbox: &Sandbox, config: &str, prompt: &str, runner_args: &[&str]) -> Command {
     let orig = install_orig_askpass(sandbox);
     sandbox.write_config(config);
     let mut args = vec!["--pass", "router", "--", "ssh-runner"];
     args.extend_from_slice(runner_args);
-    let mut cmd = sandbox.ssh_pass(&args);
+    let mut cmd = sandbox.nyckel(&args);
     cmd.env("SSH_ASKPASS", orig).env("FAKE_SSH_PROMPT", prompt);
     cmd
 }
@@ -63,7 +63,7 @@ fn orig_answer() -> String {
 }
 
 fn not_bound_line(destination: &str) -> String {
-    format!("ssh-pass: entry 'router' is not bound to {destination}; prompt delegated")
+    format!("nyckel: entry 'router' is not bound to {destination}; prompt delegated")
 }
 
 // SC-134
@@ -121,7 +121,7 @@ fn sc135_one_run_releases_to_the_bound_process_and_not_to_the_other() {
     );
     sandbox.write_config(config);
     let orig = install_orig_askpass(&sandbox);
-    let mut cmd = sandbox.ssh_pass(&["--pass", "router", "--", "two"]);
+    let mut cmd = sandbox.nyckel(&["--pass", "router", "--", "two"]);
     cmd.env("SSH_ASKPASS", orig).env("FAKE_SSH_PROMPT", prompt);
 
     let output = run_ok(&sandbox, &mut cmd);
@@ -165,12 +165,12 @@ const SC136_ROWS: [Undeterminable; 5] = [
     },
     Undeterminable {
         knobs: &[],
-        runner_args: &["--unset", "SSH_PASS_BINDING", "admin@h"],
+        runner_args: &["--unset", "NYCKEL_BINDING", "admin@h"],
         cause: "no binding data",
     },
     Undeterminable {
         knobs: &[],
-        runner_args: &["--set", "SSH_PASS_BINDING=garbage", "admin@h"],
+        runner_args: &["--set", "NYCKEL_BINDING=garbage", "admin@h"],
         cause: "invalid binding data",
     },
 ];
@@ -195,7 +195,7 @@ fn sc136_an_undeterminable_destination_is_delegated_with_its_cause() {
 
         assert_eq!(answer(&sandbox), "orig-answer", "{cause}");
         let stderr = stderr_of(&output);
-        let line = "ssh-pass: cannot determine the destination of ssh process ";
+        let line = "nyckel: cannot determine the destination of ssh process ";
         assert!(stderr.contains(line), "{stderr}");
         assert!(
             stderr.contains(&format!(": {cause}; prompt delegated")),
@@ -305,7 +305,7 @@ fn sc139_only_a_password_prompt_of_generic_or_matched_mapping_mode_runs_ssh_g() 
         let sandbox = Sandbox::new();
         let orig = install_orig_askpass(&sandbox);
         sandbox.write_config(config);
-        let mut cmd = sandbox.ssh_pass(args);
+        let mut cmd = sandbox.nyckel(args);
         cmd.env("SSH_ASKPASS", orig).env("FAKE_SSH_PROMPT", prompt);
 
         run_ok(&sandbox, &mut cmd);
@@ -340,7 +340,7 @@ fn sc146_a_nested_ssh_is_delegated_without_a_host_check() {
 #[test]
 fn sc147_an_invalid_entry_name_is_delegated_not_aborted() {
     let sandbox = Sandbox::new();
-    let args = ["--set", "SSH_PASS_ENTRY=bad name", "admin@h"];
+    let args = ["--set", "NYCKEL_ENTRY=bad name", "admin@h"];
     let mut cmd = generic(&sandbox, CATCH_ALL, "admin@h's password: ", &args);
 
     let output = run_ok(&sandbox, &mut cmd);
@@ -348,7 +348,7 @@ fn sc147_an_invalid_entry_name_is_delegated_not_aborted() {
     assert_eq!(answer(&sandbox), orig_answer());
     let stderr = stderr_of(&output);
     assert!(
-        stderr.contains("ssh-pass: entry 'bad name' is not bound to admin@h; prompt delegated"),
+        stderr.contains("nyckel: entry 'bad name' is not bound to admin@h; prompt delegated"),
         "{stderr}"
     );
     assert!(!stderr.contains("aborting connection"), "{stderr}");

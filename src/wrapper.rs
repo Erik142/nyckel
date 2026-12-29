@@ -15,18 +15,18 @@ use crate::error::{Failure, code};
 use crate::preflight::{Choice, Plan, Route};
 use crate::{procinfo, selfpath};
 
-const ORIG_ASKPASS_VAR: &str = "SSH_PASS_ORIG_ASKPASS";
-const BINDING_VAR: &str = "SSH_PASS_BINDING";
-const VERBOSE_VAR: &str = "SSH_PASS_VERBOSE";
+const ORIG_ASKPASS_VAR: &str = "NYCKEL_ORIG_ASKPASS";
+const BINDING_VAR: &str = "NYCKEL_BINDING";
+const VERBOSE_VAR: &str = "NYCKEL_VERBOSE";
 
-/// What the target environment gets for `SSH_PASS_ORIG_ASKPASS` (FR-15 to FR-17).
+/// What the target environment gets for `NYCKEL_ORIG_ASKPASS` (FR-15 to FR-17).
 #[derive(Debug, PartialEq, Eq)]
 enum OrigAskpass {
     /// The operator's own askpass program.
     Set(OsString),
     /// No askpass to chain to: drop any stale value.
     Remove,
-    /// The inherited `SSH_ASKPASS` is ssh-pass itself (nested wrapper): keep the value an
+    /// The inherited `SSH_ASKPASS` is nyckel itself (nested wrapper): keep the value an
     /// outer wrapper already stored.
     Keep,
 }
@@ -52,9 +52,9 @@ struct AskpassEnv {
     pid: u32,
     start: procinfo::StartTime,
     orig: OrigAskpass,
-    /// `SSH_PASS_BINDING`; `None` removes an inherited value.
+    /// `NYCKEL_BINDING`; `None` removes an inherited value.
     binding: Option<String>,
-    /// `-v`: `SSH_PASS_VERBOSE=1`, else the variable is removed.
+    /// `-v`: `NYCKEL_VERBOSE=1`, else the variable is removed.
     verbose: bool,
 }
 
@@ -85,9 +85,9 @@ impl AskpassEnv {
         command
             .env("SSH_ASKPASS", &self.askpass)
             .env("SSH_ASKPASS_REQUIRE", "force")
-            .env("SSH_PASS_ENTRY", &self.entry)
-            .env("SSH_PASS_WRAPPER_PID", self.pid.to_string())
-            .env("SSH_PASS_WRAPPER_START", self.start.as_str());
+            .env("NYCKEL_ENTRY", &self.entry)
+            .env("NYCKEL_WRAPPER_PID", self.pid.to_string())
+            .env("NYCKEL_WRAPPER_START", self.start.as_str());
         match &self.orig {
             OrigAskpass::Set(value) => command.env(ORIG_ASKPASS_VAR, value),
             OrigAskpass::Remove => command.env_remove(ORIG_ASKPASS_VAR),

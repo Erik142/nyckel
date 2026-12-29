@@ -42,7 +42,7 @@ fn sc110_mapping_mode_runs_version_then_resolution_then_the_connecting_ssh() {
         sandbox.write_config(ROUTER_RULE);
         let words: Vec<&str> = args.split(' ').collect();
 
-        let output = sandbox.run(&mut sandbox.ssh_pass(&words));
+        let output = sandbox.run(&mut sandbox.nyckel(&words));
 
         assert_eq!(
             output.status.code(),
@@ -57,7 +57,7 @@ fn sc110_mapping_mode_runs_version_then_resolution_then_the_connecting_ssh() {
         assert_eq!(sandbox.record_list("argv"), ssh_argv(ssh_args), "{args}");
         let env = sandbox.record_list("env");
         assert!(
-            env.contains(&"SSH_PASS_ENTRY=router".to_owned()),
+            env.contains(&"NYCKEL_ENTRY=router".to_owned()),
             "{args}: {env:?}"
         );
     }
@@ -68,13 +68,13 @@ fn sc110_without_v_no_stderr_line_is_a_debug_line() {
     let sandbox = Sandbox::new();
     sandbox.write_config(ROUTER_RULE);
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["admin@h"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["admin@h"]));
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     assert!(
         !stderr_of(&output)
             .lines()
-            .any(|line| line.starts_with("ssh-pass: debug: ")),
+            .any(|line| line.starts_with("nyckel: debug: ")),
         "{}",
         stderr_of(&output)
     );
@@ -85,7 +85,7 @@ fn mapping_without_a_matching_rule_passes_through_after_ssh_g() {
     let sandbox = Sandbox::new();
     sandbox.write_config(ROUTER_RULE);
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["other@h"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["other@h"]));
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     assert_eq!(stderr_of(&output), "");
@@ -98,7 +98,7 @@ fn mapping_without_a_matching_rule_passes_through_after_ssh_g() {
 fn mapping_without_a_config_file_passes_through_without_ssh_g() {
     let sandbox = Sandbox::new();
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["admin@h"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["admin@h"]));
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     assert_eq!(stderr_of(&output), "");
@@ -111,13 +111,13 @@ fn a_config_error_exits_10_with_the_line_and_before_ssh_g_runs() {
     let sandbox = Sandbox::new();
     sandbox.write_config("[[host]]\nmatch = \"admin@h\"\nentry = \"router\"\nsecret = \"x\"\n");
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["admin@h"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["admin@h"]));
 
     assert_eq!(output.status.code(), Some(10));
     assert_eq!(
         stderr_of(&output),
         format!(
-            "ssh-pass: {}:4: unknown key\n",
+            "nyckel: {}:4: unknown key\n",
             sandbox.config_path().display()
         )
     );
@@ -133,12 +133,12 @@ fn a_failing_ssh_g_exits_11_with_the_first_stderr_line() {
         r#"[ "$1" = -V ] && { echo OpenSSH_9.9p1 >&2; exit 0; }; echo "boom" >&2; exit 255"#,
     );
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["admin@h"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["admin@h"]));
 
     assert_eq!(output.status.code(), Some(11));
     assert_eq!(
         stderr_of(&output),
-        "ssh-pass: cannot resolve the destination with ssh -G: boom\n"
+        "nyckel: cannot resolve the destination with ssh -G: boom\n"
     );
     assert_eq!(sandbox.fake_store().total_operations(), 0);
 }
@@ -148,10 +148,10 @@ fn a_rule_naming_a_missing_entry_exits_3_before_the_connection() {
     let sandbox = Sandbox::new();
     sandbox.write_config("[[host]]\nmatch = \"admin@h\"\nentry = \"nosuch\"\n");
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["admin@h"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["admin@h"]));
 
     assert_eq!(output.status.code(), Some(3));
-    assert_eq!(stderr_of(&output), "ssh-pass: entry 'nosuch' not found\n");
+    assert_eq!(stderr_of(&output), "nyckel: entry 'nosuch' not found\n");
     assert_eq!(invocations(&sandbox), ["V", "G"]);
 }
 
@@ -160,7 +160,7 @@ fn an_old_ssh_stops_mapping_mode_before_the_config_file_is_read() {
     let sandbox = Sandbox::new();
     sandbox.write_config("not toml at all = =");
 
-    let mut cmd = sandbox.ssh_pass(&["admin@h"]);
+    let mut cmd = sandbox.nyckel(&["admin@h"]);
     let output = sandbox.run(cmd.env("FAKE_SSH_VERSION", "OpenSSH_7.9p1"));
 
     assert_eq!(output.status.code(), Some(6));
@@ -182,7 +182,7 @@ fn sc109_management_commands_without_an_entry_name_read_no_input() {
         let sandbox = Sandbox::new();
         let (mut read_end, write_end) = pipe_holding(b"pw\n");
         drop(write_end);
-        let mut cmd = sandbox.ssh_pass(&[command]);
+        let mut cmd = sandbox.nyckel(&[command]);
         cmd.stdin(read_end.try_clone().unwrap())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -191,7 +191,7 @@ fn sc109_management_commands_without_an_entry_name_read_no_input() {
 
         assert_eq!(output.status.code(), Some(2), "{command}");
         assert!(output.stdout.is_empty(), "{command}");
-        let expected = format!("ssh-pass: {command} takes exactly one entry name\nUsage:");
+        let expected = format!("nyckel: {command} takes exactly one entry name\nUsage:");
         assert!(stderr_of(&output).starts_with(&expected), "{command}");
         assert_eq!(sandbox.fake_store().total_operations(), 0, "{command}");
         let mut left = Vec::new();
@@ -202,13 +202,13 @@ fn sc109_management_commands_without_an_entry_name_read_no_input() {
 
 // SC-112
 #[test]
-fn sc112_single_argument_under_ssh_pass_entry_is_askpass_mode() {
+fn sc112_single_argument_under_nyckel_entry_is_askpass_mode() {
     let sandbox = Sandbox::new();
     sandbox.write_config(ROUTER_RULE);
     sandbox.install("orig-askpass", common::ORIG_ASKPASS_EXE);
-    let mut cmd = sandbox.command(common::ssh_pass_exe());
-    cmd.arg("myhost").env("SSH_PASS_ENTRY", "router").env(
-        "SSH_PASS_ORIG_ASKPASS",
+    let mut cmd = sandbox.command(common::nyckel_exe());
+    cmd.arg("myhost").env("NYCKEL_ENTRY", "router").env(
+        "NYCKEL_ORIG_ASKPASS",
         sandbox.bin_dir().join("orig-askpass"),
     );
 

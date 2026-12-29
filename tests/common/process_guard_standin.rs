@@ -1,6 +1,6 @@
 //! Stand-in for the signal guard, which the 1Password code in `backend` calls when it starts
 //! `op read` (each test crate that includes `backend` includes this file as `process_guard`);
-//! these crates never read from 1Password.
+//! these crates never read from 1Password. The secret buffer of `migrate` is plain memory here.
 
 use std::process::{Child, Command};
 
@@ -26,4 +26,33 @@ pub fn spawn_watched(command: &mut Command) -> std::io::Result<(Child, ())> {
         )));
     }
     command.spawn().map(|child| (child, ()))
+}
+
+pub const LINE_CAPACITY: usize = 1024;
+
+/// The part of the real buffer that `migrate` uses, without the registration for signals.
+pub struct ProtectedLine {
+    bytes: [u8; LINE_CAPACITY],
+    len: usize,
+}
+
+impl ProtectedLine {
+    pub fn new() -> std::io::Result<Self> {
+        Ok(Self {
+            bytes: [0; LINE_CAPACITY],
+            len: 0,
+        })
+    }
+
+    pub fn spare(&mut self) -> &mut [u8] {
+        &mut self.bytes[self.len..]
+    }
+
+    pub fn advance(&mut self, count: usize) {
+        self.len += count;
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
 }

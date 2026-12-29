@@ -11,7 +11,7 @@ use common::Sandbox;
 use support::finish_bounded;
 
 const ROUTER_RULE: &str = "[[host]]\nmatch = \"admin@h\"\nentry = \"router\"\n";
-const PREFIX: &str = "ssh-pass: debug: ";
+const PREFIX: &str = "nyckel: debug: ";
 
 fn debug_lines(stderr: &[u8]) -> Vec<String> {
     String::from_utf8_lossy(stderr)
@@ -27,7 +27,7 @@ fn sc128_v_writes_the_preflight_steps_in_order_before_the_exec() {
     let sandbox = Sandbox::new();
     sandbox.write_config(ROUTER_RULE);
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["-v", "admin@h"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["-v", "admin@h"]));
 
     assert_eq!(output.status.code(), Some(0));
     let lines = debug_lines(&output.stderr);
@@ -54,11 +54,11 @@ fn sc128_v_writes_the_preflight_steps_in_order_before_the_exec() {
 }
 
 #[test]
-fn the_third_v_of_sc110_is_ssh_s_and_the_debug_lines_are_ssh_pass_s() {
+fn the_third_v_of_sc110_is_ssh_s_and_the_debug_lines_are_nyckel_s() {
     let sandbox = Sandbox::new();
     sandbox.write_config(ROUTER_RULE);
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["-v", "admin@h", "-v"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["-v", "admin@h", "-v"]));
 
     assert_eq!(output.status.code(), Some(0));
     assert!(!debug_lines(&output.stderr).is_empty());
@@ -73,7 +73,7 @@ fn the_third_v_of_sc110_is_ssh_s_and_the_debug_lines_are_ssh_pass_s() {
 fn sc148_the_warning_line_follows_the_rule_line_directly() {
     let sandbox = Sandbox::new();
     sandbox.write_config("[[host]]\nmatch = \"admin@10.0.0.*\"\nentry = \"router\"\n");
-    let mut cmd = sandbox.ssh_pass(&["-v", "t"]);
+    let mut cmd = sandbox.nyckel(&["-v", "t"]);
     cmd.env("FAKE_SSH_G_TABLE", "t\tadmin\t10.0.0.7");
 
     let output = sandbox.run(&mut cmd);
@@ -94,7 +94,7 @@ fn the_default_entry_logs_no_host_check() {
     let sandbox = Sandbox::new();
     sandbox.write_config("default = \"router\"\n");
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["-v", "x@y"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["-v", "x@y"]));
 
     let lines = debug_lines(&output.stderr);
     assert!(
@@ -107,7 +107,7 @@ fn the_default_entry_logs_no_host_check() {
 fn a_failure_stops_the_lines_at_the_failed_step() {
     let sandbox = Sandbox::new();
     sandbox.write_config(ROUTER_RULE);
-    let mut cmd = sandbox.ssh_pass(&["-v", "admin@h"]);
+    let mut cmd = sandbox.nyckel(&["-v", "admin@h"]);
     cmd.env("FAKE_SSH_G_EXIT", "255");
 
     let output = sandbox.run(&mut cmd);
@@ -124,7 +124,7 @@ fn a_closed_stderr_does_not_change_the_outcome() {
     // E-63: the debug writes fail, the run goes on.
     let sandbox = Sandbox::new();
     sandbox.write_config(ROUTER_RULE);
-    let mut cmd = sandbox.ssh_pass(&["-v", "admin@h"]);
+    let mut cmd = sandbox.nyckel(&["-v", "admin@h"]);
     // A pipe without a reader, so that every write fails.
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
