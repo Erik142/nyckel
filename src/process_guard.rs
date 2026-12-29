@@ -297,23 +297,27 @@ impl Drop for SignalGuard {
 }
 
 /// Installs `on_signal` for `signal` and returns the old action, or `None` when the signal was
-/// ignored and is left that way.
+/// ignored and is left that way. The old action is read first, so the handler is never in place
+/// for an ignored signal, not even for a moment. Nothing else in ssh-pass changes these
+/// dispositions, so the action cannot change between the two calls.
 fn replace_handler(signal: libc::c_int) -> io::Result<Option<libc::sigaction>> {
+    // SAFETY: all-zero is a valid `sigaction` to receive the old action.
+    let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: a null new action only queries; `old` is a valid out-pointer.
+    if unsafe { libc::sigaction(signal, std::ptr::null(), &mut old) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if old.sa_sigaction == libc::SIG_IGN {
+        return Ok(None);
+    }
     // SAFETY: an all-zero `sigaction` is valid; the fields used are set below.
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
     action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
     // SAFETY: `sa_mask` is a valid sigset_t to initialise. Block all signals inside the handler.
     unsafe { libc::sigfillset(&mut action.sa_mask) };
-    // SAFETY: all-zero is a valid `sigaction` to receive the old action.
-    let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
-    // SAFETY: both pointers are valid for the call.
-    if unsafe { libc::sigaction(signal, &action, &mut old) } != 0 {
+    // SAFETY: `action` is a valid in-pointer; the old action is not asked for again.
+    if unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) } != 0 {
         return Err(io::Error::last_os_error());
-    }
-    if old.sa_sigaction == libc::SIG_IGN {
-        // SAFETY: `old` was just returned by the kernel for this signal.
-        unsafe { libc::sigaction(signal, &old, std::ptr::null_mut()) };
-        return Ok(None);
     }
     Ok(Some(old))
 }

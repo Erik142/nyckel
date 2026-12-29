@@ -316,3 +316,56 @@ fn core_limit_helper_makes_the_process_non_dumpable_on_linux() {
 
     assert_eq!(exited_with(&result), Some(0));
 }
+
+/// Forks a process that sends SIGHUP to its parent as fast as it can; returns its PID once the
+/// first signal is sent, or `None` when the start failed. Uses async-signal-safe calls only.
+fn flood_parent_with_sighup() -> Option<libc::pid_t> {
+    let mut pipe = [0; 2];
+    let mut byte = 0u8;
+    // SAFETY: `pipe` and `byte` are valid for the calls; the rest takes only integers.
+    unsafe {
+        let parent = libc::getpid();
+        if libc::pipe(pipe.as_mut_ptr()) != 0 {
+            return None;
+        }
+        let pid = libc::fork();
+        if pid == 0 {
+            libc::kill(parent, libc::SIGHUP);
+            libc::write(pipe[1], (&raw const byte).cast(), 1);
+            while libc::getppid() == parent {
+                libc::kill(parent, libc::SIGHUP);
+            }
+            libc::_exit(0);
+        }
+        libc::close(pipe[1]);
+        let started = libc::read(pipe[0], (&raw mut byte).cast(), 1) == 1;
+        libc::close(pipe[0]);
+        (pid > 0 && started).then_some(pid)
+    }
+}
+
+// The guard must not handle an ignored signal even for a moment: under `nohup` a SIGHUP that
+// arrives during `install` would end ssh-pass.
+#[test]
+fn a_signal_that_is_ignored_on_entry_cannot_end_the_process_during_the_installation() {
+    const ROUNDS: usize = 20_000;
+
+    let result = in_child(|| {
+        set_disposition(libc::SIGHUP, libc::SIG_IGN);
+        let Some(sender) = flood_parent_with_sighup() else {
+            return;
+        };
+        for _ in 0..ROUNDS {
+            drop(SignalGuard::install(SIGINT_STATUS));
+        }
+        // SAFETY: `sender` is the child of this process; `_exit` is async-signal-safe.
+        unsafe {
+            libc::kill(sender, libc::SIGKILL);
+            libc::waitpid(sender, std::ptr::null_mut(), 0);
+            libc::_exit(0);
+        }
+    });
+
+    assert_eq!(String::from_utf8_lossy(&result.stderr), "");
+    assert_eq!(exited_with(&result), Some(0));
+}
