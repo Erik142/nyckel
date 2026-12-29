@@ -64,6 +64,7 @@ fn sc121_a_child_that_sleeps_past_5_s_is_killed_and_the_run_ends_at_the_5_s_dead
     sandbox.write_config(ROUTER_RULE);
     let mut cmd = sandbox.ssh_pass(&["admin@h"]);
     cmd.env("FAKE_SSH_G_SLEEP_MS", "30000");
+    Sandbox::use_standard_limits(&mut cmd);
     let started = Instant::now();
 
     let output = sandbox.run(&mut cmd);

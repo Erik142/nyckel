@@ -35,6 +35,8 @@ fn sandbox_environment_contains_exactly_the_documented_variables() {
         "HOME",
         "PATH",
         "SSH_PASS_TEST_BACKEND",
+        "SSH_PASS_TEST_OP_VERSION_TIMEOUT_MS",
+        "SSH_PASS_TEST_SSH_TIMEOUT_MS",
         "TMPDIR",
         "XDG_CONFIG_HOME",
     ];

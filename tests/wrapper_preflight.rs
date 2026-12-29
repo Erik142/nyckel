@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::Output;
 use std::time::{Duration, Instant};
 
-use common::{CANARY, Sandbox, StoreMode, stderr_of};
+use common::{CANARY, SSH_LIMIT, Sandbox, StoreMode, stderr_of};
 
 fn run_wrapper(sandbox: &Sandbox, args: &[&str], version: Option<&str>) -> Output {
     let mut cmd = sandbox.ssh_pass(args);
@@ -111,6 +111,19 @@ fn is_dead_soon(pid: i32) -> bool {
     false
 }
 
+// The harness widens the limit for all other tests, so the knob itself must work.
+#[test]
+fn the_test_knob_replaces_the_time_limit_of_the_version_probe() {
+    let sandbox = Sandbox::new();
+    sandbox.install_script("ssh", "exec sleep 120");
+    let mut cmd = sandbox.ssh_pass(&["--pass", "router", "h"]);
+    cmd.env(SSH_LIMIT, "1000");
+
+    let output = sandbox.run(&mut cmd);
+
+    assert_refused_before_backend(&sandbox, &output, &["-V timed out after 1 s"]);
+}
+
 #[test]
 fn sc20_version_probe_that_hangs_is_killed_after_five_seconds() {
     let sandbox = Sandbox::new();
@@ -119,9 +132,11 @@ fn sc20_version_probe_that_hangs_is_killed_after_five_seconds() {
         r#"sleep 120 & echo $! > "$FAKE_SSH_RECORD_DIR/grandchild_pid"
 echo $$ > "$FAKE_SSH_RECORD_DIR/probe_pid"; wait"#,
     );
+    let mut cmd = sandbox.ssh_pass(&["--pass", "router", "h"]);
+    Sandbox::use_standard_limits(&mut cmd);
     let started = Instant::now();
 
-    let output = run_wrapper(&sandbox, &["--pass", "router", "h"], None);
+    let output = sandbox.run(&mut cmd);
 
     // The probe waited out its 5 s timeout. That it was killed, with the 120 s sleep it started,
     // is checked by PID below.

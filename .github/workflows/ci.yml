@@ -202,8 +202,9 @@ jobs:
           set -euo pipefail
           bin=target/release/ssh-pass
           # Feature-gated names must be absent. `canary-7f3a9c` is the fake backend's preloaded secret.
-          # `SSH_PASS_TEST_` covers the backend selector and the test-only timeout knobs of the
-          # `op` child (SSH_PASS_TEST_OP_TIMEOUT_MS, SSH_PASS_TEST_OP_VERSION_TIMEOUT_MS).
+          # `SSH_PASS_TEST_` covers the backend selector and the test-only timeout knobs
+          # (SSH_PASS_TEST_OP_TIMEOUT_MS, SSH_PASS_TEST_OP_VERSION_TIMEOUT_MS,
+          # SSH_PASS_TEST_SSH_TIMEOUT_MS).
           for pat in SSH_PASS_TEST_ canary-7f3a9c FakeBackend fake_backend; do
             if strings -a "$bin" | grep -q -- "$pat"; then
               echo "release binary contains '$pat'" >&2; exit 1

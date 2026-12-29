@@ -184,6 +184,9 @@ fn sc136_an_undeterminable_destination_is_delegated_with_its_cause() {
         let prompt = "admin@h's password: ";
         let mut cmd = generic(&sandbox, CATCH_ALL, prompt, row.runner_args);
         cmd.envs(row.knobs.iter().copied());
+        if cause == "timed out" {
+            Sandbox::use_standard_limits(&mut cmd);
+        }
 
         // The slowest row's `ssh -G` sleeps 120 s, far beyond the runner's 30 s limit: that the
         // run finishes at all, with "timed out", shows that the 5 s deadline ended it. No clock
