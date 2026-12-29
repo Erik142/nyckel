@@ -9,12 +9,10 @@ mod common;
 
 use std::os::unix::fs::symlink;
 use std::process::Command;
-use std::time::Duration;
 
-use common::pty::Pty;
+use common::pty::{Pty, WAIT};
 use common::{Sandbox, ssh_pass_exe, stderr_of};
 
-const WAIT: Duration = Duration::from_secs(10);
 const PASSPHRASE_PROMPT: &str = "Enter passphrase for key '/k': ";
 const HOST_KEY_PROMPT: &str =
     "Are you sure you want to continue connecting (yes/no/[fingerprint])? ";

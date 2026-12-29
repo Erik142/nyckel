@@ -8,9 +8,8 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::FromRawFd;
 use std::process::{Output, Stdio};
-use std::time::Duration;
 
-use common::pty::Pty;
+use common::pty::{Pty, WAIT};
 use common::{Sandbox, run, run_with_stdin, stderr_of, stdout_of};
 
 const REASON: &str = "ssh-pass: 1Password entries are read-only; manage them in 1Password\nUsage:";
@@ -68,9 +67,7 @@ fn set_of_a_reference_under_a_terminal_exits_2_without_a_prompt() {
     let sandbox = Sandbox::new();
     let mut pty = Pty::spawn(&mut sandbox.ssh_pass(&["set", "op://Infra/router/password"]));
 
-    let status = pty
-        .wait_exit(Duration::from_secs(10))
-        .expect("process exits");
+    let status = pty.wait_exit(WAIT).expect("process exits");
 
     let shown = pty.output();
     assert_eq!(status.code(), Some(2), "{shown:?}");

@@ -98,12 +98,9 @@ fn sc116_a_fifo_without_a_writer_is_rejected_within_the_test_timeout() {
 
 #[test]
 fn sc116_a_file_without_read_permission_is_rejected() {
+    // Root reads any file, so this row would prove nothing: fail instead of passing quietly.
     // SAFETY: geteuid cannot fail and takes no arguments.
-    if unsafe { libc::geteuid() } == 0 {
-        // Root reads any file, so this row cannot fail as written. Say so; do not pass quietly.
-        eprintln!("SKIPPED: running as root, the mode-0000 row needs a non-root user");
-        return;
-    }
+    assert_ne!(unsafe { libc::geteuid() }, 0, "needs a non-root user");
 
     let (_sandbox, stderr) = rejected_with(RULE.as_bytes(), 0o000);
 

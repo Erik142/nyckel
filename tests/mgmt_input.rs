@@ -4,12 +4,8 @@
 
 mod common;
 
-use std::time::Duration;
-
-use common::pty::Pty;
+use common::pty::{Pty, WAIT};
 use common::{Sandbox, run_with_stdin, stderr_of};
-
-const WAIT: Duration = Duration::from_secs(10);
 
 /// Starts `ssh-pass set sw1` under a terminal and answers the two prompts.
 fn set_on_terminal(sandbox: &Sandbox, first: &str, second: &str) -> (Pty, Option<i32>) {
@@ -201,10 +197,7 @@ fn core_dump_limit_is_zero_while_the_secret_is_awaited() {
     };
     // SAFETY: valid out-pointer.
     assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut limit) }, 0);
-    if limit.rlim_max == 0 {
-        eprintln!("hard core limit is 0: the check would be vacuous, skipped");
-        return;
-    }
+    assert_ne!(limit.rlim_max, 0, "a hard core limit of 0 proves nothing");
     let sandbox = Sandbox::new();
     let mut cmd = sandbox.ssh_pass(&["set", "sw1"]);
     cmd.stdin(Stdio::piped())

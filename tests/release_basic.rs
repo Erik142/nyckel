@@ -114,6 +114,29 @@ fn sigterm_while_the_secret_is_being_fetched_exits_143_without_an_answer() {
     );
 }
 
+/// Raises the soft core limit to the hard one, so that a limit of 0 can only come from
+/// ssh-pass: the soft limit is normally 0 already.
+#[cfg(target_os = "linux")]
+fn raise_core_limit(cmd: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: valid out-pointer.
+    assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut limit) }, 0);
+    assert_ne!(limit.rlim_max, 0, "a hard core limit of 0 proves nothing");
+    limit.rlim_cur = limit.rlim_max;
+    // SAFETY: the closure only calls setrlimit, which is async-signal-safe.
+    unsafe {
+        cmd.pre_exec(move || match libc::setrlimit(libc::RLIMIT_CORE, &limit) {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        });
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn core_dumps_are_off_while_askpass_waits_for_the_backend() {
@@ -133,6 +156,7 @@ fn core_dumps_are_off_while_askpass_waits_for_the_backend() {
         limits
     });
     let mut cmd = wrapper(&sandbox, "router", PASSWORD_PROMPT);
+    raise_core_limit(&mut cmd);
 
     sandbox.run(&mut cmd);
 
@@ -153,10 +177,7 @@ fn askpass_memory_cannot_be_opened_by_another_process_of_the_same_user() {
     // SC-97, FR-75: while askpass waits in the backend read, /proc/<pid>/mem refuses us.
     // Root is exempt from the kernel check, so the scenario needs a non-root test user.
     // SAFETY: geteuid cannot fail and takes no arguments.
-    if unsafe { libc::geteuid() } == 0 {
-        eprintln!("SC-97 needs a non-root user; skipped");
-        return;
-    }
+    assert_ne!(unsafe { libc::geteuid() }, 0, "needs a non-root user");
     let sandbox = Sandbox::new();
     sandbox.fake_store().configure().block_read().save();
     let store = sandbox.fake_store();

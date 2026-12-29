@@ -49,15 +49,16 @@ fn find(name: &str) -> Option<PathBuf> {
 }
 
 /// NFR-26: the shell, or `None` after a `skipped:` line. A shell that
-/// `SSH_PASS_REQUIRE_SHELLS` names fails the test instead.
+/// `SSH_PASS_REQUIRE_SHELLS` names fails the test instead, and so does a missing bash: without
+/// any shell the real-shell tests would pass with nothing run.
 pub fn shell(name: &'static str) -> Option<Shell> {
     if let Some(path) = find(name) {
         return Some(Shell { name, path });
     }
     let required = env::var("SSH_PASS_REQUIRE_SHELLS").unwrap_or_default();
     assert!(
-        !required.split_whitespace().any(|wanted| wanted == name),
-        "{name} not found, but SSH_PASS_REQUIRE_SHELLS names it"
+        name != "bash" && !required.split_whitespace().any(|wanted| wanted == name),
+        "{name} not found, but it is bash or SSH_PASS_REQUIRE_SHELLS names it"
     );
     // Not `eprintln!`: the test harness hides its output when the test passes.
     let line = format!("skipped: {name} not found\n");

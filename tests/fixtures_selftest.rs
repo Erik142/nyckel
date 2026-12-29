@@ -12,6 +12,8 @@ mod helpers;
 mod infra;
 #[path = "fixtures_selftest/pty.rs"]
 mod pty;
+#[path = "fixtures_selftest/runner.rs"]
+mod runner;
 #[path = "fixtures_selftest/ssh.rs"]
 mod ssh;
 #[path = "fixtures_selftest/ssh_g.rs"]

@@ -24,8 +24,13 @@ pub fn env_flag(name: &str) -> bool {
     env::var_os(name).is_some_and(|v| !v.is_empty() && v != "0")
 }
 
+/// A test may read a record as soon as it exists, so it appears complete: written under a
+/// temporary name, then renamed. The temporary name starts with `name`, so the canary scan treats
+/// it like the record, and holds the PID, so processes sharing a directory do not collide.
 pub fn write_record(dir: &Path, name: &str, content: impl AsRef<[u8]>) -> io::Result<()> {
-    fs::write(dir.join(name), content)
+    let temporary = dir.join(format!("{name}.{}.tmp", std::process::id()));
+    fs::write(&temporary, content)?;
+    fs::rename(&temporary, dir.join(name))
 }
 
 /// What each of the descriptors 0, 1 and 2 is, one `<fd> <kind>` line each: `null` (the null

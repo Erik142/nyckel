@@ -3,6 +3,7 @@
 use std::fs;
 use std::process::Command;
 
+use crate::common::pty::{WAIT, poll_until};
 use crate::common::{SSH_RUNNER_EXE, Sandbox};
 use crate::text;
 
@@ -155,13 +156,20 @@ fn wait_blocks_until_the_file_exists() {
     let gate = sandbox.records_dir().join("go");
     let mut cmd = runner(&sandbox, &["--wait", gate.to_str().unwrap(), "x"]);
     let mut child = KillOnDrop(crate::common::guarded(&mut cmd).spawn().unwrap());
+    let waiting = sandbox.records_dir().join("go.waiting");
 
+    assert!(poll_until(WAIT, || waiting.exists()), "no marker");
+    // Time for a runner that does not wait to reach `ssh`; a correct one passes however long.
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(!log.exists(), "ssh was started before the file existed");
     fs::write(&gate, "").unwrap();
-    let status = child.0.wait().unwrap();
+    let mut status = None;
+    poll_until(WAIT, || {
+        status = child.0.try_wait().unwrap();
+        status.is_some()
+    });
 
-    assert_eq!(status.code(), Some(0));
+    assert_eq!(status.expect("the runner did not end").code(), Some(0));
     assert_eq!(lines(&log).len(), 1);
 }
 

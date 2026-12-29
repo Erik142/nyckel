@@ -8,12 +8,10 @@ mod common;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::process::Command;
-use std::time::Duration;
 
-use common::pty::Pty;
+use common::pty::{Pty, WAIT};
 use common::{Sandbox, ssh_pass_exe};
 
-const WAIT: Duration = Duration::from_secs(10);
 /// Bytes that must never reach the terminal from a server-chosen prompt (SC-93).
 const FORBIDDEN: [u8; 6] = [0x00, 0x07, 0x1b, 0x7f, 0x9b, 0xff];
 /// UTF-8 of U+202E, U+2066 and U+2028, which must not reach the terminal either (SC-93, 3.1).

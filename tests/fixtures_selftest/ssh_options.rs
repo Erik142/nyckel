@@ -4,6 +4,7 @@ use std::fs;
 use std::os::unix::process::ExitStatusExt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::common::pty::{WAIT, poll_until};
 use crate::common::{FAKE_SSH_EXE, Sandbox};
 use crate::ssh::ssh_with_askpass;
 use crate::{install_askpass, text};
@@ -130,7 +131,16 @@ fn orphan_option_exits_without_waiting_for_askpass() {
     let sandbox = Sandbox::new();
     let marker = sandbox.home_dir().join("askpass-finished");
     // Detach from the runner's stderr pipe first, so the runner does not wait for this stub.
-    let body = format!("exec 2>/dev/null; sleep 1; : > '{}'", marker.display());
+    let go = sandbox.home_dir().join("go");
+    // The stub answers only after the test has seen fake-ssh return. When it gives up (25 s), it
+    // writes the marker all the same, so a fake-ssh that waits for it fails the test.
+    let body = format!(
+        r#"exec 2>/dev/null; i=0
+while [ ! -e '{}' ] && [ $i -lt 500 ]; do sleep 0.05; i=$((i+1)); done
+: > '{}'"#,
+        go.display(),
+        marker.display()
+    );
     let mut cmd = ssh_with_askpass(&sandbox, &body);
     cmd.env("FAKE_SSH_PROMPT", "p: ")
         .env("FAKE_SSH_ORPHAN", "1");
@@ -139,8 +149,9 @@ fn orphan_option_exits_without_waiting_for_askpass() {
 
     assert_eq!(output.status.code(), Some(0));
     assert!(!marker.exists(), "fake-ssh waited for askpass");
+    fs::write(&go, "").unwrap();
     assert!(
-        crate::common::pty::poll_until(std::time::Duration::from_secs(10), || marker.exists()),
+        poll_until(WAIT, || marker.exists()),
         "the orphaned askpass never finished"
     );
 }
@@ -148,8 +159,12 @@ fn orphan_option_exits_without_waiting_for_askpass() {
 #[test]
 fn close_pipe_before_read_option_makes_askpass_write_to_a_closed_pipe() {
     let sandbox = Sandbox::new();
-    // The pause makes sure fake-ssh has closed its end before askpass writes.
-    let mut cmd = ssh_with_askpass(&sandbox, "sleep 0.3; printf 'secret\\n'");
+    // Askpass writes only after fake-ssh has recorded that it closed its end (up to 25 s).
+    let body = r#"i=0
+while [ ! -e "$FAKE_SSH_RECORD_DIR/pipe_closed" ] && [ $i -lt 500 ]; do sleep 0.05; i=$((i+1)); done
+[ -e "$FAKE_SSH_RECORD_DIR/pipe_closed" ] || exit 9
+printf 'secret\n'"#;
+    let mut cmd = ssh_with_askpass(&sandbox, body);
     cmd.env("FAKE_SSH_PROMPT", "p: ")
         .env("FAKE_SSH_CLOSE_PIPE_BEFORE_READ", "1");
 

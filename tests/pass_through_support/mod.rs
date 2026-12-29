@@ -4,9 +4,11 @@
     reason = "each pass_through test crate uses a different subset"
 )]
 
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
+use crate::common::runner::{TEST_TIMEOUT, fail, wait_for};
 use crate::common::{ORIG_ASKPASS_EXE, Sandbox, invocations};
 
 /// The config of most scenarios: one rule that the destination `admin@h` does not match.
@@ -48,12 +50,15 @@ pub fn env_lines(cmd: &Command) -> Vec<String> {
     lines
 }
 
-/// Runs `cmd` and returns its output and the PID of the started process.
+/// Runs `cmd` with the null device as stdin and returns its output and the PID of the started
+/// process; fails the test like `runner::run` when it does not finish.
 pub fn run_with_pid(cmd: &mut Command) -> (Output, u32) {
-    cmd.stdin(Stdio::null())
+    cmd.process_group(0)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let child = crate::common::guarded(cmd).spawn().unwrap();
     let pid = child.id();
-    (child.wait_with_output().unwrap(), pid)
+    let output = wait_for(child, TEST_TIMEOUT).unwrap_or_else(|t| fail(&t));
+    (output, pid)
 }

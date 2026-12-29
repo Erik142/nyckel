@@ -1,11 +1,13 @@
 //! pty harness: input, echo flag, signals, EOF, output recording.
 
+use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::time::Duration;
 
-use crate::common::pty::Pty;
-
-const WAIT: Duration = Duration::from_secs(10);
+use crate::common::op_guard::clear_env;
+use crate::common::pty::{Pty, WAIT, open_pair};
+use crate::common::run_for;
 
 /// Keeps a shell running until a trap ends it. Not `sleep 30 & wait`: a signal that arrives just
 /// before `wait` starts is only handled once the sleep ends.
@@ -136,29 +138,78 @@ fn dropping_the_harness_kills_what_the_program_left_running() {
     assert!(gone, "background process {sleeper} survived the harness");
 }
 
+/// Set in the copy of this test binary that runs the next test with the signals ignored.
+const IGNORING: &str = "PTY_SELFTEST_IGNORED_SIGNALS";
+const NOHUP_SIGNALS: [i32; 2] = [libc::SIGINT, libc::SIGHUP];
+
 #[test]
 fn signals_still_trap_when_the_test_runner_started_with_them_ignored() {
     // A runner in the background or under nohup ignores SIGINT/SIGHUP; a shell cannot trap a
     // signal that was ignored on entry, so the harness must hand its child default dispositions.
-    let signals = [libc::SIGINT, libc::SIGHUP];
-    // SAFETY: signal takes a number and a disposition; the previous ones are restored below.
-    let previous: Vec<_> = signals
-        .iter()
-        .map(|s| unsafe { libc::signal(*s, libc::SIG_IGN) })
-        .collect();
+    if std::env::var_os(IGNORING).is_none() {
+        return run_again_with_ignored_signals(
+            "pty::signals_still_trap_when_the_test_runner_started_with_them_ignored",
+        );
+    }
+    for signal in NOHUP_SIGNALS {
+        // SAFETY: signal takes a number and a disposition; no memory is involved.
+        let old = unsafe { libc::signal(signal, libc::SIG_IGN) };
+        assert_eq!(old, libc::SIG_IGN, "signal {signal} was not ignored");
+    }
     let mut pty = shell(&format!(
         "trap 'echo got-INT; exit 4' INT; echo ready; {IDLE}"
     ));
-    // SAFETY: restores the dispositions saved above.
-    for (s, old) in signals.iter().zip(previous) {
-        unsafe { libc::signal(*s, old) };
-    }
     assert!(pty.wait_for_output("ready", WAIT));
 
     pty.signal(libc::SIGINT);
 
     assert!(pty.wait_for_output("got-INT", WAIT), "{:?}", pty.output());
     assert_eq!(pty.wait_exit(WAIT).and_then(|s| s.code()), Some(4));
+}
+
+/// Runs the test `name` alone in a new process that starts with the signals ignored: ignoring
+/// them in this one would also reach the programs that other tests start meanwhile.
+fn run_again_with_ignored_signals(name: &str) {
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", name]);
+    clear_env(&mut cmd)
+        .env("PATH", "/usr/bin:/bin")
+        .env(IGNORING, "1");
+    // SAFETY: the closure calls `signal`, which is async-signal-safe, and nothing else.
+    unsafe {
+        cmd.pre_exec(|| {
+            for signal in NOHUP_SIGNALS {
+                libc::signal(signal, libc::SIG_IGN);
+            }
+            Ok(())
+        });
+    }
+
+    // Longer than the waits inside, so that a failing wait ends with its own assertion and the
+    // harness there kills its shell, which has a session of its own.
+    let output = run_for(&mut cmd, b"", 2 * WAIT).expect("the copy of this test hangs");
+
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{report}");
+    assert!(report.contains("1 passed"), "{name} did not run: {report}");
+}
+
+#[test]
+fn neither_end_of_a_new_terminal_is_inherited_by_other_programs() {
+    let (master, slave) = open_pair();
+
+    for (name, end) in [("master", &master), ("slave", &slave)] {
+        // SAFETY: the descriptor is open; F_GETFD takes no argument.
+        let flags = unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETFD) };
+        assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC, "{name}");
+    }
+}
+
+#[test]
+fn the_program_gets_the_terminal_as_its_three_standard_streams() {
+    let pty = shell("if [ -t 0 ] && [ -t 1 ] && [ -t 2 ]; then echo all-tty; fi");
+
+    assert!(pty.wait_for_output("all-tty", WAIT), "{:?}", pty.output());
 }
 
 // The bytes a program writes last are still on their way through the terminal when it has

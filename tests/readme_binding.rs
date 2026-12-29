@@ -102,9 +102,11 @@ fn br_37_section_is_a_whole_section_of_the_usage_page() {
         before.is_empty() || before.ends_with("\n\n"),
         "text glued to the start of the section"
     );
+    // Text added below the section would read as part of it.
+    let next = after.trim_start();
     assert!(
-        after.is_empty() || after.starts_with('\n'),
-        "text glued to the end of the section"
+        next.is_empty() || next.starts_with("## "),
+        "text added to the end of the section"
     );
 }
 
@@ -126,12 +128,26 @@ fn no_trusted_commands_only_heading_and_no_v0_2_promise() {
     }
 }
 
+/// SC-153: BR-37 names the statuses 6, 10 and 11, and the command line page lists the same
+/// meanings.
 #[test]
-fn br_37_names_the_exit_statuses_of_the_ssh_function() {
-    let text = BR_37_SECTION;
+fn the_command_line_page_lists_the_exit_statuses_that_br_37_names() {
+    let page = document("docs/command-line.md");
 
-    assert!(
-        text.contains("cases: 6 when `ssh` is not OpenSSH 8.4 or later, 10 when `config.toml`")
-    );
-    assert!(text.contains("is invalid, and 11 when"));
+    for (status, cause) in [
+        (6, "older than 8.4"),
+        (10, "configuration"),
+        (11, "`ssh -G`"),
+    ] {
+        assert!(
+            BR_37_SECTION.contains(&format!("{status} when")),
+            "BR-37 does not name status {status}"
+        );
+        let row = format!("| {status} |");
+        assert!(
+            page.lines()
+                .any(|l| l.starts_with(&row) && l.contains(cause)),
+            "docs/command-line.md: no row for status {status} with {cause:?}"
+        );
+    }
 }

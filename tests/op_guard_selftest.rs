@@ -29,9 +29,10 @@ fn outside_dir_with_op() -> TempDir {
     dir
 }
 
-/// Runs `cmd` through the harness and reports whether the guard refused it with a panic.
-fn refused(cmd: &mut Command) -> bool {
-    catch_unwind(AssertUnwindSafe(|| run(cmd))).is_err()
+/// The message of the panic with which the harness must refuse to start `cmd`.
+fn refusal(cmd: &mut Command) -> String {
+    let result = catch_unwind(AssertUnwindSafe(|| run(cmd)));
+    *result.expect_err("started").downcast::<String>().unwrap()
 }
 
 fn touch_marker(sandbox: &Sandbox) -> (Command, PathBuf) {
@@ -87,7 +88,7 @@ fn a_directory_outside_the_sandbox_that_holds_op_fails_the_test_before_the_start
         format!("{}:/usr/bin:/bin", outside.path().display()),
     );
 
-    assert!(refused(&mut cmd));
+    assert_refused_outside(&refusal(&mut cmd), outside.path());
 
     assert!(!marker.exists(), "the command was started");
 }
@@ -102,7 +103,7 @@ fn a_set_path_argument_of_ssh_runner_is_checked_before_the_runner_starts() {
         .arg(format!("PATH={}", outside.path().display()))
         .arg("x");
 
-    assert!(refused(&mut cmd));
+    assert_refused_outside(&refusal(&mut cmd), outside.path());
 }
 
 // SC-201 row 4
@@ -113,7 +114,7 @@ fn a_direct_command_env_path_is_checked_before_the_start() {
     let (mut cmd, marker) = touch_marker(&sandbox);
     cmd.env("PATH", outside.path());
 
-    assert!(refused(&mut cmd));
+    assert_refused_outside(&refusal(&mut cmd), outside.path());
 
     assert!(!marker.exists());
 }
@@ -330,7 +331,7 @@ fn the_clear_record_is_not_passed_to_the_child() {
 // in the files below, which start system tools only (`pgrep`, `ps`, `cargo`) or have their own
 // harness. Entries are paths relative to `tests/`, matched exactly; an entry ending in `/` covers
 // that directory.
-const RAW_START_ALLOWED: [&str; 16] = [
+const RAW_START_ALLOWED: [&str; 15] = [
     "op_guard_selftest.rs",
     "common/pty.rs",            // `Pty::spawn` calls the guard itself
     "common/runner.rs",         // the guarded runner's own spawn
@@ -341,7 +342,6 @@ const RAW_START_ALLOWED: [&str; 16] = [
     "native_keychain.rs",
     "native_secret_service.rs",
     "destination.rs",       // pgrep
-    "hostcheck_generic.rs", // pgrep
     "wrapper_preflight.rs", // ps
     "abort/support.rs",     // pgrep
     "release/support.rs",   // pgrep

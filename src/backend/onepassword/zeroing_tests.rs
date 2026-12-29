@@ -47,12 +47,22 @@ fn every_failed_read_leaves_the_whole_buffer_zeroed() {
 
 #[test]
 fn a_timed_out_read_leaves_the_whole_buffer_zeroed() {
-    let (result, buffer) = read_with(
-        "printf 'secret-bytes'; exec sleep 30",
-        Duration::from_millis(300),
-    );
+    let f = fixture();
+    let marker = f.dir.path().join("written");
+    // 1 MiB of stderr is far more than a pipe holds, so the script reaches the marker only if
+    // the read loop went on for long after the secret was in the stdout pipe: the secret has
+    // been in the buffer. The limit is generous so that the script gets there.
+    let op = f.op(&format!(
+        "printf 'secret-bytes'; /usr/bin/head -c 1048576 /dev/zero >&2; : > '{}'; \
+         exec /bin/sleep 120",
+        marker.display()
+    ));
+    let mut buffer = vec![0xAA; 1024];
+
+    let result = read_into(&mut buffer, &spec(&op, Duration::from_secs(5)), &|_| {});
 
     assert!(matches!(result, Err(ReadError::TimedOut)));
+    assert!(marker.exists(), "timed out before the secret was read");
     assert!(buffer.iter().all(|b| *b == 0));
 }
 

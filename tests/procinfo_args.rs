@@ -18,12 +18,14 @@ use std::time::{Duration, Instant};
 
 use procinfo::args::{ArgsError, query_args};
 
-/// Kills and reaps the child even when an assertion fails.
+/// Kills the process group and reaps the child, also when an assertion fails; the group holds
+/// the askpass that `fake-ssh` started.
 struct Running(Child);
 
 impl Drop for Running {
     fn drop(&mut self) {
-        let _ = self.0.kill();
+        // SAFETY: kill with a negative PID signals the group that the child leads.
+        unsafe { libc::kill(-(self.0.id() as libc::pid_t), libc::SIGKILL) };
         let _ = self.0.wait();
     }
 }
@@ -31,7 +33,7 @@ impl Drop for Running {
 /// An askpass program that outlives the test body, so `fake-ssh` stays alive waiting for it.
 fn slow_askpass(dir: &Path) -> PathBuf {
     let path = dir.join("slow-askpass");
-    executable::write_script(&path, "exec sleep 5");
+    executable::write_script(&path, "exec sleep 120");
     path
 }
 
@@ -55,24 +57,27 @@ fn spawn_fake_ssh_as(exe: &Path, arg0: Option<&str>, record_dir: &Path, args: &[
     }
     // Not through `common` (this crate shares none of it): the environment is cleared and the
     // PATH holds system directories only, so no `op` can be found (NFR-20).
-    let child = command
-        .args(args)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("FAKE_SSH_RECORD_DIR", record_dir)
-        .env("FAKE_SSH_PROMPT", "hold")
-        .env("SSH_ASKPASS", slow_askpass(record_dir))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn fake-ssh");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let child = Running(
+        command
+            .args(args)
+            .process_group(0)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("FAKE_SSH_RECORD_DIR", record_dir)
+            .env("FAKE_SSH_PROMPT", "hold")
+            .env("SSH_ASKPASS", slow_askpass(record_dir))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn fake-ssh"),
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
     while !record_dir.join("argv").exists() {
         assert!(Instant::now() < deadline, "fake-ssh did not start");
         std::thread::sleep(Duration::from_millis(20));
     }
-    Running(child)
+    child
 }
 
 fn pid_of(child: &Running) -> procinfo::Pid {

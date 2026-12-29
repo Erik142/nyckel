@@ -1,6 +1,6 @@
 //! SIGTERM, then SIGKILL after 2000 ms (SC-71, BR-13 e and f, E-35). The assertions are an
-//! ordering and a lower bound, never an upper bound beyond the runner's 30 s timeout: a loaded
-//! machine may be slow, but SIGKILL must not come early.
+//! ordering, a lower bound and a wide upper bound: a loaded machine may be slow, but SIGKILL must
+//! not come early. The unit tests in `src/abort/tests.rs` check the exact 2000 ms.
 #![cfg(feature = "test-backend")]
 
 #[path = "abort/support.rs"]
@@ -15,7 +15,7 @@ use abort_support::{assert_ended_by_signal, assert_no_answer_recorded};
 use common::{CANARY, Sandbox};
 use support::{PASSWORD_PROMPT, wrapper};
 
-/// Lenient: the whole abort is about 2.1 s, so this only catches a hang.
+/// Lenient: starting askpass and the whole abort take about 2.1 s, so this only catches a hang.
 const LATEST_KILL: Duration = Duration::from_secs(10);
 
 /// Below the 2.0 s of the protocol by the tolerance of the spec.
@@ -27,7 +27,8 @@ fn unix_now() -> Duration {
 
 #[test]
 fn sigkill_follows_a_sigterm_that_the_ssh_process_ignores_after_at_least_1_9_seconds() {
-    // fake-ssh catches SIGTERM, records when it arrived, and carries on.
+    // fake-ssh catches SIGTERM and carries on. The time is taken from before the start of the
+    // second askpass, which sends it: the handler may run late, which would shorten the wait.
     let sandbox = Sandbox::new();
     let prompts = format!("{PASSWORD_PROMPT}\n{PASSWORD_PROMPT}");
     let mut cmd = wrapper(&sandbox, "router", &prompts);
@@ -40,8 +41,9 @@ fn sigkill_follows_a_sigterm_that_the_ssh_process_ignores_after_at_least_1_9_sec
     let arrivals = String::from_utf8(sandbox.record("sigterm_arrival")).unwrap();
     let lines: Vec<&str> = arrivals.lines().collect();
     assert_eq!(lines.len(), 1, "one SIGTERM expected: {arrivals:?}");
-    let arrival = Duration::from_nanos(lines[0].parse().unwrap());
-    let survived = observed_dead_at.saturating_sub(arrival);
+    let started = String::from_utf8(sandbox.record("askpass_starting")).unwrap();
+    let started = Duration::from_nanos(started.parse().unwrap());
+    let survived = observed_dead_at.saturating_sub(started);
     assert!(
         survived >= EARLIEST_KILL,
         "SIGKILL after {survived:?}, before {EARLIEST_KILL:?}"

@@ -1,6 +1,7 @@
 use std::os::unix::process::ExitStatusExt;
 
 use super::*;
+use crate::test_support::report_pid;
 
 fn shell(script: &str, limit: Duration) -> Result<Output, String> {
     let mut command = Command::new("/bin/sh");
@@ -149,20 +150,16 @@ fn output_beyond_the_limits_is_drained_and_dropped() {
 
 #[test]
 fn a_child_that_outlives_the_deadline_is_killed_and_reaped() {
-    let dir = tempfile::tempdir().unwrap();
-    let pid_file = dir.path().join("pid");
-    let script = format!("echo $$ > '{}'; sleep 30", pid_file.display());
+    let mut command = Command::new("/bin/sleep");
+    command.arg("30");
+    let child_pid = report_pid(&mut command);
     let started = Instant::now();
 
-    let result = shell(&script, Duration::from_millis(300));
+    let result = run(command, Duration::from_millis(300));
 
     assert_eq!(result.err().as_deref(), Some("timed out"));
     assert!(started.elapsed() < Duration::from_secs(10));
-    let pid: libc::pid_t = std::fs::read_to_string(&pid_file)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let pid = child_pid();
     // SAFETY: signal 0 only checks that the process exists; no memory is touched.
     assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "child {pid} still runs");
 }

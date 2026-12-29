@@ -12,6 +12,9 @@ use pass_through_support::connecting_ssh_started;
 
 const G_USAGE: &str = "cannot resolve the destination with ssh -G: usage: ssh";
 
+/// Compared whole: every line of ssh-pass holds "ssh", so a part of it would prove nothing.
+const NO_SSH: &str = "ssh-pass: ssh: not found in PATH (OpenSSH 8.4 or newer is required)\n";
+
 type Setup = fn(&Sandbox, &mut Command);
 
 /// One row of SC-163: the options before `--ssh`, the setup, the ssh arguments, and the
@@ -82,7 +85,7 @@ fn rows() -> Vec<Row> {
         row(DRY, g_usage_error, &["-G"], (11, G_USAGE)),
         row(&[], g_sleeps, H, (11, "timed out")),
         row(&[], old_openssh, H, (6, "8.4")),
-        row(&[], no_ssh_on_path, H, (6, "ssh")),
+        row(&[], no_ssh_on_path, H, (6, NO_SSH)),
         row(&[], missing_rule_entry, H, (3, "nosuch")),
         row(DRY, missing_rule_entry, H, (3, "nosuch")),
         row(&[], missing_default_entry, H, (3, "nosuch")),
@@ -105,7 +108,11 @@ fn sc163_a_failed_step_ends_with_its_status_and_never_passes_through() {
         let stderr = stderr_of(&output);
         let shown = format!("row {}: {stderr}", n + 1);
         assert_eq!(output.status.code(), Some(row.code), "{shown}");
-        assert!(stderr.contains(row.text), "{shown}");
+        if row.text == NO_SSH {
+            assert_eq!(stderr, NO_SSH, "{shown}");
+        } else {
+            assert!(stderr.contains(row.text), "{shown}");
+        }
         if row.code == 10 {
             let prefix = format!("ssh-pass: {}", sandbox.config_path().display());
             assert!(stderr.starts_with(&prefix), "{shown}");

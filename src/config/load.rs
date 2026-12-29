@@ -176,11 +176,7 @@ mod tests {
     fn a_mode_zero_file_cannot_be_opened() {
         let (_dir, path) = file_with(b"", 0o000);
         // SAFETY: geteuid cannot fail and takes no arguments.
-        if unsafe { libc::geteuid() } == 0 {
-            // Root opens anything, so the row is not testable; say so instead of passing quietly.
-            eprintln!("SKIPPED: running as root, the mode-0000 row needs a non-root user");
-            return;
-        }
+        assert_ne!(unsafe { libc::geteuid() }, 0, "root opens anything");
 
         let reason = read_file(&path).unwrap_err();
 

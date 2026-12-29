@@ -47,14 +47,12 @@
 //! - `FAKE_SSH_VERSION`: text for `-V` (default: an OpenSSH 10.6p1 string).
 //! - `FAKE_SSH_RECORD_DIR` (required): receives `argv`, `env` (NUL-terminated lists), `pid`,
 //!   `start`, `exe`, `sid`, `ancestors`, and per askpass run `askpass_stdout`, `askpass_status`,
-//!   `answer` (suffix `.<n>` from the second run on). `sigterm_arrival` gets one line per
-//!   SIGTERM: nanoseconds since the Unix epoch.
+//!   `answer` (suffix `.<n>` from the second run on). `askpass_starting` holds the time just
+//!   before the last askpass was started: nanoseconds since the Unix epoch.
 //! - `FAKE_SSH_PROMPT`: one prompt. `FAKE_SSH_PROMPTS`: prompts separated by LF, each
 //!   optionally followed by TAB and the value of `SSH_ASKPASS_PROMPT` for that run (the
 //!   variable is removed otherwise).
-//! - `FAKE_SSH_SIGTERM=ignore|catch`: ignore SIGTERM, or record its arrival and carry on.
-//! - `FAKE_SSH_SIGTERM_PROBE_PID_FILE=<path>` (with `catch`): at each SIGTERM also appends
-//!   `alive` or `gone` to `sigterm_probe`: whether the PID in that file still exists then.
+//! - `FAKE_SSH_SIGTERM...`: what SIGTERM does (see `fake_ssh_sigterm.rs`).
 //! - `FAKE_SSH_CHILD=<program>`: run a child first and wait for it; with
 //!   `FAKE_SSH_CHILD_VIA_SH=1` as `/bin/sh -c "<program>; true"`. The child's environment is
 //!   ours without `FAKE_SSH_CHILD*`, and every `FAKE_SSH_CHILD_<X>` replaces `FAKE_SSH_<X>`.
@@ -92,6 +90,7 @@ use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use support::env_flag;
 
@@ -225,23 +224,18 @@ fn apply_process_options(dir: &Path) -> Result<(), String> {
     support::record_process(dir).map_err(|e| format!("cannot record process: {e}"))?;
     support::write_record(dir, "fds", support::fd_kinds())
         .map_err(|e| format!("cannot record descriptors: {e}"))?;
-    match env::var("FAKE_SSH_SIGTERM").as_deref() {
-        Ok("ignore") => sigterm::ignore(),
-        Ok("catch") => sigterm::catch_and_record(&dir.join("sigterm_arrival"))
-            .map_err(|e| format!("cannot record SIGTERM: {e}"))?,
-        _ => {}
-    }
-    if let Some(pid_file) = env::var_os("FAKE_SSH_SIGTERM_PROBE_PID_FILE") {
-        sigterm::probe_pid_file(Path::new(&pid_file), &dir.join("sigterm_probe"))
-            .map_err(|e| format!("cannot set up the SIGTERM probe: {e}"))?;
-    }
+    sigterm::apply(dir)?;
     linux_options()
 }
 
 /// Starts askpass for `prompt`, `copies` times at once.
 fn start_prompt(askpass: &OsString, prompt: &Prompt, copies: usize) -> Result<Vec<Child>, String> {
     let children = (0..copies)
-        .map(|_| support::spawn_askpass(askpass, &prompt.text, prompt.prompt_var.as_deref()))
+        .map(|_| {
+            sigterm::askpass_starting();
+            support::spawn_askpass(askpass, &prompt.text, prompt.prompt_var.as_deref())
+                .inspect(|child| sigterm::askpass_started(child.id()))
+        })
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("askpass failed to start: {e}"))?;
     if env_flag("FAKE_SSH_ORPHAN") {
@@ -275,6 +269,16 @@ fn finish_and_record(mut child: Child, dir: &Path, next_index: &AtomicUsize) -> 
         .map_err(|e| failed("cannot record askpass result", e))
 }
 
+/// Taken before the start, so it is causally before anything that askpass does.
+fn record_start_time(dir: &Path) -> Result<(), String> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| format!("clock before 1970: {e}"))?
+        .as_nanos();
+    support::write_record(dir, "askpass_starting", nanos.to_string())
+        .map_err(|e| format!("cannot record the askpass start: {e}"))
+}
+
 fn run_prompts(dir: &Path, prompts: &[Prompt]) -> Result<(), String> {
     if prompts.is_empty() {
         return Ok(());
@@ -287,6 +291,7 @@ fn run_prompts(dir: &Path, prompts: &[Prompt]) -> Result<(), String> {
     };
     let next_index = AtomicUsize::new(1);
     for prompt in prompts {
+        record_start_time(dir)?;
         let children = start_prompt(&askpass, prompt, copies)?;
         finish_all(children, dir, &next_index)?;
     }
