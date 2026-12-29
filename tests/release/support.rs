@@ -135,15 +135,19 @@ pub fn when_exists<T: Send + 'static>(
     })
 }
 
-/// Waits for the first release record in `dir`, then runs `action` with its path.
+/// Waits for the first release record in `dir`, then runs `action` with its path. ssh-pass creates
+/// the file and then writes it, so a record that is still empty is not there yet.
 pub fn when_record_exists<T: Send + 'static>(
     dir: PathBuf,
     action: impl FnOnce(PathBuf) -> T + Send + 'static,
 ) -> JoinHandle<T> {
     thread::spawn(move || {
-        wait_until("a release record", || !record_names(&dir).is_empty());
-        let first = record_names(&dir).remove(0);
-        action(dir.join(first))
+        let written = || {
+            let path = dir.join(record_names(&dir).first()?);
+            (fs::metadata(&path).ok()?.len() > 0).then_some(path)
+        };
+        wait_until("a written release record", || written().is_some());
+        action(written().expect("the record stays while the backend read is held"))
     })
 }
 
