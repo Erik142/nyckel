@@ -1,0 +1,34 @@
+# Example configuration for ssh-pass.
+#
+# Copy it to ~/.config/ssh-pass/config.toml and replace the hosts and entry names, which are all
+# made up. The file holds names only, never a password. It must not be writable by group or others.
+#
+# ssh-pass uses the first rule that matches, from top to bottom. Put exact hosts above patterns.
+
+# The entry for hosts that no rule matches. Optional, and off here on purpose: ssh-pass sends this
+# password to any such server that asks for one. It must stand above the first [[host]].
+# default = "lab/shared"
+
+# One host. "match" is compared with the user@hostname that OpenSSH resolves, after ~/.ssh/config.
+[[host]]
+match = "admin@core.switch.example.net"
+entry = "network/core-switch"
+
+# Every other host below one domain. Keep the dot after the "*".
+[[host]]
+match = "admin@*.switch.example.net"
+entry = "network/switches"
+
+# Devices without a name: an address range, for one user. IPv4 and IPv6 need a rule each.
+[[host]]
+match = "root@10.0.5.0/24"
+entry = "lab/boards"
+
+[[host]]
+match = "root@2001:db8:5::/64"
+entry = "lab/boards"
+
+# A password that stays in 1Password: op://<vault>/<item>/<field>.
+[[host]]
+match = "backup@nas.example.net"
+entry = "op://Infra/nas/password"

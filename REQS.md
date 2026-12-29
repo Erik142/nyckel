@@ -29,6 +29,8 @@ Revision 3.3 (2026-12-28; approved by the owner at Gate A on 2026-12-28) adds `s
 
 Revision 3.1 (2026-12-13; approved by owner at Gate A 2026-12-13; source: the owner's Gate C input of 2026-12-13 on the Low findings F1 to F3 of the v0.3 security inspection, `docs/security-inspection.md`, section "Findings of the v0.3 inspection"): F1: in the release state the signal handler zeroes the registered secret buffers before it ends the `op read` child, so an `op` that does not die no longer delays the zeroing by up to 2000 ms; `op` is still ended and reaped before R receives SIGTERM (FR-246, FR-234, DN-10, DN-17, E-79, A-79). F2: the display form also makes the Unicode format characters (general category Cf, Unicode 17.0) and the line and paragraph separators U+2028 and U+2029 visible, so bidi controls and zero-width characters in a server prompt, an entry name or `op`'s stderr cannot reorder or hide text (BR-21 f, i, j; DN-18; A-80). F3: the lookup of `op` searches only absolute `PATH` elements, so the working directory never decides which `op` runs (BR-45 a, BR-46 a; A-81). F4 (the wrapper pre-flight and askpass mode resolve `op` separately, so the checked `op` and the started `op` can differ) is accepted by the owner and unchanged (A-81). No ID is renumbered or retired; new IDs continue the numbering: FR-246, SC-206 to SC-214, A-79 to A-81, DN-18. Requirements changed in place are marked "(changed in 3.1)". The owner answered Q48 and Q49 at Gate A on 2026-12-13, accepting both proposed defaults (A-80).
 
+Editorial change of 2026-12-29 (no behaviour changes): the user documentation moved from the README to the pages in `docs/`. FR-165, FR-201, FR-242, FR-253, BR-37, BR-41, BR-48, SC-153 and SC-233 name the pages; the text of BR-37 and the content of the others are unchanged.
+
 Contract changes in 2.0 (v0.1 behaviour that changes; implementers and tests must follow):
 1. A first argument (after the ssh-pass options of BR-26) that is not `--pass`, `--`, a command word or a help or version flag selects mapping mode (FR-121). In v0.1 such an invocation was a usage error (E-01, exit 2). Example: `ssh-pass foo` now runs `ssh -V`, reads the config file and runs `ssh -G foo`; without a matching rule it exits 9 (E-52; since 2.1 it passes through, contract change 11). SC-04 lost its rows `foo` and `get router`; SC-113 and SC-114 cover these invocations.
 2. Generic mode releases a secret only to an ssh process whose destination passes the host check (BR-04 g, BR-32), and the wrapper refuses to start when no config rule names the entry (exit 9, E-58). The v0.1 generic-mode scenarios run with the fixture config file of the Acceptance Criteria (one catch-all rule for their entry).
@@ -416,8 +418,8 @@ Debug log (v0.2)
 - FR-173 [Must]: ssh-pass shall write the `warning:` line of BR-36 only in the report (FR-171) and as the debug line of FR-172.
 
 Documentation (v0.2)
-- FR-165 [Must]: The README shall contain the sections of BR-37 in place of the section "Generic mode (`--`): trusted commands only".
-- FR-201 [Should] (A-55): The README shall contain a section for devices with changing addresses that states points a. to d. of BR-41.
+- FR-165 [Must]: The user documentation (`docs/usage.md`; the README until 2026-12-29) shall contain the sections of BR-37 in place of the section "Generic mode (`--`): trusted commands only".
+- FR-201 [Should] (A-55): The user documentation (`docs/changing-addresses.md`; the README until 2026-12-29) shall contain a page for devices with changing addresses that states points a. to d. of BR-41.
 
 Askpass mode
 - FR-19 [Must]: In askpass mode, ssh-pass shall classify the prompt as password prompt or other prompt according to BR-03.
@@ -577,7 +579,7 @@ Secret hygiene
 
 Version and documentation (v0.3, revision 3.0)
 - FR-241 [Should] (A-67): When the only argument is `--version` or `-V`, ssh-pass shall write `ssh-pass 0.3.0` and LF to stdout (FR-05).
-- FR-242 [Should]: The README shall contain a section "1Password entries" that states points a. to g. of BR-48.
+- FR-242 [Should]: The user documentation (`docs/1password.md`; the README until 2026-12-29) shall contain a page "1Password entries" that states points a. to g. of BR-48.
 
 Rationale (informative; moved out of the requirements in 1.7)
 - FR-48, FR-75, FR-180, FR-181: defence in depth against tools that read process memory or crash dumps, such as crash reporters, core-dump collectors and debuggers attached from the operator's session. They do not bring malicious same-user code into the threat model (A-02).
@@ -850,7 +852,7 @@ Retired IDs (kept for traceability; numbers are not reused)
   7. `backend:` line: `backend: macOS Keychain`, `backend: Secret Service`, `backend: test` (fake backend) or, changed in 3.0, `backend: 1Password` (a 1Password entry, BR-44), written after the existence check or the availability check (BR-45).
   8. `entry status:` line: `entry status: exists`, `entry status: not found`, `entry status: locked` (E-10) or `entry status: unavailable` (E-11), written after the existence check. Changed in 3.0: for a 1Password entry, written after the availability check: `entry status: not checked (1Password)` when `op` was found (the item is not read, A-59), or `entry status: unavailable` when it was not (E-73).
   9. `command:` line: `command: <word> <word> ...`, `--dry-run` only, written when steps 1 to 5 passed, or pass-through applies, and, in generic mode, the command lookup of FR-170 succeeded. The words are those the wrapper would execute: in plain wrapper mode the `ssh` executable path, `-o`, `NumberOfPasswordPrompts=1` and the ssh arguments; in pass-through the `ssh` executable path and the ssh arguments (FR-189); in generic mode the command and its arguments as given. A word that is empty or contains a space, TAB, `"`, `'` or `\` is enclosed in `"`, with `"` and `\` preceded by `\`.
-- BR-37: README text for mapping mode and generic mode (FR-165; revision 2.1 adds the first section, and adds one sentence to and changes one sentence of the second, A-55). The two README sections read exactly, one directly after the other (line breaks as shown):
+- BR-37: Text of `docs/usage.md` (the README until 2026-12-29) for mapping mode and generic mode (FR-165; revision 2.1 adds the first section, and adds one sentence to and changes one sentence of the second, A-55). The two sections read exactly, one directly after the other (line breaks as shown):
 ```markdown
 ## Mapping mode (`ssh-pass user@host`)
 
@@ -947,7 +949,7 @@ your user account: they can change the configuration or start `ssh` with ssh-pas
   c. Environment: the environment of ssh-pass, unchanged; no variable is set, changed or removed, including `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE` and every `SSH_PASS_*` variable (FR-191, FR-203, FR-204). Started under another ssh-pass wrapper, the `ssh` keeps that wrapper's variables and is subject to its binding like any other `ssh` process (BR-04, BR-32; E-70).
   d. No backend access (FR-190, FR-202, FR-103); no `SSH_PASS_BINDING` is written; nothing is written to stdout or stderr without `-v` (FR-192).
   e. Never a fallback: a failure at steps 1 to 4 of BR-14 ends ssh-pass with its status (2, 6, 10 or 11), and an entry that a rule or the default selected but that does not exist ends it with 3 (E-09); changed in 3.0: a selected 1Password entry whose availability check fails ends it with 5 (FR-219, E-73, E-74); pass-through is not chosen after a failure (FR-195, FR-205, E-71).
-- BR-41 (A-55; content, not exact text; checked by inspection): The README guidance for devices with changing addresses (FR-201) covers these points:
+- BR-41 (A-55; content, not exact text; checked by inspection): The guidance for devices with changing addresses (FR-201) covers these points:
   a. Situation: devices, such as embedded Linux on DHCP, whose addresses are not known in advance, that share one user and password and cannot hold SSH keys.
   b. Prefer names: when the devices announce a name through mDNS (`<name>.local`) or register it in DNS through DHCP, write a suffix rule with the user, such as `root@*.local` or `root@*.lab.example`. Any machine on the local network can claim an mDNS name, so the host-key check of d. is still needed.
   c. Otherwise write an address range with the user that is not wider than the DHCP pool, such as `root@10.0.5.0/24`, not `root@10.0.5.*`.
@@ -977,7 +979,7 @@ your user account: they can change the configuration or start `ssh` with ssh-pas
   f. Abort reasons (the `<reason>` of BR-13 a), the first applicable: no `op` found -> `1Password unavailable: op not found`; start failure -> `1Password unavailable: cannot run op: <OS error description>`; read timeout -> `1Password read timed out after 60 s`; stdout over 1024 bytes -> `invalid secret from 1Password`; non-zero exit or a signal that ssh-pass did not send -> `1Password read failed: <cause>`, where `<cause>` is the first line of the child's stderr when that line is not empty: ssh-pass first cuts the raw line at 200 bytes and then converts the cut bytes to display form (BR-21, including g), so the shown text can exceed 200 characters (a control byte becomes two characters, a cut UTF-8 sequence becomes U+FFFD; changed in 3.1: a character of BR-21 i or j, two to four bytes, becomes one `?`, so it never makes the text longer), otherwise `exit status <n>` or `killed by signal <n>`; exit 0 with bytes that violate BR-07 after d. -> `invalid secret from 1Password`. No reason contains a byte of the child's stdout.
   g. Every failure of a. to f. is an abort (FR-24, BR-13): the prompt is never delegated, `op` is never started a second time (FR-235), and no other backend is tried (BR-44).
 - BR-47 (A-63; revision 3.0): Environment of every `op` child (BR-45 b, BR-46 b): the environment of the ssh-pass process with `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE` and every variable whose name starts with `SSH_PASS_` removed. Every other variable, including every variable whose name starts with `OP_` (C-27), is passed unchanged. No variable is added.
-- BR-48 (revision 3.0; content, not exact text; checked by inspection): The README section "1Password entries" (FR-242) states:
+- BR-48 (revision 3.0; content, not exact text; checked by inspection): The page "1Password entries" (FR-242) states:
   a. The two reference forms `op://<vault>/<item>/<field>` and `op://<vault>/<item>/<section>/<field>`, the allowed characters and the 512-byte limit of BR-43, that a name with other characters is written as its 1Password ID, that a reference with spaces is quoted in the shell, and that ssh-pass compares references with their letter case as written.
   b. Where a reference can be used: after `--pass`, as `entry` of a rule and as `default`; that the host binding and the host check work for references as for other entry names; and that, as for native entries, the `default` entry is unbound and gets no host check (A-31).
   c. The prerequisites: `op` version 2 or later on `PATH`, and the 1Password desktop app with the CLI integration turned on (or another `op` sign-in that the operator has set up); the `OP_*` variables reach `op` unchanged (BR-47).
@@ -2183,7 +2185,7 @@ Scenario Outline SC-134: Host check in generic mode (FR-144, FR-145, FR-147, FR-
     | admin@evil   | "orig-answer"   | contains "ssh-pass: entry 'router' is not bound to admin@evil; prompt delegated"  | 0       |
   (Every fake-ssh sends the same prompt naming admin@good: the prompt text does not decide, A-29.)
 
-Scenario SC-135: Generic mode releases only to bound destinations, as the README states (BR-37, BR-31, BR-32, A-05, E-59)
+Scenario SC-135: Generic mode releases only to bound destinations, as the documentation states (BR-37, BR-31, BR-32, A-05, E-59)
   Given SSH_PASS_ORIG_ASKPASS points to orig-askpass, and the config file holds only the rule match = "admin@good.example", entry = "router"
   When the operator runs "ssh-pass --pass router -- ssh-runner admin@good.example --next admin@evil.example", and each fake-ssh asks "admin@good.example's password: "
   Then the fake-ssh for admin@good.example records the answer "canary-7f3a9c"
@@ -2329,7 +2331,7 @@ Scenario SC-151 [unit (design)]: Other exec failures exit 1 (E-65, BR-09)
   When the wrapper maps the exec failure for the program "scp"
   Then the outcome is exit status 1 with the message "scp: " followed by the operating system's description of E2BIG
 
-Scenario Outline SC-152: Generic-mode refusals and the catch-all rule, as the README states (FR-141, BR-31, BR-37, A-31, E-58)
+Scenario Outline SC-152: Generic-mode refusals and the catch-all rule, as the documentation states (FR-141, BR-31, BR-37, A-31, E-58)
   Given SSH_PASS_ORIG_ASKPASS points to orig-askpass and the config file <config>
   When the operator runs "<command>" and a started fake-ssh asks "admin@evil.example's password: "
   Then <outcome>
@@ -2358,12 +2360,13 @@ Scenario SC-157: A terminal answer never appears in a debug line (FR-175, FR-161
   Then askpass stdout = "pp-5d2e\n"
   And the stderr file contains "ssh-pass: debug: action: delegate: terminal" and does not contain "pp-5d2e"
 
-Scenario SC-153: The README states mapping mode and the generic-mode binding (FR-165, BR-37; text changed in 2.1)
-  Given README.md of the repository
+Scenario SC-153: The usage page states mapping mode and the generic-mode binding (FR-165, BR-37; text changed in 2.1)
+  Given docs/usage.md of the repository
   When its text is compared with BR-37 (line endings normalised to LF)
-  Then README.md contains the text of BR-37 exactly
+  Then docs/usage.md contains the text of BR-37 exactly
   And that text names the exit statuses 6, 10 and 11 with which the `--ssh` function stops before `ssh` runs (A-46, A-47, A-50)
-  And README.md contains no heading "Generic mode (`--`): trusted commands only"
+  And neither docs/usage.md nor README.md contains a heading "Generic mode (`--`): trusted commands only"
+  And README.md links to docs/usage.md
 ```
 
 Pass-through and the proxy form (v0.2, revision 2.1)
@@ -3196,7 +3199,7 @@ Scenario SC-202: A 1Password entry with real OpenSSH and the fake op (FR-209, FR
 | FR-154 to FR-157 | test (fake): SC-126, SC-127, SC-118, SC-149 (FR-157 with the command lookup), SC-165 (pass-through report) |
 | FR-158 to FR-164, FR-174 to FR-176, BR-35 | test (fake): SC-110 (last row), SC-128 to SC-131, SC-157 (FR-175), SC-164 (pass-through lines; FR-159, FR-160 exception), SC-66 (runs with `-v`); test (unit): the debug lines of a release of the 13-byte canary contain neither the canary (FR-163) nor its length (FR-174); inspection: every debug call site writes names and decisions only |
 | FR-165, BR-37 | test (documentation check): SC-153; test (fake): SC-135, SC-152, SC-158, SC-160, SC-170 (the behaviour the text states); inspection: the `known_hosts` advice of BR-37 (A-38 e) |
-| FR-201, BR-41 | inspection: the README covers points a. to d. of BR-41 |
+| FR-201, BR-41 | inspection: `docs/changing-addresses.md` covers points a. to d. of BR-41 |
 | E-62 (A-41) | inspection: no signal handler is installed before the release state; accepted residual risk (Q29) |
 | FR-169 (E-66) | test (fake): SC-131, SC-150 |
 | FR-170 | test (fake): SC-149 |
@@ -3216,7 +3219,7 @@ Scenario SC-202: A 1Password entry with real OpenSSH and the fake op (FR-209, FR
 | FR-233, FR-234, FR-246 (3.1), E-79 | test (fake): SC-182 (2 MiB row), SC-184, SC-185 (four signals), SC-191 (`op --version` timeout row), `op_is_gone_before_the_sigterm_reaches_ssh` (`tests/op_read_signals.rs`; FR-234: `op` reaped before R receives SIGTERM); test (unit): SC-206 (FR-246, FR-234 with an op child), SC-212 (FR-246 without an op child); inspection (changed in 3.1): the signal handler of the release state zeroes the registered buffers, then sends SIGKILL to the recorded `op` child and waits for it, then performs the remaining steps of DN-10 |
 | FR-236 to FR-240, E-80 | test (fake): SC-194, SC-195, SC-203 |
 | FR-241 | test (fake): SC-200 |
-| FR-242, BR-48 | inspection: the README covers points a. to g. of BR-48 |
+| FR-242, BR-48 | inspection: `docs/1password.md` covers points a. to g. of BR-48 |
 | NFR-24, NFR-25 | test (harness self-test): SC-205; inspection: `native.yml` is the only workflow that sets `SSH_PASS_NATIVE_TESTS` |
 | FR-243 to FR-245 (audit-pass splits), E-81, A-77, A-78 | test (fake): SC-180, SC-182 (FR-243), SC-183 (FR-244: kill row; FR-245: mode 0644 row), SC-184 (HOLD row, A-78), SC-204 (E-81) |
 | FR-247 to FR-253, BR-49, BR-50, E-82, NFR-26 (revision 3.3) | test, inspection and manual checks: SC-215 to SC-235 in `reqs/shell-setup.md` |
