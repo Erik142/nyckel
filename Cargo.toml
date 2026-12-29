@@ -27,7 +27,7 @@ core-foundation = "0.10"
 # Blocking Secret Service client over D-Bus (pure Rust, no libdbus, no OpenSSL); see docs/decisions/linux-backend.md.
 secret-service = { version = "=5.2.0", default-features = false, features = ["rt-async-io-crypto-rust"] }
 # Already in the tree through secret-service; named directly for D-Bus error names.
-zbus = { version = "=5.19.1", default-features = false, features = ["blocking-api", "async-io"] }
+zbus = { version = "=5.19.2", default-features = false, features = ["blocking-api", "async-io"] }
 
 [dev-dependencies]
 tempfile = "3"
