@@ -23,7 +23,7 @@ fn system(program: &str) -> Command {
 }
 
 /// Like `std::fs::copy` for an executable: `dest` gets the content and permission bits of
-/// `source`.
+/// `source`. A copy named `ssh` or `op` has run once when this returns (see `run_once`).
 pub fn copy_executable(source: impl AsRef<Path>, dest: impl AsRef<Path>) {
     let (source, dest) = (source.as_ref(), dest.as_ref());
     let mut cp = system("/bin/cp");
@@ -36,6 +36,24 @@ pub fn copy_executable(source: impl AsRef<Path>, dest: impl AsRef<Path>) {
     // Independent of the umask.
     let permissions = fs::metadata(source).expect("source metadata").permissions();
     fs::set_permissions(dest, permissions).expect("set permissions");
+    let timed = dest.file_name().is_some_and(|n| n == "ssh" || n == "op");
+    if cfg!(target_os = "macos") && timed {
+        run_once(dest);
+    }
+}
+
+/// macOS checks a new executable file when it first runs, which can take seconds on a loaded
+/// machine. ssh-pass gives `ssh -V`, `ssh -G` and `op --version` 5 s, so that check has to be over
+/// before a test starts ssh-pass. Without their record directory the fakes record nothing.
+fn run_once(fake: &Path) {
+    Command::new(fake)
+        .arg("-V")
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap_or_else(|e| panic!("run {fake:?} once: {e}"));
 }
 
 /// Like `std::fs::write` followed by `chmod mode`, for a file that may be executed.
