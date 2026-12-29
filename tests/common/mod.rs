@@ -1,6 +1,6 @@
 //! Shared test support: a sandbox with fake executables first in `PATH`, a fake-backend state
 //! file, a timeout-guarded runner, a pty harness, the canary guard and the safety guard
-//! (`op_guard`: no test `PATH` reaches a real `op`, and ssh-pass under test is a fake-backend
+//! (`op_guard`: no test `PATH` reaches a real `op`, and nyckel under test is a fake-backend
 //! build).
 //!
 //! Every `Sandbox` runs the canary guard when it is dropped, so each test that uses it is
@@ -33,19 +33,21 @@ pub use fake_store::{FakeStore, StoreMode};
 pub use runner::TimedOut;
 
 pub const CANARY: &str = "canary-7f3a9c";
+/// The old name of the project: the old service and the directory of the old config file.
+pub const OLD_NAME: &str = "ssh-pass";
 /// The secret that the fake `op` serves for `op://Infra/router/password` (SC-180).
 pub const OP_CANARY: &str = "op-canary-4b1d9e";
 
-/// Test knobs of ssh-pass for `ssh -V` with `ssh -G`, and for `op --version`.
-pub const SSH_LIMIT: &str = "SSH_PASS_TEST_SSH_TIMEOUT_MS";
-pub const OP_VERSION_LIMIT: &str = "SSH_PASS_TEST_OP_VERSION_TIMEOUT_MS";
+/// Test knobs of nyckel for `ssh -V` with `ssh -G`, and for `op --version`.
+pub const SSH_LIMIT: &str = "NYCKEL_TEST_SSH_TIMEOUT_MS";
+pub const OP_VERSION_LIMIT: &str = "NYCKEL_TEST_OP_VERSION_TIMEOUT_MS";
 /// The limit in tests that are not about it: the product's 5 s can pass on a loaded machine
 /// before the program has even started. Less than the 30 s of the runner, so that a program that
-/// hangs still ends with the message of ssh-pass.
+/// hangs still ends with the message of nyckel.
 const WIDE_LIMIT_MS: &str = "20000";
 
-pub fn ssh_pass_exe() -> &'static str {
-    env!("CARGO_BIN_EXE_ssh-pass")
+pub fn nyckel_exe() -> &'static str {
+    env!("CARGO_BIN_EXE_nyckel")
 }
 
 pub const FAKE_SSH_EXE: &str = env!("CARGO_BIN_EXE_fake-ssh");
@@ -140,9 +142,9 @@ impl Sandbox {
         self.path("home")
     }
 
-    /// The config file of ssh-pass inside the sandbox (`XDG_CONFIG_HOME` points at `config/`).
+    /// The config file of nyckel inside the sandbox (`XDG_CONFIG_HOME` points at `config/`).
     pub fn config_path(&self) -> PathBuf {
-        self.path("config").join("ssh-pass").join("config.toml")
+        self.path("config").join("nyckel").join("config.toml")
     }
 
     /// Writes the config file with mode 0600 (BR-28 b accepts it).
@@ -212,15 +214,15 @@ impl Sandbox {
         executable::write_script(self.bin_dir().join(name), body);
     }
 
-    /// Where release records live (DN-04): `$XDG_RUNTIME_DIR/ssh-pass` on Linux,
-    /// `$TMPDIR/ssh-pass-<uid>` on macOS. The sandbox sets only the variable that applies.
+    /// Where release records live (DN-04): `$XDG_RUNTIME_DIR/nyckel` on Linux,
+    /// `$TMPDIR/nyckel-<uid>` on macOS. The sandbox sets only the variable that applies.
     pub fn release_record_dir(&self) -> PathBuf {
         if cfg!(target_os = "linux") {
-            return self.path("xdg").join("ssh-pass");
+            return self.path("xdg").join("nyckel");
         }
         // SAFETY: getuid cannot fail and takes no arguments.
         let uid = unsafe { libc::getuid() };
-        self.path("tmp").join(format!("ssh-pass-{uid}"))
+        self.path("tmp").join(format!("nyckel-{uid}"))
     }
 
     /// Environment builder: clears the environment, then sets a `PATH` with `bin/` first,
@@ -235,7 +237,7 @@ impl Sandbox {
             .env("HOME", self.home_dir())
             .env("TMPDIR", self.path("tmp"))
             .env("XDG_CONFIG_HOME", self.path("config"))
-            .env("SSH_PASS_TEST_BACKEND", self.state_file())
+            .env("NYCKEL_TEST_BACKEND", self.state_file())
             .env(SSH_LIMIT, WIDE_LIMIT_MS)
             .env(OP_VERSION_LIMIT, WIDE_LIMIT_MS)
             .env("FAKE_OP_RECORD_DIR", self.op_records_dir())
@@ -269,9 +271,9 @@ impl Sandbox {
         cmd
     }
 
-    /// `ssh-pass` with the sandbox environment.
-    pub fn ssh_pass(&self, args: &[&str]) -> Command {
-        let mut cmd = self.command(ssh_pass_exe());
+    /// `nyckel` with the sandbox environment.
+    pub fn nyckel(&self, args: &[&str]) -> Command {
+        let mut cmd = self.command(nyckel_exe());
         cmd.args(args);
         cmd
     }

@@ -40,7 +40,7 @@ Build dependencies on the image: `build-essential zlib1g-dev perl curl ca-certif
   client of NFR-11) untouched.
 - Alternatives rejected: a distro image that ships an old OpenSSL (a pinned old Ubuntu container adds
   a second image and its own glibc/runner constraints); `--without-openssl` (8.4p1 portable still
-  needs libcrypto for the key exchange and host key algorithms ssh-pass E2E relies on).
+  needs libcrypto for the key exchange and host key algorithms nyckel E2E relies on).
 
 ## What was and was not verified (spike evidence)
 

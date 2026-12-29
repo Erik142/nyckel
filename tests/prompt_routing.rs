@@ -1,7 +1,7 @@
 //! Routing of prompts that are not answered from the store: delegation to the original askpass
 //! program, to the terminal, and the behaviour of both under failure and signals.
 //!
-//! fake-ssh is started directly (not through the wrapper) with `SSH_ASKPASS` set to ssh-pass,
+//! fake-ssh is started directly (not through the wrapper) with `SSH_ASKPASS` set to nyckel,
 //! so these tests do not depend on how the wrapper builds the environment.
 #![cfg(feature = "test-backend")]
 
@@ -11,26 +11,26 @@ use std::os::unix::fs::symlink;
 use std::process::Command;
 
 use common::pty::{Pty, WAIT};
-use common::{Sandbox, ssh_pass_exe, stderr_of};
+use common::{Sandbox, nyckel_exe, stderr_of};
 
 const PASSPHRASE_PROMPT: &str = "Enter passphrase for key '/k': ";
 const HOST_KEY_PROMPT: &str =
     "Are you sure you want to continue connecting (yes/no/[fingerprint])? ";
 const NOTIFICATION: &str = "Confirm user presence for key ED25519-SK SHA256:abc";
 
-/// `ssh-pass` in askpass mode, started directly with `prompt`.
+/// `nyckel` in askpass mode, started directly with `prompt`.
 fn askpass(sandbox: &Sandbox, prompt: &str) -> Command {
-    let mut cmd = sandbox.ssh_pass(&[prompt]);
-    cmd.env("SSH_PASS_ENTRY", "router");
+    let mut cmd = sandbox.nyckel(&[prompt]);
+    cmd.env("NYCKEL_ENTRY", "router");
     cmd
 }
 
-/// fake-ssh asking for `prompts` (see `FAKE_SSH_PROMPTS`) through ssh-pass as `SSH_ASKPASS`.
+/// fake-ssh asking for `prompts` (see `FAKE_SSH_PROMPTS`) through nyckel as `SSH_ASKPASS`.
 fn fake_ssh(sandbox: &Sandbox, prompts: &str) -> Command {
     let mut cmd = sandbox.command(sandbox.bin_dir().join("ssh"));
     cmd.arg("admin@10.0.0.1")
-        .env("SSH_ASKPASS", ssh_pass_exe())
-        .env("SSH_PASS_ENTRY", "router")
+        .env("SSH_ASKPASS", nyckel_exe())
+        .env("NYCKEL_ENTRY", "router")
         .env("FAKE_SSH_PROMPTS", prompts);
     cmd
 }
@@ -38,7 +38,7 @@ fn fake_ssh(sandbox: &Sandbox, prompts: &str) -> Command {
 fn with_orig_askpass(sandbox: &Sandbox, cmd: &mut Command) {
     sandbox.install("orig-askpass", env!("CARGO_BIN_EXE_orig-askpass"));
     cmd.env(
-        "SSH_PASS_ORIG_ASKPASS",
+        "NYCKEL_ORIG_ASKPASS",
         sandbox.bin_dir().join("orig-askpass"),
     );
 }
@@ -83,7 +83,7 @@ fn original_askpass_failure_status_is_relayed_without_output_or_diagnostic() {
     sandbox.install_script("failing-askpass", "exit 1");
     let mut cmd = askpass(&sandbox, "(admin@h) Verification code: ");
     cmd.env(
-        "SSH_PASS_ORIG_ASKPASS",
+        "NYCKEL_ORIG_ASKPASS",
         sandbox.bin_dir().join("failing-askpass"),
     );
 
@@ -101,7 +101,7 @@ fn original_askpass_status_other_than_one_is_relayed_unchanged() {
     sandbox.install_script("status-askpass", "printf 'x\\n'; exit 7");
     let mut cmd = askpass(&sandbox, PASSPHRASE_PROMPT);
     cmd.env(
-        "SSH_PASS_ORIG_ASKPASS",
+        "NYCKEL_ORIG_ASKPASS",
         sandbox.bin_dir().join("status-askpass"),
     );
 
@@ -210,8 +210,8 @@ fn without_a_controlling_terminal_askpass_fails_and_ssh_sees_an_empty_answer() {
     let mut cmd = sandbox.command("/bin/sh");
     cmd.args(["-c", r#""$0" admin@10.0.0.1; true"#])
         .arg(sandbox.bin_dir().join("ssh"))
-        .env("SSH_ASKPASS", ssh_pass_exe())
-        .env("SSH_PASS_ENTRY", "router")
+        .env("SSH_ASKPASS", nyckel_exe())
+        .env("NYCKEL_ENTRY", "router")
         .env("FAKE_SSH_NEW_SESSION", "1")
         .env("FAKE_SSH_PROMPTS", PASSPHRASE_PROMPT);
 
@@ -222,7 +222,7 @@ fn without_a_controlling_terminal_askpass_fails_and_ssh_sees_an_empty_answer() {
     assert_eq!(sandbox.record("answer"), b"");
     let stderr = stderr_of(&output);
     assert!(
-        stderr.starts_with("ssh-pass: cannot open /dev/tty"),
+        stderr.starts_with("nyckel: cannot open /dev/tty"),
         "{stderr}"
     );
 }
@@ -241,7 +241,7 @@ fn end_of_input_at_the_terminal_fails_and_restores_echo() {
     assert_eq!(sandbox.record("askpass_status"), b"exit 1");
     assert_eq!(sandbox.record("answer"), b"");
     assert!(
-        pty.output().contains("ssh-pass: end of input"),
+        pty.output().contains("nyckel: end of input"),
         "{:?}",
         pty.output()
     );
@@ -262,7 +262,7 @@ fn ctrl_c_at_the_terminal_exits_1_with_a_diagnostic_and_restores_echo() {
     assert_eq!(finish(&mut pty), Some(1));
 
     assert!(
-        pty.output().contains("ssh-pass: interrupted"),
+        pty.output().contains("nyckel: interrupted"),
         "{:?}",
         pty.output()
     );
@@ -282,7 +282,7 @@ fn sigterm_while_waiting_for_the_answer_exits_143_and_restores_echo() {
 
     assert_eq!(finish(&mut pty), Some(143));
 
-    assert!(pty.output().contains("ssh-pass: terminated by SIGTERM"));
+    assert!(pty.output().contains("nyckel: terminated by SIGTERM"));
     assert!(pty.echo_enabled(), "echo must be back on");
 }
 
@@ -291,14 +291,14 @@ fn sigterm_while_waiting_for_the_answer_exits_143_and_restores_echo() {
 fn original_askpass_that_cannot_start_fails_without_a_prompt_on_the_terminal() {
     let sandbox = Sandbox::new();
     let mut cmd = askpass(&sandbox, "(admin@h) Verification code: ");
-    cmd.env("SSH_PASS_ORIG_ASKPASS", "/nonexistent/askpass");
+    cmd.env("NYCKEL_ORIG_ASKPASS", "/nonexistent/askpass");
     let mut pty = Pty::spawn(&mut cmd);
 
     assert_eq!(finish(&mut pty), Some(1));
 
     let screen = pty.output();
     assert!(
-        screen.starts_with("ssh-pass: cannot start the original askpass '/nonexistent/askpass'"),
+        screen.starts_with("nyckel: cannot start the original askpass '/nonexistent/askpass'"),
         "{screen:?}"
     );
     assert!(!screen.contains("Verification code"), "{screen:?}");
@@ -306,11 +306,11 @@ fn original_askpass_that_cannot_start_fails_without_a_prompt_on_the_terminal() {
 
 // SC-45
 #[test]
-fn original_askpass_naming_ssh_pass_itself_falls_back_to_the_terminal() {
+fn original_askpass_naming_nyckel_itself_falls_back_to_the_terminal() {
     let sandbox = Sandbox::new();
-    symlink(ssh_pass_exe(), sandbox.bin_dir().join("ssh-pass")).expect("symlink to ssh-pass");
+    symlink(nyckel_exe(), sandbox.bin_dir().join("nyckel")).expect("symlink to nyckel");
     let mut cmd = fake_ssh(&sandbox, PASSPHRASE_PROMPT);
-    cmd.env("SSH_PASS_ORIG_ASKPASS", "ssh-pass");
+    cmd.env("NYCKEL_ORIG_ASKPASS", "nyckel");
     let mut pty = on_terminal(cmd, PASSPHRASE_PROMPT, Some("pp\n"));
 
     assert_eq!(finish(&mut pty), Some(0));
@@ -337,12 +337,12 @@ mod answer_length_limit {
     fn terminal_answer_of_1023_bytes_is_passed_on_with_its_lf() {
         let sandbox = Sandbox::new();
         // fake-ssh reads at most 1023 bytes, as ssh does (C-07), so its record cannot show the
-        // LF. This askpass keeps everything ssh-pass wrote, then hands it on to fake-ssh.
+        // LF. This askpass keeps everything nyckel wrote, then hands it on to fake-ssh.
         sandbox.install_script(
             "tee-askpass",
             &format!(
                 r#"'{}' "$@" >"$HOME/written"; status=$?; cat "$HOME/written"; exit $status"#,
-                ssh_pass_exe()
+                nyckel_exe()
             ),
         );
         let mut cmd = fake_ssh(&sandbox, PASSPHRASE_PROMPT);
@@ -369,7 +369,7 @@ mod answer_length_limit {
         assert_eq!(sandbox.record("askpass_stdout"), b"");
         assert_eq!(sandbox.record("askpass_status"), b"exit 1");
         assert_eq!(sandbox.record("answer"), b"");
-        assert!(pty.output().contains("ssh-pass: "), "{:?}", pty.output());
+        assert!(pty.output().contains("nyckel: "), "{:?}", pty.output());
         assert!(pty.echo_enabled(), "echo must be back on");
     }
 }

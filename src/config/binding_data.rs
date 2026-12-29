@@ -1,4 +1,4 @@
-//! `SSH_PASS_BINDING`: encoding, parsing and the binding rule (BR-31, BR-34, DN-12).
+//! `NYCKEL_BINDING`: encoding, parsing and the binding rule (BR-31, BR-34, DN-12).
 //!
 //! Format: the version character, then per rule an LF, the entry name, a TAB and the pattern. The
 //! version is `2` when a rule is a CIDR rule (BR-39) and `1` otherwise, so that a reader that
@@ -28,7 +28,7 @@ impl fmt::Display for InvalidBindingData {
     }
 }
 
-/// DN-12: the value for `SSH_PASS_BINDING`, rules in the given order.
+/// DN-12: the value for `NYCKEL_BINDING`, rules in the given order.
 pub fn encode(rules: &[Rule]) -> String {
     let version = if rules
         .iter()

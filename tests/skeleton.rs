@@ -8,13 +8,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-use common::{CANARY, Sandbox, run, ssh_pass_exe, stderr_of};
+use common::{CANARY, Sandbox, nyckel_exe, run, stderr_of};
 
 /// SC-03 and FR-02, FR-09 to FR-13, FR-56 for the given wrapper invocation.
 fn assert_plain_wrapper_invocation(wrapper_args: &[&str]) {
     let sandbox = Sandbox::new();
 
-    let output = run(&mut sandbox.ssh_pass(wrapper_args));
+    let output = run(&mut sandbox.nyckel(wrapper_args));
 
     assert_eq!(
         output.status.code(),
@@ -27,13 +27,13 @@ fn assert_plain_wrapper_invocation(wrapper_args: &[&str]) {
         ["-o", "NumberOfPasswordPrompts=1", "admin@10.0.0.1"]
     );
     let env = sandbox.record_list("env");
-    let own_path = fs::canonicalize(ssh_pass_exe()).unwrap();
+    let own_path = fs::canonicalize(nyckel_exe()).unwrap();
     assert!(env.contains(&"SSH_ASKPASS_REQUIRE=force".to_owned()));
-    assert!(env.contains(&"SSH_PASS_ENTRY=router".to_owned()));
+    assert!(env.contains(&"NYCKEL_ENTRY=router".to_owned()));
     assert!(env.contains(&format!("SSH_ASKPASS={}", own_path.display())));
     // FR-14: the wrapper replaces itself, so fake-ssh runs under the wrapper's PID.
     let pid = String::from_utf8(sandbox.record("pid")).unwrap();
-    assert!(env.contains(&format!("SSH_PASS_WRAPPER_PID={pid}")));
+    assert!(env.contains(&format!("NYCKEL_WRAPPER_PID={pid}")));
 }
 
 #[test]
@@ -49,7 +49,7 @@ fn wrapper_with_equals_form_starts_ssh_with_askpass_environment() {
 #[test]
 fn askpass_releases_secret_and_lf_for_a_password_prompt() {
     let sandbox = Sandbox::new();
-    let mut cmd = sandbox.ssh_pass(&["--pass", "router", "admin@10.0.0.1"]);
+    let mut cmd = sandbox.nyckel(&["--pass", "router", "admin@10.0.0.1"]);
     cmd.env("FAKE_SSH_PROMPT", "admin@10.0.0.1's password: ");
 
     let output = run(&mut cmd);
@@ -73,9 +73,9 @@ fn askpass_never_releases_the_secret_for_a_host_key_prompt() {
     let sandbox = Sandbox::new();
     // The original askpass answers, so the test never opens a terminal.
     sandbox.install("orig-askpass", env!("CARGO_BIN_EXE_orig-askpass"));
-    let mut cmd = sandbox.ssh_pass(&["Are you sure you want to continue connecting (yes/no)? "]);
-    cmd.env("SSH_PASS_ENTRY", "router").env(
-        "SSH_PASS_ORIG_ASKPASS",
+    let mut cmd = sandbox.nyckel(&["Are you sure you want to continue connecting (yes/no)? "]);
+    cmd.env("NYCKEL_ENTRY", "router").env(
+        "NYCKEL_ORIG_ASKPASS",
         sandbox.bin_dir().join("orig-askpass"),
     );
 
@@ -91,7 +91,7 @@ fn askpass_never_releases_the_secret_for_a_host_key_prompt() {
 fn help_lists_pass_and_add_and_exits_0() {
     let sandbox = Sandbox::new();
 
-    let output = run(&mut sandbox.ssh_pass(&["--help"]));
+    let output = run(&mut sandbox.nyckel(&["--help"]));
 
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(0));
@@ -105,17 +105,33 @@ fn help_lists_pass_and_add_and_exits_0() {
 fn version_prints_name_and_semver_and_exits_0() {
     let sandbox = Sandbox::new();
 
-    let output = run(&mut sandbox.ssh_pass(&["--version"]));
+    let output = run(&mut sandbox.nyckel(&["--version"]));
 
     assert_eq!(output.status.code(), Some(0));
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(is_version_line(&stdout), "{stdout:?}");
 }
 
-/// Matches `^ssh-pass [0-9]+\.[0-9]+\.[0-9]+\n$` (SC-06) without a regex dependency.
+// SC-237
+#[test]
+fn version_and_diagnostics_use_the_new_name() {
+    let sandbox = Sandbox::new();
+
+    let version = run(&mut sandbox.nyckel(&["--version"]));
+    let no_arguments = run(&mut sandbox.nyckel(&[]));
+
+    assert_eq!(
+        String::from_utf8(version.stdout).unwrap(),
+        concat!("nyckel ", env!("CARGO_PKG_VERSION"), "\n")
+    );
+    let stderr = stderr_of(&no_arguments);
+    assert!(stderr.starts_with("nyckel: "), "{stderr}");
+}
+
+/// Matches `^nyckel [0-9]+\.[0-9]+\.[0-9]+\n$` (SC-06) without a regex dependency.
 fn is_version_line(text: &str) -> bool {
     let Some(version) = text
-        .strip_prefix("ssh-pass ")
+        .strip_prefix("nyckel ")
         .and_then(|rest| rest.strip_suffix('\n'))
     else {
         return false;
@@ -136,8 +152,7 @@ fn generic_mode_passes_arguments_to_the_command_unchanged() {
         r#"for a in "$@"; do printf '%s\0' "$a"; done > "$FAKE_SSH_RECORD_DIR/scp_argv""#,
     );
 
-    let output =
-        run(&mut sandbox.ssh_pass(&["--pass", "router", "--", "scp", "a", "b c", "", "-o"]));
+    let output = run(&mut sandbox.nyckel(&["--pass", "router", "--", "scp", "a", "b c", "", "-o"]));
 
     assert_eq!(
         output.status.code(),
@@ -153,12 +168,12 @@ fn generic_mode_with_unknown_command_exits_127() {
     let sandbox = Sandbox::new();
     sandbox.catch_all_config("router");
 
-    let output = run(&mut sandbox.ssh_pass(&["--pass", "router", "--", "no-such-program-t01"]));
+    let output = run(&mut sandbox.nyckel(&["--pass", "router", "--", "no-such-program-t01"]));
 
     assert_eq!(output.status.code(), Some(127));
     assert_eq!(
         stderr_of(&output),
-        "ssh-pass: no-such-program-t01: not found\n"
+        "nyckel: no-such-program-t01: not found\n"
     );
 }
 
@@ -169,10 +184,10 @@ fn usage_errors_exit_2_with_prefixed_diagnostic_and_start_nothing() {
     for args in cases {
         let sandbox = Sandbox::new();
 
-        let output = run(&mut sandbox.ssh_pass(args));
+        let output = run(&mut sandbox.nyckel(args));
 
         assert_eq!(output.status.code(), Some(2), "{args:?}");
-        assert!(stderr_of(&output).starts_with("ssh-pass: "), "{args:?}");
+        assert!(stderr_of(&output).starts_with("nyckel: "), "{args:?}");
         assert!(
             !sandbox.records_dir().join("argv").exists(),
             "{args:?}: fake-ssh must not run"
@@ -184,7 +199,7 @@ fn usage_errors_exit_2_with_prefixed_diagnostic_and_start_nothing() {
 fn management_command_is_dispatched_to_the_store() {
     let sandbox = Sandbox::new();
 
-    let output = run(&mut sandbox.ssh_pass(&["ls"]));
+    let output = run(&mut sandbox.nyckel(&["ls"]));
 
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(output.stdout, b"router\n");
@@ -211,11 +226,11 @@ fn contains(haystack: &[u8], needle: &str) -> bool {
         .any(|w| w == needle.as_bytes())
 }
 
-/// NFR-05, NFR-06: a default-feature release build has only `ssh-pass`, no fake backend code,
-/// and ignores `SSH_PASS_TEST_BACKEND`. Builds into a private target directory so it cannot
+/// NFR-05, NFR-06: a default-feature release build has only `nyckel`, no fake backend code,
+/// and ignores `NYCKEL_TEST_BACKEND`. Builds into a private target directory so it cannot
 /// block on the lock of the running test build.
 #[test]
-fn release_build_has_only_ssh_pass_and_ignores_the_test_backend() {
+fn release_build_has_only_nyckel_and_ignores_the_test_backend() {
     let target = tempfile::tempdir().unwrap();
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let build = Command::new(cargo)
@@ -233,20 +248,20 @@ fn release_build_has_only_ssh_pass_and_ignores_the_test_backend() {
     );
     let release_dir = target.path().join("release");
 
-    assert_eq!(executables_in(&release_dir), ["ssh-pass"]);
+    assert_eq!(executables_in(&release_dir), ["nyckel"]);
 
-    let binary = fs::read(release_dir.join("ssh-pass")).unwrap();
-    for forbidden in ["SSH_PASS_TEST_BACKEND", CANARY, "FakeBackend"] {
+    let binary = fs::read(release_dir.join("nyckel")).unwrap();
+    for forbidden in ["NYCKEL_TEST_BACKEND", CANARY, "FakeBackend"] {
         assert!(
             !contains(&binary, forbidden),
             "release binary contains {forbidden}"
         );
     }
 
-    assert_delegates_an_unbound_request(&release_dir.join("ssh-pass"));
+    assert_delegates_an_unbound_request(&release_dir.join("nyckel"));
 }
 
-/// The release build with a filled state file and `SSH_PASS_TEST_BACKEND` set. It gets an
+/// The release build with a filled state file and `NYCKEL_TEST_BACKEND` set. It gets an
 /// original askpass: without one it asks on the terminal of whoever runs the tests, and is
 /// stopped there as a background process. No wrapper binds the request, so it is delegated and
 /// no password store (native in this build) is asked. That the fake backend is absent is shown by
@@ -258,8 +273,8 @@ fn assert_delegates_an_unbound_request(release: &Path) {
     let mut cmd = Command::new(release);
     cmd.arg("Password:");
     sandbox.apply_env(&mut cmd);
-    cmd.env("SSH_PASS_ENTRY", "release-probe").env(
-        "SSH_PASS_ORIG_ASKPASS",
+    cmd.env("NYCKEL_ENTRY", "release-probe").env(
+        "NYCKEL_ORIG_ASKPASS",
         sandbox.bin_dir().join("orig-askpass"),
     );
 

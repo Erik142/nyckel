@@ -2,7 +2,7 @@
 //!
 //! Native tests act on the operator's default keychain, so the guard first moves the default
 //! keychain and the search list to a temporary keychain, and puts both back on drop, also when
-//! the test body panicked. It refuses to do anything unless `SSH_PASS_NATIVE_TESTS=1`. All
+//! the test body panicked. It refuses to do anything unless `NYCKEL_NATIVE_TESTS=1`. All
 //! `security` calls go through one injectable program path, so the guard itself is tested
 //! against a fake `security` script and never needs a real keychain.
 //!
@@ -16,15 +16,15 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use tempfile::TempDir;
 
-pub const OPT_IN_VAR: &str = "SSH_PASS_NATIVE_TESTS";
+pub const OPT_IN_VAR: &str = "NYCKEL_NATIVE_TESTS";
 const SECURITY: &str = "/usr/bin/security";
 /// Password of the throwaway keychain; protects nothing.
-const KEYCHAIN_PASSWORD: &str = "ssh-pass-test";
+const KEYCHAIN_PASSWORD: &str = "nyckel-test";
 
 /// The guard changes process-external global state, so guarded tests run one at a time.
 static SERIAL: Mutex<()> = Mutex::new(());
 
-/// Whether the operator allowed native tests (`SSH_PASS_NATIVE_TESTS=1`).
+/// Whether the operator allowed native tests (`NYCKEL_NATIVE_TESTS=1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptIn {
     Enabled,
@@ -33,7 +33,7 @@ pub enum OptIn {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum GuardError {
-    /// `SSH_PASS_NATIVE_TESTS=1` is not set; nothing was touched.
+    /// `NYCKEL_NATIVE_TESTS=1` is not set; nothing was touched.
     NotEnabled,
     /// The default keychain or search list is empty, so there is nothing safe to restore to;
     /// nothing was changed.
@@ -57,7 +57,7 @@ pub struct KeychainGuard {
 }
 
 impl KeychainGuard {
-    /// Uses the system `security` tool; opt-in comes from `SSH_PASS_NATIVE_TESTS`.
+    /// Uses the system `security` tool; opt-in comes from `NYCKEL_NATIVE_TESTS`.
     pub fn enter() -> Result<Self, GuardError> {
         let opt_in = if std::env::var(OPT_IN_VAR).as_deref() == Ok("1") {
             OptIn::Enabled
@@ -80,7 +80,7 @@ impl KeychainGuard {
         let dir = tempfile::tempdir().expect("create temp dir for the test keychain");
         let mut guard = Self {
             program: program.to_path_buf(),
-            keychain: dir.path().join("ssh-pass-test.keychain-db"),
+            keychain: dir.path().join("nyckel-test.keychain-db"),
             saved_default,
             saved_list,
             created: false,

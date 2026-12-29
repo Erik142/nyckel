@@ -1,6 +1,6 @@
-# Security inspection notes (v0.1, v0.2, v0.3 and revision 3.1)
+# Security inspection notes (v0.1, v0.2, v0.3 and revisions 3.1 and 3.4)
 
-Result of reading every path through which ssh-pass writes output, starts a process, writes a
+Result of reading every path through which nyckel writes output, starts a process, writes a
 file, holds a secret or opens a connection. It backs the requirements that tests can only
 sample: no secret in arguments (FR-43), environment (FR-44), files (FR-45) or stderr/stdout
 (FR-46); core dumps (FR-48 on macOS); signal handling in askpass mode (FR-70 to FR-72); one
@@ -8,7 +8,7 @@ backend interface (NFR-06); no IP sockets (NFR-10). For the 1Password backend (v
 path of the secret (FR-225), its zeroing on every abort path (FR-233, FR-234), the order of the
 signal handler (DN-10, DN-17), the environment of `op` (BR-47) and no secret in arguments,
 environment or logs. The v0.3 rows start at "FR-225, A-18" below; the v0.1 and v0.2 rows are
-amended where v0.3 changed them.
+amended where v0.3 changed them. For `nyckel migrate` (revision 3.4) see "FR-259 to FR-269" below.
 
 Line numbers refer to the tree this document was committed with (`src/`); re-run the commands
 in "Reproduce" when the code moves. References into `tests/` name the test function; line numbers
@@ -17,53 +17,55 @@ the canary sweep (`tests/canary_sweep.rs`, SC-66) checks the same properties by 
 
 ## Where a secret exists
 
-Three kinds of process touch a stored secret:
+Four kinds of process touch a stored secret:
 
 | Process | Secret read | Where it lives |
 |---|---|---|
 | askpass for the bound ssh process, native entry | `askpass.rs:84-87` (`read_line`, `backend.read`) | `Secret` (`secret.rs:7`), copied to a `ProtectedLine` (`stage`, `askpass.rs:145-157`), written once to stdout (`askpass.rs:69`, `Release::run`) |
-| askpass for the bound ssh process, entry `op://...` (v0.3) | `onepassword::read_into` (`backend/onepassword.rs:180-190`, `run_read` `:192-221`) | One `ProtectedLine` (`read_reference`, `askpass.rs:110-129`): `op read` stdout is read by `Sink::read_stdout` (`backend/onepassword/child.rs:181-185`) straight into `line.spare()` (`askpass.rs:125`). No `Secret` is created and no second buffer exists (A-18 does not apply, FR-225). The LF is added in place (`finish_with_lf`, `askpass.rs:127`) and the same buffer is written once (`Release::run`, `askpass.rs:69`) |
-| `add`, `set` | `mgmt/input.rs:37-87` (`read_secret`; terminal or pipe) | two `ProtectedLine`s (`from_terminal`, `mgmt/input.rs:50-64`) or one (`from_pipe`, `:75-87`); `secret_from` (`:99-116`) moves the first into an `Answer`, which wraps that `ProtectedLine`; no `Secret` is created. `Answer::as_bytes` is passed to `backend.write` (`mgmt.rs:51-58`, `store`) |
+| askpass for the bound ssh process, entry `op://...` (v0.3) | `onepassword::read_into` (`backend/onepassword.rs:183-193`, `run_read` `:195-224`) | One `ProtectedLine` (`read_reference`, `askpass.rs:110-129`): `op read` stdout is read by `Sink::read_stdout` (`backend/onepassword/child.rs:181-185`) straight into `line.spare()` (`askpass.rs:125`). No `Secret` is created and no second buffer exists (A-18 does not apply, FR-225). The LF is added in place (`finish_with_lf`, `askpass.rs:127`) and the same buffer is written once (`Release::run`, `askpass.rs:69`) |
+| `add`, `set` | `mgmt/input.rs:37-87` (`read_secret`; terminal or pipe) | two `ProtectedLine`s (`from_terminal`, `mgmt/input.rs:50-64`) or one (`from_pipe`, `:75-87`); `secret_from` (`:99-116`) moves the first into an `Answer`, which wraps that `ProtectedLine`; no `Secret` is created. `Answer::as_bytes` is passed to `backend.write` (`mgmt.rs:56-64`, `store`) |
+| `migrate` (revision 3.4) | `migrate/entries.rs:97` (`copy`: the old entry), with `--delete-old` also `:123` (the old entry, unless this run copied it) and `:125` (the new entry, `delete_compared`) | The old secret: a `Secret`, copied to a `ProtectedLine` (`protected`, `:152-163`), whose bytes go to `backend.write` (`:98-103`). The new secret: a `Secret` that lives only for the comparison (`:125`) |
 
 Wrapper mode never reads the secret: pre-flight calls `exists` only (`preflight.rs:79-88` (`check_entry_exists`),
-`preflight/plan.rs:361` (`confirmed`); SC-22 asserts read count 0). For a 1Password entry `confirmed` calls
-`check_op` instead (`Run::check_entry`, `plan.rs:117-134`, `op_available` `:136-140`; `preflight/op.rs:22-31`): it looks `op` up and, in a wrapper run,
+`preflight/plan.rs:377` (`confirmed`); SC-22 asserts read count 0); for a missing entry it also asks the old service
+whether the entry exists (`plan.rs:127-129`, FR-258). For a 1Password entry `confirmed` calls
+`check_op` instead (`Run::check_entry`, `plan.rs:117-136`, `op_available` `:138-142`; `preflight/op.rs:22-31`): it looks `op` up and, in a wrapper run,
 starts `op --version`; it never starts `op read` (test `the_wrapper_runs_op_version_once_and_reads_nothing`,
 `tests/op_preflight.rs:24`). Delegation passes the operator's own answer
 through (`delegate.rs:111`, `answer_on_terminal`) or lets the original askpass write to our stdout directly
-(`delegate.rs:62-73`, `run_original`); that is not the stored secret.
+(`delegate.rs:62-70`, `run_original`); that is not the stored secret.
 
-## FR-43: no secret in the arguments of a process ssh-pass starts
+## FR-43: no secret in the arguments of a process nyckel starts
 
 Every process-spawn site in non-test code:
 
 | Site | Program and arguments | Secret? |
 |---|---|---|
-| `wrapper.rs:150-154` (`replace_process`) | `exec` of the target: the operator's own arguments, plus `-o NumberOfPasswordPrompts=1` in plain mode (`wrapper.rs:113`, `program_and_args`) | No: no secret has been read in this mode |
+| `wrapper.rs:152-159` (`replace_process`) | `exec` of the target: the operator's own arguments, plus `-o NumberOfPasswordPrompts=1` in plain mode (`wrapper.rs:114`, `program_and_args`) | No: no secret has been read in this mode |
 | `preflight.rs:90-93` (`verify_ssh_version`) | `<ssh> -V` | No |
 | `delegate.rs:63` (`run_original`) | original askpass with the prompt text as the only argument | No: the prompt is the server's text |
-| `destination.rs:63-64` (`resolve_within`), spawned at `:108` (`run`) | `<ssh> -G <ssh_args>`: stdin on `/dev/null`, own process group, 5 s deadline | No: the arguments are those of the ssh process being inspected (`hostcheck.rs:151`); in the mapping-mode pre-flight (`preflight/plan.rs:335`, `mapping_in`) they are the operator's own ssh arguments from the command line, and no secret has been read at that point; in askpass mode the call is in the host check, before `Release::run` reads the secret (`askpass.rs:373`, `:65` (`Release::run`)) |
+| `destination.rs:68-72` (`query`), spawned at `:113` (`run`) | `<ssh> -G <ssh_args>`: stdin on `/dev/null`, own process group, 5 s deadline | No: the arguments are those of the ssh process being inspected (`hostcheck.rs:151`); in the mapping-mode pre-flight (`preflight/plan.rs:357`, `mapping_in`) they are the operator's own ssh arguments from the command line, and no secret has been read at that point; in askpass mode the call is in the host check, before `Release::run` reads the secret (`askpass.rs:373`, `:65` (`Release::run`)) |
 | `preflight/probe.rs:41-49` (`probe`) | the command passed in; its only non-test caller is `verify_ssh_version` (`preflight.rs:93`), so `<ssh> -V`; stdin on `/dev/null`, own process group | No |
 
 The v0.3 `op` sites are in "FR-43, FR-46 (v0.3)" below and extend this table. The native backends start no process: macOS calls Security.framework in process
 (`backend/macos.rs:16`, no `security` command), Linux speaks D-Bus in process (`backend/linux.rs`).
 1Password is not a `Backend` (`backend/onepassword.rs:1-2`); its two `op` starts are the two rows below.
 `procinfo/mod.rs:195-198` spawns only in a test. The `Command::new("ssh")` lines in `wrapper/tests.rs`
-(`:108` to `:205`) only build a `Command` for `AskpassEnv::apply`; the file has no `spawn`, `status`,
+(`:137` to `:231`) only build a `Command` for `AskpassEnv::apply`; the file has no `spawn`, `status`,
 `output` or `exec` call, so nothing is started there. `set` and `add`
-reject a secret given as an argument and do not echo it (`cli.rs:203-204`, `management_mode`; SC-60, test
-`management_commands_reject_wrong_argument_counts_without_echoing_them`, `cli/tests.rs:172`; also
-`tests/skeleton.rs:170`, `usage_errors_exit_2_with_prefixed_diagnostic_and_start_nothing`).
+reject a secret given as an argument and do not echo it (`cli.rs:261-262`, `management_mode`; SC-60, test
+`management_commands_reject_wrong_argument_counts_without_echoing_them`, `cli/tests.rs:184`; also
+`tests/skeleton.rs:181`, `usage_errors_exit_2_with_prefixed_diagnostic_and_start_nothing`).
 
 Result: pass.
 
 ## FR-44: no secret in the environment
 
-Variables ssh-pass sets: `SSH_ASKPASS` (own path), `SSH_ASKPASS_REQUIRE`, `SSH_PASS_ENTRY`
-(entry name), `SSH_PASS_WRAPPER_PID`, `SSH_PASS_WRAPPER_START` and, conditionally,
-`SSH_PASS_ORIG_ASKPASS`, `SSH_PASS_BINDING` (set only when the plan has binding data, else removed;
+Variables nyckel sets: `SSH_ASKPASS` (own path), `SSH_ASKPASS_REQUIRE`, `NYCKEL_ENTRY`
+(entry name), `NYCKEL_WRAPPER_PID`, `NYCKEL_WRAPPER_START` and, conditionally,
+`NYCKEL_ORIG_ASKPASS`, `NYCKEL_BINDING` (set only when the plan has binding data, else removed;
 the encoded rules, i.e. patterns and entry names of the config, `config/binding_data.rs:1-6`) and
-`SSH_PASS_VERBOSE` (`1` with `-v`, else removed) (`wrapper.rs:84-105`, `AskpassEnv::apply`). Neither of
+`NYCKEL_VERBOSE` (`1` with `-v`, else removed) (`wrapper.rs:84-105`, `AskpassEnv::apply`). Neither of
 the last two holds a secret (REQS A-11). All are set before exec, in wrapper mode, where no
 secret exists. There is no `set_var` or `remove_var` anywhere in `src/`; askpass mode sets no
 variable, and the original askpass it starts inherits the environment unchanged
@@ -75,13 +77,13 @@ Result: pass.
 
 ## FR-45: no secret in a file outside the backend
 
-The only files ssh-pass creates:
+The only files nyckel creates:
 
 | File | Content | Site |
 |---|---|---|
 | release record | boot ID, LF, entry name, LF; mode 0600, 256 bytes at most | `records.rs:127-156` (`RecordStore::create`) |
 | record directory | mode 0700 | `records.rs:179-197` (`ensure_dir`, `create_dir`) |
-| fake backend state file | the test secret store; exists only with the `test-backend` feature | `backend/fake.rs:47-90` (`StateLock`, `load`, `save`), selected at `backend/mod.rs:132-138` (`open`) |
+| fake backend state file | the test secret store; exists only with the `test-backend` feature | `backend/fake.rs:48-99` (`StateLock`, `load`, `save`), selected at `backend/mod.rs:214-220` (`open_service`) |
 
 No temporary file, log file, history or cache is written. Core dumps, the one remaining way a
 secret could reach disk, are disabled before any secret is read (FR-48 below). SC-30 asserts the
@@ -91,35 +93,36 @@ Result: pass.
 
 ## FR-46: nothing secret on stderr; stdout only for a release
 
-stderr writers (every one is `ssh-pass: <text>`, BR-09):
+stderr writers (every one is `nyckel: <text>`, BR-09):
 
 | Site | Text built from |
 |---|---|
-| `error.rs:51-55` (`Failure::report`) | fixed text, entry names, OS error strings, backend error text (`error.rs:58-70`, `backend/mod.rs:92-102`) |
+| `error.rs:62-67` (`Failure::report`) | fixed text, entry names, OS error strings, backend error text (`error.rs:72-82`, `backend/mod.rs:148-158`) |
+| `migrate/entries.rs:140-143` (`report_failed`, through `Failure::report`) | the entry name in display form and a fixed reason or the backend error text (`:15-34`) |
 | `abort.rs:157-161` (`run_abort`), `:217-220` (`report_gone`), `:224` (`report_failure`) | reason, entry name, PID, OS error |
 | `process_guard.rs:427-436` (`write_notice`) | four fixed strings (SIGHUP, SIGINT, SIGQUIT, SIGTERM); written from the signal handler |
 
 No message formats a `Secret` or a `ProtectedLine`: `Secret` has no `Debug`, `Clone` or
 `Display` (`secret.rs:5-9`) and `ProtectedLine` implements none either (`process_guard.rs:89-93`).
 Backend error text comes from the OS or the client library (`backend/macos.rs:53`,
-`backend/linux.rs:38-39`), which are not given the secret in an error path. The unit test
+`backend/linux.rs:38-40`), which are not given the secret in an error path. The unit test
 `closed_stdout_fails_with_status_1_and_no_secret_in_the_message` (`askpass/tests.rs:283`) covers
 the one error that occurs while the secret is staged.
 
 stdout writers: the release (`askpass.rs:69`, the only write of the stored secret, native or 1Password), the
 operator's own answer to a delegated prompt (`delegate.rs:111`, `answer_on_terminal`), help and version text
-(`main.rs:42-43`, `run`), the entry listing (`mgmt.rs:61-64`, `list`), the `explain` report
+(`main.rs:53-54`, `run`), the entry listing (`mgmt.rs:67-70`, `list`), the result lines of `migrate` (`migrate/entries.rs:53`, `:78`: the entry name and a fixed text), the `explain` report
 (`report.rs:29-32`, `report::explain`) and the `--dry-run` report (`report.rs:80-91`, `dry_run`); both
-reports go through `print_stdout` (`main.rs:34-38`) and are built by `render` (`report.rs:19-26`)
+reports go through `print_stdout` (`main.rs:45-49`) and are built by `render` (`report.rs:19-26`)
 from the pre-flight trace, whose `checked` field (`Checked`, `preflight/checked.rs:9-14`, set once by
 `Run::check_entry`) holds the backend label and the entry status, so `render` does not branch on the kind of entry; `explain` checks that the entry
 exists and never reads its secret (`explain.rs:1-2`); the dry-run adds a `command:` line
 (`report.rs:86`); No `--dry-run` or `explain` path calls `backend.read`: `report.rs`, `explain.rs`, `main.rs` and `src/preflight/**` contain no `.read(` call, and the pre-flight uses only the existence check (`check_entry_exists`); the tests assert a backend read count of 0 (`tests/dry_run.rs` `assert_nothing_started`, `tests/explain_report.rs` `assert_no_secret_read`). For a reference entry `explain` and `--dry-run` start no `op` at all (`OpCheck::Lookup`, `preflight/op.rs:13-14`, FR-218); `tests/op_report.rs` asserts the canary absent from stderr (`:240`, `:283`). Prompts and the `\n` after an echo-less answer
-go to `/dev/tty` only (`delegate.rs:83-116`, `answer_on_terminal`; `mgmt/input.rs:71`, `ask`).
+go to `/dev/tty` only (`delegate.rs:80-113`, `answer_on_terminal`; `mgmt/input.rs:66-73`, `ask`).
 
 One accepted behaviour: the standard panic hook prints a panic message to stderr. No `panic!`,
 `unwrap` or `expect` in non-test code formats secret bytes, and `panic = "unwind"` is kept so the
-Linux backend's `catch_unwind` (`backend/linux.rs:74-80`, `guard_panics`) turns a client panic into exit 5.
+Linux backend's `catch_unwind` (`backend/linux.rs:75-81`, `guard_panics`) turns a client panic into exit 5.
 
 Result: pass. SC-66 is the observational check.
 
@@ -134,13 +137,15 @@ Every secret byte lives in `Secret` or `ProtectedLine`, both zeroed on drop
   (`process_guard.rs:341`, `on_signal`), core dumps are off, and the OS frees the page; the `ProtectedLine`
   copy is zeroed by the handler.
 - `mgmt/input.rs:99-116` (`secret_from`): the answer stays in a `ProtectedLine` (inside `Answer`)
-  until `backend.write` returns (`mgmt.rs:48-58`); in `from_terminal` the second `ProtectedLine`
+  until `backend.write` returns (`mgmt.rs:56-64`); in `from_terminal` the second `ProtectedLine`
   is live beside it. Both are registered, so they are zeroed on drop or by the handler. No
   `Secret` exists on this path.
 - 1Password path (v0.3): no `Secret` exists. The one live copy is the registered `ProtectedLine`
   (see "FR-225, A-18" below).
+- `migrate`: the same window as in askpass for each read of the old entry, and one for the read-back;
+  see "FR-259 to FR-269" below.
 - Copies made inside Security.framework (`CFData`) and the D-Bus client (`zbus` message buffers)
-  are outside ssh-pass's control and are not zeroed (see `docs/decisions/macos-backend.md`).
+  are outside nyckel's control and are not zeroed (see `docs/decisions/macos-backend.md`).
 
 ## FR-48: core dumps off, macOS inspection
 
@@ -148,12 +153,13 @@ Every secret byte lives in `Secret` or `ProtectedLine`, both zeroed on drop
 (`setrlimit` at `:63`); lowering a soft limit never fails for lack of privilege. On Linux it
 then calls `prctl(PR_SET_DUMPABLE, 0)` (`make_non_dumpable`, `process_guard.rs:69-76`), so the process
 is non-dumpable; on other targets that step does nothing (`:78-85`); the Linux test is
-`core_limit_helper_makes_the_process_non_dumpable_on_linux` (`process_guard/tests.rs:279`). It runs first
-in askpass mode (`askpass.rs:355`, `run`) and before any input in `add`/`set` (`mgmt.rs:45`, `store`). On macOS
+`core_limit_helper_makes_the_process_non_dumpable_on_linux` (`process_guard/tests.rs:308`). It runs first
+in askpass mode (`askpass.rs:355`, `run`) before any input in `add`/`set` (`mgmt.rs:51`, `store`)
+and before the first store access in `migrate` (`migrate.rs:36`, `run`). On macOS
 the call cannot be observed from a test; the inspection result is that the call is made on every
 path that can hold a secret, before the secret exists. Linux: SC-68 reads `/proc/<pid>/limits`
 (`tests/release_basic.rs`, `core_dumps_are_off_while_askpass_waits_for_the_backend`); unit test
-`core_limit_helper_sets_the_soft_limit_to_zero` (`process_guard/tests.rs:206`) runs on both.
+`core_limit_helper_sets_the_soft_limit_to_zero` (`process_guard/tests.rs:235`) runs on both.
 
 Result: pass; macOS by inspection only.
 
@@ -165,21 +171,21 @@ verified by unit tests of the signal path plus this reading:
 1. The guard is installed before the backend is read: `SignalGuard::install` (`askpass.rs:195`,
    in `release_to_bound`) precedes `backend.read` (`askpass.rs:84-87`, in `read_line`, called from
    `Release::run`, `:68`) and the 1Password read (`read_reference`, `:110-129`). The backend
-   is opened earlier, in `main.rs:65` (`backend::open().as_ref()` is an argument of `askpass::run`),
+   is opened earlier, in `main.rs:79` (`backend::open().as_ref()` is an argument of `askpass::run`),
    so `backend::open()` runs before `askpass::run` and therefore before the guard. `open` only returns
-   the backend value (`backend/mod.rs:166-182`); the Linux backend connects inside each operation
-   (`with_collection`, `backend/linux.rs:66-72`) and the macOS `Keychain` is stateless and resolves
-   the keychain per operation (`backend/macos.rs:43`). The guard also guards the terminal answer to a
-   delegated prompt (`delegate.rs:39-40`, `delegate`).
-2. SIGHUP, SIGINT, SIGTERM and SIGQUIT are handled (`process_guard.rs:30`, `:271-281`,
+   the backend value (`backend/mod.rs:205-230`); the Linux backend connects inside each operation
+   (`with_collection`, `backend/linux.rs:67-73`) and the macOS `Keychain` holds only the service name and resolves
+   the keychain per operation (`unlocked_default`, `backend/macos.rs:76-92`). The guard also guards the terminal answer to a
+   delegated prompt (`delegate.rs:36-37`, `delegate`).
+2. SIGHUP, SIGINT, SIGTERM and SIGQUIT are handled (`process_guard.rs:30`, `:273-283`,
    `SignalGuard::install`). `on_signal` (`process_guard.rs:325-342`) runs, in this order (revision
-   3.1, FR-246): atomics and volatile stores to zero every registered buffer (`:388-402`);
+   3.1, FR-246): atomics and volatile stores to zero every registered buffer (`:392-406`);
    `op_child::kill_and_wait` (`process_guard/op_child.rs:91-110`, v0.3: ends a running `op read` child,
    see "DN-10, DN-17, FR-233, FR-234" below; it does nothing when no child is published);
    `terminate_requester` (`:230-256`), which reads `REQUESTER_PID`, calls `getppid`, and, when the
    parent is the requester, sends SIGTERM with `syscall(SYS_pidfd_send_signal)` (Linux, when a pidfd
-   is held) or `kill`; `tcgetattr`/`tcsetattr` to restore ECHO (`:405-420`, FR-71), one `write` of a
-   fixed notice (`:423-432`), then `_exit(128+n)` (`:337`, `:379-385`, FR-72). It writes nothing
+   is held) or `kill`; `tcgetattr`/`tcsetattr` to restore ECHO (`:409-424`, FR-71), one `write` of a
+   fixed notice (`:427-436`), then `_exit(128+n)` (`:341`, `:383-389`, FR-72). It writes nothing
    to stdout. Security review (v0.2): async-signal-safe and approved; `getppid`, `kill` and
    `pidfd_send_signal` are plain system calls and every other step is an atomic or volatile store
    or a direct `write`. The v0.2 approval covers the steps other than `kill_and_wait`, which is
@@ -193,7 +199,7 @@ verified by unit tests of the signal path plus this reading:
 Tests: `signals_zero_the_registered_buffer_and_exit_with_128_plus_signal`,
 `sigint_uses_the_configured_status_and_other_signals_do_not`,
 `signal_restores_a_changed_echo_state`, `handler_zeroing_reaches_a_protected_line_and_drop_unregisters_it`
-(`process_guard/tests.rs:119-203`); end to end,
+(`process_guard/tests.rs:142-232`); end to end,
 `sigterm_while_the_secret_is_being_fetched_exits_143_without_an_answer` (`tests/release_basic.rs`)
 and SC-89 for `add`/`set` (`tests/mgmt_signals.rs`).
 
@@ -201,17 +207,17 @@ Result: pass.
 
 ## NFR-06: one backend interface
 
-All secret-store operations go through `trait Backend` (`backend/mod.rs:145`). The only callers
-of `backend::open()` (`backend/mod.rs:166`) are in `main.rs` (`run`): `main.rs:49` (wrapper mode),
-`:56` (mapping mode), `:63` (`explain`), `:65` (askpass mode) and `:66` (management). Each passes the
+All secret-store operations go through `trait Backend` (`backend/mod.rs:172`). The only callers
+of `backend::open()` (`backend/mod.rs:205`) are in `main.rs` (`run`): `main.rs:61` (wrapper mode),
+`:69` (mapping mode), `:77` (`explain`), `:79` (askpass mode), `:80` (management) and `:82` (`migrate`). Each passes the
 result as `&dyn Backend` to `wrapper::exec`/`report::dry_run_wrapper`, `wrapper::exec_mapping`/
-`report::dry_run_mapping`, `explain::run`, `askpass::run` or `mgmt::run`; no other module opens one. Implementations: `macos.rs` (`Keychain`), `linux.rs`
+`report::dry_run_mapping`, `explain::run`, `askpass::run`, `mgmt::run` or `Migration::new`; no other module opens one. The old service is opened by `backend::open_old()` (`backend/mod.rs:210`) in three places: `migrate` (`main.rs:82`), and the hint for a missing entry (`mgmt.rs:32`, `preflight/plan/inputs.rs:62`), which asks only whether the entry exists (`error.rs:55-60`). Implementations: `macos.rs` (`Keychain`), `linux.rs`
 (`SecretService`), both selected by `cfg(target_os)`, and `fake.rs` compiled only with
 `test-backend` (`backend/mod.rs:4-5`). Nothing outside `src/backend/` imports
 `security_framework`, `secret_service` or `zbus` (`grep` below). 1Password (v0.3) is the one
 module under `src/backend/` that is not an implementation of the trait: `pub mod onepassword`
 (`backend/mod.rs:10`) is selected by the form of the entry name (`EntryName::source`, `backend/mod.rs:84-90`; the match in `read_line`, `askpass.rs:81-90`, BR-44), never
-through `backend::open()`, and starts `op` only through `command` (`backend/onepassword.rs:140-150`).
+through `backend::open()`, and starts `op` only through `command` (`backend/onepassword.rs:119-138`).
 
 Result: pass.
 
@@ -220,13 +226,13 @@ Result: pass.
 - `src/` contains no `std::net`, `TcpStream`, `TcpListener`, `UdpSocket` or `AF_INET` (`grep`
   below). The E2E tests use `TcpStream` to probe the test servers; that is test code.
 - macOS normal dependency tree: `bitflags`, `core-foundation`, `core-foundation-sys`, `libc`,
-  `security-framework`, `security-framework-sys`, `zeroize` (7 crates plus ssh-pass), no
+  `security-framework`, `security-framework-sys`, `zeroize` (7 crates plus nyckel), no
   networking crate.
 - Linux (`--target x86_64-unknown-linux-gnu`, 121 unique packages): no `socket2`, `mio`, `tokio`,
   `hyper`, `h2`, `reqwest`, `openssl`, `rustls`, `native-tls`. The D-Bus client `zbus` (through
   `secret-service`) is the only socket user. It connects to the session bus address, so the
   backend refuses any `DBUS_SESSION_BUS_ADDRESS` that is not Unix-domain
-  (`backend/linux.rs:46-60`, covered by unit tests); the decision record is
+  (`backend/linux.rs:47-61`, covered by unit tests); the decision record is
   `docs/decisions/linux-backend.md`.
 - CI enforces the dependency half on every pull request (`.github/workflows/ci.yml`, step
   "NFR-10, no networking crates in the dependency tree").
@@ -246,7 +252,7 @@ Line numbers are those of the commit that added them.
    1Password read (`:82`). So the host check precedes the record
    creation and the backend read (FR-148). The check itself is
    `HostCheck::run` (`src/askpass/hostcheck.rs:85`): record lookup (`records.lookup`, `:91`), then the arguments of R, then `ssh -G`
-   (`target.resolve` in `destination_and_rules`, `:162`), then the binding data.
+   (`target.resolve` in `destination_and_rules`, `:151`), then the binding data.
 2. No secret is in memory during the check: the secret exists only inside `Release::run`
    (`src/askpass.rs:65-74`, `read_line` `:80-91`), after the check. The `ssh -G` child therefore cannot inherit one.
 3. E-62: the signal handlers are installed by `SignalGuard::install` in `release_to_bound`
@@ -261,7 +267,7 @@ Line numbers are those of the commit that added them.
    `grep -n "log(\|\.log)(" src/askpass.rs src/askpass/hostcheck.rs`. Each writes a fixed text, the
    prompt in display form, a PID, a destination, a pattern, an entry name, a failure cause or an
    abort reason. None receives a `Secret`, a terminal answer or the original askpass's output
-   (`delegate_prompt` logs only the label chosen from `SSH_PASS_ORIG_ASKPASS` and the hint).
+   (`delegate_prompt` logs only the label chosen from `NYCKEL_ORIG_ASKPASS` and the hint).
 
 6. macOS argv[0] ambiguity (`parse_procargs2`, `src/procinfo/args.rs:100`). `KERN_PROCARGS2` does
    not record the padding after the executable path, so an empty argv[0] (`exec -a "" ssh evil.host
@@ -273,7 +279,7 @@ Line numbers are those of the commit that added them.
    ambiguity: every argument is NUL-terminated at a known offset (`parse_cmdline`,
    `src/procinfo/args.rs:82`). If a future macOS changes the padding, ssh is rejected, not
    misparsed.
-7. The binding variables (`SSH_PASS_BINDING`, `SSH_PASS_WRAPPER_PID`, `SSH_PASS_WRAPPER_START`) can
+7. The binding variables (`NYCKEL_BINDING`, `NYCKEL_WRAPPER_PID`, `NYCKEL_WRAPPER_START`) can
    be forged by code that runs under the target (ssh, its `ProxyCommand` or `LocalCommand`). Accepted
    by A-38 d and stated in the README: the check protects against a wrong destination, not against
    hostile code already running as the same user inside the session.
@@ -286,12 +292,12 @@ Result: pass by inspection and tests. The Linux `/proc/<pid>/cmdline` read is ch
 
 ## FR-190, FR-191, FR-202, FR-203, FR-204: pass-through touches neither the backend nor the environment
 
-When no entry applies (BR-40), ssh-pass replaces itself with the `ssh` that passed the version
+When no entry applies (BR-40), nyckel replaces itself with the `ssh` that passed the version
 check and nothing else. Inspect:
 
 1. `Plan` carries `Route::PassThrough` (`src/preflight/plan.rs`, `Run::pass_through`) and no entry,
    so `Plan::confirmed` (through `Run::check_entry`, the only caller of `check_entry_exists`, which asks the backend, also for
-   an unlock, and of `check_op`, which looks up `op` and starts `op --version`; `plan.rs:117-134`) is not reached. `main::run` only constructs the backend value (`backend::open`, a
+   an unlock, and of `check_op`, which looks up `op` and starts `op --version`; `plan.rs:117-136`) is not reached. `main::run` only constructs the backend value (`backend::open`, a
    unit struct for the native stores); the pass-through path calls no method on it.
 2. `wrapper::exec_plan` builds an `AskpassEnv` only for `Route::Entry`; for `Route::PassThrough`
    `replace_process` gets `None` and sets, changes and removes no variable (`Command` inherits the
@@ -311,7 +317,7 @@ claim: the secret lands in one buffer that the signal handler can zero, and nowh
 
 1. The buffer is a `ProtectedLine`, allocated and registered with the signal handler before the child
    starts: `ProtectedLine::new` (`askpass.rs:118-119`) precedes `spawn_watched`
-   (`backend/onepassword.rs:199`). The guard that installs the handler precedes both
+   (`backend/onepassword.rs:202`). The guard that installs the handler precedes both
    (`SignalGuard::install`, `askpass.rs:195`, in `release_to_bound`); `Release::run`, and so
    `read_reference`, runs only inside `release_guarded` (`askpass.rs:172-182`, call at `:181`).
    Before the buffer exists only the `op` path is known (`find_op`, `askpass.rs:114`).
@@ -320,15 +326,15 @@ claim: the secret lands in one buffer that the signal handler can zero, and nowh
    `line.spare()` that `read_reference` passed in (`askpass.rs:125`). `ChildStdout` is unbuffered, so
    the standard library keeps no copy. The only other place a stdout byte can land is the one-byte
    probe after the buffer is full (`child.rs:190-192`), zeroed at once (`probe.zeroize()`, `:192`).
-   The kernel pipe buffer is outside ssh-pass, as for every pipe.
+   The kernel pipe buffer is outside nyckel, as for every pipe.
 3. Stderr goes to a separate `Vec` (`child.rs:204-210`, 4096 bytes kept, `STDERR_KEEP` `:16`); stdout
    bytes never enter it. Its read chunk is a stack array that only stderr bytes pass through.
-4. `accept` (`onepassword.rs:224-238`) works in place on `&mut buffer[..driven.stdout_len]`
-   (`:219`): it overwrites the one trailing LF with 0 (`:226-229`) and checks BR-07 on the buffer. It
+4. `accept` (`onepassword.rs:227-241`) works in place on `&mut buffer[..driven.stdout_len]`
+   (`:222`): it overwrites the one trailing LF with 0 (`:229-232`) and checks BR-07 on the buffer. It
    copies nothing.
 5. The Rust-side result is a `usize`, an error enum with fixed text, or `Failed(String)` built from
-   stderr or an OS error (`ReadError`, `:139-146`; `failure_cause`, `:242-249`; the I/O error
-   text, `:208`); no stdout byte reaches any of them (E-78).
+   stderr or an OS error (`ReadError`, `:142-149`; `failure_cause`, `:245-252`; the I/O error
+   text, `:211`); no stdout byte reaches any of them (E-78).
 6. `read_reference` then calls `line.advance(len)` and `line.finish_with_lf()` (`askpass.rs:126-127`);
    `Release::run` writes `line.as_bytes()` once (`askpass.rs:69`). `Secret` is not used on this path
    (A-18 is about the copy from `Secret` into the buffer and does not apply).
@@ -342,7 +348,7 @@ Result: pass.
 
 | Path | Where it is zeroed | Evidence |
 |---|---|---|
-| any `Err` of `read_into` (start failure, I/O error of the pipes, timeout, over 1024 bytes, BR-07 violation, non-zero exit, signal exit) | `buffer.zeroize()` on the whole 1024-byte slice (`onepassword.rs:186-188`), before the error is returned | `zeroing_tests.rs`: `every_failed_read_leaves_the_whole_buffer_zeroed` (`:25`), `a_timed_out_read_leaves_the_whole_buffer_zeroed` (`:49`), `a_start_failure_leaves_the_buffer_zeroed_too` (`:60`) |
+| any `Err` of `read_into` (start failure, I/O error of the pipes, timeout, over 1024 bytes, BR-07 violation, non-zero exit, signal exit) | `buffer.zeroize()` on the whole 1024-byte slice (`onepassword.rs:189-191`), before the error is returned | `zeroing_tests.rs`: `every_failed_read_leaves_the_whole_buffer_zeroed` (`:25`), `a_timed_out_read_leaves_the_whole_buffer_zeroed` (`:49`), `a_start_failure_leaves_the_buffer_zeroed_too` (`:70`) |
 | error after `read_into`, in askpass | `read_reference` returns `Err` (`askpass.rs:125`) and `line` is dropped; `ProtectedLine::drop` unregisters, then zeroes (`process_guard.rs:157-164`) | |
 | abort (BR-13) | `Release::run` has returned, so `line` is dropped, before `abort_connection` runs (`askpass.rs:201-205`); the abort blocks the four signals (`abort.rs:150`) | `tests/op_read_failures.rs` (SC-183) |
 | handled signal during the read | `zero_registered_regions` (`process_guard.rs:392-406`), volatile stores | `tests/op_read_signals.rs`: `sigterm_with_the_secret_in_the_buffer_releases_nothing` (SC-185) |
@@ -352,7 +358,7 @@ Result: pass.
 | `ProtectedLine::new` fails | no secret exists yet and no child has started (`askpass.rs:118-119`); the reason is `Failed`, exit 1 | |
 
 On a timeout or an over-long output the child is killed and reaped first (`kill_and_reap`,
-`onepassword.rs:209-211`) and the buffer is zeroed after that, in `read_into`; the child cannot write
+`onepassword.rs:209-214`) and the buffer is zeroed after that, in `read_into`; the child cannot write
 into it any more by then.
 
 Result: pass.
@@ -360,9 +366,9 @@ Result: pass.
 ## DN-10, DN-17, FR-233, FR-234: signal handler order and async-signal-safety
 
 `on_signal` (`process_guard.rs:325-342`) runs, with all signals blocked (`sa_mask` full,
-`:306`), in this order (changed in revision 3.1, FR-246, finding F1):
+`:317`), in this order (changed in revision 3.1, FR-246, finding F1):
 
-1. `zero_registered_regions` (`:388-402`). Safe before the kill (A-79): the handler runs on the
+1. `zero_registered_regions` (`:392-406`). Safe before the kill (A-79): the handler runs on the
    only thread that reads the `op` pipe into the buffer, and it ends in `_exit`, so nothing refills it.
 2. `op_child::kill_and_wait` (`process_guard/op_child.rs:91-110`): reads `CHILD_PID` (`:92`);
    `waitpid(pid, WNOHANG)` first (`is_running`, `:114-117`) so that a reaped child (or a PID gone to
@@ -370,11 +376,11 @@ Result: pass.
    `op` process only (`:99`, A-78); then `waitpid` + `nanosleep(10 ms)` for at most 2000 ms (`REAP_WAIT`,
    `process_guard/reap.rs:7`; `:101-108`).
 3. `terminate_requester` (`process_guard.rs:230-256`): SIGTERM to R, only while `getppid() == R`.
-4. `restore_echo` (`:405-420`).
-5. `write_notice` (`:423-432`), one `write` of a fixed text.
-6. `_exit(128 + n)` (SIGINT: the configured status, `exit_status`, `:379-385`).
+4. `restore_echo` (`:409-424`).
+5. `write_notice` (`:427-436`), one `write` of a fixed text.
+6. `_exit(128 + n)` (SIGINT: the configured status, `exit_status`, `:383-389`).
 
-Test builds only: `record` (`:363-377`; a no-op in other builds, `:351`) logs steps 1 to 3 into a page
+Test builds only: `record` (`:365-381`; a no-op in other builds, `:355`) logs steps 1 to 3 into a page
 that a test shares (`STEP_LOG`); production code never sets it.
 
 Async-signal-safety: the calls are `waitpid`, `kill`, `clock_gettime` (`op_child.rs:125`),
@@ -396,7 +402,7 @@ Tests: `process_guard/tests.rs` (`the_handler_zeroes_the_buffer_before_it_ends_t
 `the_handler_zeroes_the_buffer_before_it_signals_the_requester`, SC-212: step log zero, SIGKILL to `op`,
 SIGTERM to R, and `op` already reaped when R gets SIGTERM), `tests/op_read_signals.rs` (SIGHUP, SIGINT,
 SIGQUIT, SIGTERM; `op_is_gone_before_the_sigterm_reaches_ssh`, `:182`), `process_guard/op_child/tests.rs`
-(`a_running_child_is_killed_and_reaped`, `:12`; `a_child_that_was_already_reaped_is_not_signalled`, `:28`).
+(`a_running_child_is_killed_and_reaped`, `:13`; `a_child_that_was_already_reaped_is_not_signalled`, `:27`).
 
 Result: pass.
 
@@ -409,7 +415,7 @@ the store is held and delivered after the PID is published (the handler then fin
 If the start fails the mask is restored too and no PID is published (the handler then only zeroes).
 The child gets the caller's mask back in `pre_exec` (`:56-59`: `pthread_sigmask`, async-signal-safe),
 because the standard library would otherwise hand it the blocked mask. Handlers are reset by `exec`.
-Tests: `a_signal_between_the_start_and_the_publication_waits_for_the_pid` (`:78`),
+Tests: `a_signal_between_the_start_and_the_publication_waits_for_the_pid` (`:79`),
 `the_child_does_not_inherit_the_blocked_signals` (`:44`), both in `process_guard/op_child/tests.rs`.
 Observation (Info, finding F7, not verified on this toolchain): between `fork` and `pre_exec` the
 standard library resets the child's mask to empty before running `pre_exec`; a group-directed SIGINT in
@@ -420,20 +426,20 @@ Result: pass.
 
 ## BR-47, FR-224: environment of the `op` children
 
-`command_with_env` (`onepassword.rs:121-135`, reached through `command`, `:116-118`) is the only constructor
-of an `op` child (`run_read` via `:199`, `check_version_within` via `version.rs:54`): `env_clear()` then `child_environment(std::env::vars_os())`
-(`:103-111`), which drops `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE` and every name starting with
-`SSH_PASS_` by byte comparison (case as written), keeps everything else (`OP_*`, `PATH`, `HOME`, `TERM`,
-`SSH_AUTH_SOCK`, `SSH_ASKPASS_PROMPT`) and adds nothing. The variables ssh-pass sets for askpass
-(`SSH_PASS_ENTRY`, `_WRAPPER_PID`, `_WRAPPER_START`, `_BINDING`, `_ORIG_ASKPASS`, `_VERBOSE`) and the
-two test knobs (`SSH_PASS_TEST_OP_TIMEOUT_MS`, `SSH_PASS_TEST_OP_VERSION_TIMEOUT_MS`) therefore never
-reach `op`. Secrets: none in the environment of ssh-pass (FR-44), so none to pass. By design `OP_*`
+`command_with_env` (`onepassword.rs:124-138`, reached through `command`, `:119-121`) is the only constructor
+of an `op` child (`run_read` via `:202`, `check_version_within` via `version.rs:54`): `env_clear()` then `child_environment(std::env::vars_os())`
+(`onepassword.rs:106-114`), which drops `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE` and every name starting with
+`NYCKEL_` by byte comparison (case as written), keeps everything else (`OP_*`, `PATH`, `HOME`, `TERM`,
+`SSH_AUTH_SOCK`, `SSH_ASKPASS_PROMPT`) and adds nothing. The variables nyckel sets for askpass
+(`NYCKEL_ENTRY`, `_WRAPPER_PID`, `_WRAPPER_START`, `_BINDING`, `_ORIG_ASKPASS`, `_VERBOSE`) and the
+two test knobs (`NYCKEL_TEST_OP_TIMEOUT_MS`, `NYCKEL_TEST_OP_VERSION_TIMEOUT_MS`) therefore never
+reach `op`. Secrets: none in the environment of nyckel (FR-44), so none to pass. By design `OP_*`
 (for example `OP_SERVICE_ACCOUNT_TOKEN`) reaches `op` unchanged (BR-47, C-27); see the `PATH` section.
-Tests: `the_child_environment_drops_ssh_askpass_and_ssh_pass_variables_only`
-(`src/backend/onepassword/tests.rs:230`), `tests/onepassword_skeleton.rs:152`
-(`the_op_child_gets_the_environment_without_the_ssh_and_ssh_pass_variables`),
-`the_timeout_knob_does_not_reach_the_op_child` (`tests/op_read_failures.rs:98`), the version-check
-knob (`tests/op_preflight_failures.rs`, comment at `:97`).
+Tests: `the_child_environment_drops_ssh_askpass_and_nyckel_variables_only`
+(`src/backend/onepassword/tests.rs:241`), `tests/onepassword_skeleton.rs:154`
+(`the_op_child_gets_the_environment_without_the_ssh_and_nyckel_variables`),
+`the_timeout_knob_does_not_reach_the_op_child` (`tests/op_read_failures.rs:100`), the version-check
+knob (`tests/op_preflight_failures.rs`, comment at `:100`).
 
 Result: pass.
 
@@ -454,7 +460,7 @@ Texts that can reach the terminal, `-v` or the abort line (`askpass.rs:201-205`,
 - `1Password unavailable: op is not executable: <path>` (wrapper pre-flight, exit 5): the path is shown in
   display form by `LookupError::fmt` (`onepassword.rs:80-91`), not by the caller;
 - `1Password read failed: <cause>`: the first stderr line of `op` cut at 200 raw bytes, then converted
-  by `display_one_line` (`failure_cause` `onepassword.rs:245-252`, `quoted` `:289-292`;
+  by `display_one_line` (`failure_cause` `onepassword.rs:245-252`, `quoted` `:289-291`;
   `display_safe` `display.rs:49-65`, `display_one_line` `:69-71`): control characters, ESC and C1 bytes become visible, LF becomes `^J`. Stdout is
   never quoted. Stderr is kept in an ordinary `Vec` (4096 bytes), which is not zeroed: it is not a secret
   by contract;
@@ -464,14 +470,14 @@ Texts that can reach the terminal, `-v` or the abort line (`askpass.rs:201-205`,
   (`log_end`, `:269-286`). The `op` path goes through `display_one_line`; no length or byte of stdout is
   logged;
 - `op --version` text only after parse, in display form (`judge_version`, `onepassword/version.rs:81-95`; the wrapper debug
-  line `op: <path>: version <text>`, `preflight/op.rs:28`, logged at `preflight/plan.rs:138`).
-Test: `tests/op_read_signals.rs:105`, `tests/op_read_failures.rs:263`, `tests/op_read_limits.rs:88`
+  line `op: <path>: version <text>`, `preflight/op.rs:28`, logged at `preflight/plan.rs:140`).
+Test: `tests/op_read_signals.rs:105`, `tests/op_read_failures.rs:267`, `tests/op_read_limits.rs:90`
 and `tests/op_report.rs:240`, `:283` assert `op-canary` absent from stderr. `tests/canary_sweep.rs` has
 no 1Password row (no `op://` or fake `op` in it; SC-66 does not cover `op` runs).
 
 Result: pass. Finding F2 closed in revision 3.1 (BR-21 i, j): `display_safe` (`display.rs:49-65`) shows
 every Unicode 17.0 Cf character (bidi controls, zero-width characters, soft hyphen, tags; table
-`FORMAT_CHARACTERS`, `:10-31`) and U+2028/U+2029 as `?` (`is_hidden_layout`, `:36-41`), wherever the
+`FORMAT_CHARACTERS`, `:10-32`) and U+2028/U+2029 as `?` (`is_hidden_layout`, `:36-41`), wherever the
 display form applies, `op`'s stderr line included. Tests: `unicode_format_characters_are_made_visible`
 (all 170 code points and the 40 range neighbours, SC-207), `line_and_paragraph_separators_are_made_visible`
 (SC-208), `a_bidi_override_in_the_stderr_of_op_is_made_visible` (`tests/op_read_failures.rs`, SC-209), the
@@ -483,12 +489,12 @@ characters (for example combining marks, homoglyphs).
 | Item | Where | Result |
 |---|---|---|
 | `op --version` in its own process group | `.process_group(0)` (`onepassword/version.rs:55`); group kill `kill(-pid)` (`child.rs:111-119`, `Target::Group` `:53-54`, `:116`) | pass |
-| the wrapper keeps no handler, so a signal during `op --version` ends the wrapper and leaves the child (A-77) | not published to the handler (`op_child.rs:1-3`); `a_signal_during_op_version_ends_ssh_pass_and_leaves_the_child`, `tests/op_preflight.rs:186` | accepted residual risk |
-| `op read` is signalled by PID only, never its group | `Target::Process` (`child.rs:115`); handler `kill(pid, ...)` (`op_child.rs:90`) | pass: a group kill would hit ssh-pass and ssh (A-78) |
-| unkillable `op`: wait bounded at 2000 ms, then left | `child.rs:120-126`; shared limits `REAP_WAIT` and `POLL_STEP` (`process_guard/reap.rs:7-8`), `op_child.rs:91-99` | accepted (BR-46 e) |
-| `op` stays in the session and group and keeps the terminal (A-64) | no `setsid` or `process_group` on `op read` (`command_with_env`, `onepassword.rs:121-135`) | accepted; NFR-22 (V3-T11) |
+| the wrapper keeps no handler, so a signal during `op --version` ends the wrapper and leaves the child (A-77) | not published to the handler (`op_child.rs:1-4`); `sigterm_during_op_version_ends_nyckel_and_leaves_the_child`, `tests/op_preflight.rs:186`, and the same for SIGQUIT (`:191`) and SIGINT (`:196`) | accepted residual risk |
+| `op read` is signalled by PID only, never its group | `Target::Process` (`child.rs:115`); handler `kill(pid, ...)` (`op_child.rs:99`) | pass: a group kill would hit nyckel and ssh (A-78) |
+| unkillable `op`: wait bounded at 2000 ms, then left | `child.rs:120-126`; shared limits `REAP_WAIT` and `POLL_STEP` (`process_guard/reap.rs:7-8`), `op_child.rs:100-108` | accepted (BR-46 e) |
+| `op` stays in the session and group and keeps the terminal (A-64) | no `setsid` or `process_group` on `op read` (`command_with_env`, `onepassword.rs:124-138`) | accepted; NFR-22 (V3-T11) |
 | grandchild holding the pipe open | read ends at the 60 s timeout; the grandchild is not signalled (SC-184) | accepted |
-| descriptors of ssh-pass in `op` | std opens with close-on-exec; `pidfd_open` (`binding.rs:239`) returns a close-on-exec descriptor (kernel behaviour, not set in the code); the stdout clone uses `try_clone_to_owned` (`askpass.rs:48`); fds 0-2 are replaced (`onepassword.rs:131-133`) | pass |
+| descriptors of nyckel in `op` | std opens with close-on-exec; `pidfd_open` (`binding.rs:264`) returns a close-on-exec descriptor (kernel behaviour, not set in the code); the stdout clone uses `try_clone_to_owned` (`askpass.rs:48`); fds 0-2 are replaced (`onepassword.rs:134-136`) | pass |
 
 ## A-64, A-69: trust in `PATH` and in the authorised session
 
@@ -511,20 +517,22 @@ Result: pass by design (accepted trust); F3 closed, F4 accepted.
 
 ## NFR-05 (v0.3): the test-only knobs are absent from the release build
 
-`SSH_PASS_TEST_OP_TIMEOUT_MS` and `SSH_PASS_TEST_OP_VERSION_TIMEOUT_MS` exist only under
+`NYCKEL_TEST_OP_TIMEOUT_MS` and `NYCKEL_TEST_OP_VERSION_TIMEOUT_MS` exist only under
 `#[cfg(feature = "test-backend")]` (`onepassword.rs:41-42` and `onepassword/version.rs:16-17`, reads at `onepassword.rs:51-57` and `version.rs:43-49`);
-the fake `op` is a `[[bin]]` with `required-features = ["test-backend"]` (`Cargo.toml:55-57`, `fake-op`).
+the fake `op` is a `[[bin]]` with `required-features = ["test-backend"]` (`Cargo.toml:54-57`, `fake-op`).
+The record below is written with the current names; at commit 727cb5e the program and the
+variable prefix still had their old names, and the searches used those.
 Checked on commit 727cb5e (`git archive HEAD` into a scratch directory, release profile, separate
-`CARGO_TARGET_DIR`, offline): the target holds only `ssh-pass`; `strings -a` finds no `SSH_PASS_TEST`
+`CARGO_TARGET_DIR`, offline): the target holds only `nyckel`; `strings -a` finds no `NYCKEL_TEST`
 (0 matches), no `TEST_OP`, `FakeBackend` or `fake_backend`; `nm -C` shows no symbol with `fake`;
-the `SSH_PASS_` names present are `ENTRY`, `ORIG_ASKPASS`, `VERBOSE`, `BINDING`, `WRAPPER_PID`,
-`WRAPPER_START` and the `SSH_PASS_` prefix filter. Repeated on the current tree (after V3-T6 and
-V3-T8): the release build has 0 matches for `SSH_PASS_TEST_`, `SSH_PASS_TEST_OP_TIMEOUT_MS`,
-`SSH_PASS_TEST_OP_VERSION_TIMEOUT_MS`, the canary, `FakeBackend` and `fake_backend`; the
-`test-backend` debug binary has 2 matches for `SSH_PASS_TEST_` (the check is not vacuous).
-`SSH_PASS_TEST_SSH_TIMEOUT_MS` (`ssh_time_limit` in `preflight/probe.rs`, for `ssh -V` and `ssh -G`)
+the `NYCKEL_` names present are `ENTRY`, `ORIG_ASKPASS`, `VERBOSE`, `BINDING`, `WRAPPER_PID`,
+`WRAPPER_START` and the `NYCKEL_` prefix filter. Repeated on the current tree (after V3-T6 and
+V3-T8): the release build has 0 matches for `NYCKEL_TEST_`, `NYCKEL_TEST_OP_TIMEOUT_MS`,
+`NYCKEL_TEST_OP_VERSION_TIMEOUT_MS`, the canary, `FakeBackend` and `fake_backend`; the
+`test-backend` debug binary has 2 matches for `NYCKEL_TEST_` (the check is not vacuous).
+`NYCKEL_TEST_SSH_TIMEOUT_MS` (`ssh_time_limit` in `preflight/probe.rs`, for `ssh -V` and `ssh -G`)
 was added later behind the same feature gate and is covered by the prefix. CI
-(`.github/workflows/ci.yml:208`) checks the `SSH_PASS_TEST_` prefix, `canary-7f3a9c`, `FakeBackend`
+(`.github/workflows/ci.yml:214`) checks the `NYCKEL_TEST_` prefix, `canary-7f3a9c`, `FakeBackend`
 and `fake_backend`; finding F5 is closed.
 
 Result: pass.
@@ -537,18 +545,54 @@ Names, not line numbers, for `tests/common/**`: V3-T8 edits them.
   which does not resolve (symlinks followed, dangling refused) into a live sandbox root; an empty
   element counts as `.`. It reads the file system only and starts nothing.
 - `assert_startable` is called by `common::run`, `run_with_stdin`, `run_for`, `guarded`
-  (`tests/common/mod.rs`) and `Pty::spawn` (`tests/common/pty.rs:46`), and covers the explicit
+  (`tests/common/mod.rs`) and `Pty::spawn` (`tests/common/pty.rs:63`), and covers the explicit
   `PATH`, the inherited one unless `env_clear` or no `PATH`, and `--set PATH=` pairs.
   `Sandbox::apply_env` checks its own default `PATH` (`bin:/usr/bin:/bin`) with `assert_path`.
 - A structural test, `every_raw_process_start_in_the_tests_is_guarded_or_allowlisted` with the list
   `RAW_START_ALLOWED` (`tests/op_guard_selftest.rs`), fails any new `.status()/.output()/.spawn()`
   outside the files named; those files start only system tools (`pgrep`, `ps`, `cargo`), use their
-  own cleared `PATH` (`tests/procinfo_args.rs:57-60`) or are the native harness files (NFR-24). The E2E `World` has its own `bin/` with symlinked `ssh`/`scp` and a guarded `PATH` `bin:/usr/bin:/bin` (V3-T8, F6b).
-- `check_test_backend_build` refuses an `ssh-pass` that lacks `SSH_PASS_TEST_BACKEND`.
+  own cleared `PATH` (`tests/procinfo_args.rs:64-65`) or are the native harness files (NFR-24). The E2E `World` has its own `bin/` with symlinked `ssh`/`scp` and a guarded `PATH` `bin:/usr/bin:/bin` (V3-T8, F6b).
+- `check_test_backend_build` refuses a `nyckel` that lacks `NYCKEL_TEST_BACKEND`.
 - Self-test: `homebrews_directory_is_refused_when_it_holds_an_op` (`tests/op_guard_selftest.rs`).
 Residuals: none open (F6 closed). No test was run for this inspection (`op` must not start).
 
 Result: pass. The native harness files stay allowlisted by design (NFR-24).
+
+## FR-259 to FR-269: `migrate` (revision 3.4)
+
+`nyckel migrate` is the only mode that reads stored secrets without a prompt from `ssh`. It starts no
+process, writes no file and sets no variable; a secret goes from the store to the store.
+
+1. Order: `run_protected` (`migrate.rs:43-55`) calls `mgmt::protect` (`mgmt.rs:39-45`: core dumps off,
+   non-dumpable on Linux, then the signal handlers) before `migrate_all` makes the first store access
+   (`old.list`, `migrate/entries.rs:50`). A failed step ends the run (E-89). The guard lives until the
+   last store operation has returned (BR-56).
+2. Copy (`copy`, `entries.rs:93-105`): an entry that exists in the current service is not read (`:94-96`).
+   Else the old secret is read once (`:97`), moved into a `ProtectedLine`, and written with
+   `WriteMode::CreateOnly` (`:98-103`), so the store refuses to replace an entry that appeared meanwhile.
+3. Protected buffer (`protected`, `:152-163`): refuses a length of 0 or above 1023 bytes, then copies the
+   `Secret` into a registered `ProtectedLine`; the `Secret` is zeroed on drop when the function returns,
+   also on an error. The buffer lives until the write has returned, with `--delete-old` until the
+   comparison is done, and the signal handler zeroes it.
+4. Compare and delete (`delete_compared`, `:109-136`), only with `--delete-old`: the new entry is read back
+   from the store (`:125`), never taken from the write. Both buffers are zeroed at the end of the block
+   (`:120-126`), before the deletion. Different bytes, several old items of one name, or any error return
+   before `delete_single` (`:132`), so the old entry stays.
+5. A-18 window: a handled signal does not zero the `Secret` that a store read returned. For the old entry
+   (`:97`, `:123`) the window lasts from the return of the read until `protected` returns. The read-back
+   (`:125`) is never copied to a `ProtectedLine`, so its window lasts until the end of the comparison. As
+   in askpass, the handler ends the process with `_exit`, core dumps are off, and on Linux the memory is
+   closed to other processes of the user. Accepted (FR-268).
+6. Race: an old entry that another program changes between its read and its deletion is deleted with the
+   new password in it. The store has no compare-and-delete; `docs/upgrading.md` warns about it.
+7. Output: entry names, fixed texts and backend error texts only (see FR-46). "The two stored passwords
+   differ" is the one statement about a value (E-84).
+
+Tests: `src/migrate/tests.rs` (`failed_hardening_or_handler_setup_ends_migrate_before_any_store_access`,
+`a_signal_during_the_copy_zeroes_the_secret`), `tests/migrate.rs` (`migrate_is_hardened_while_it_reads`,
+Linux), `tests/migrate_delete_old.rs`, and the `migrate` row of `tests/canary_sweep.rs`.
+
+Result: pass by inspection and tests; the zeroing of the `Secret` in item 5 is not covered on a signal.
 
 ## Findings of the v0.3 inspection
 
@@ -557,11 +601,11 @@ from the project owner.
 
 | ID | Severity | Finding | Status |
 |---|---|---|---|
-| F1 | Low | The handler ends the `op` child before it zeroes the buffer and signals R (DN-17 order); an unkillable `op` delays both by up to 2000 ms (`op_child.rs:91-99`). Zeroing first would shorten the window for the secret; killing first keeps the child from outliving ssh-pass | closed in revision 3.1: zero, then kill and reap `op`, then SIGTERM to R (FR-246; SC-206, SC-212) |
-| F2 | Low | `display_safe` makes C0, DEL and C1 controls visible but not Unicode format characters (`display.rs:22`, `is_control` only); bidi marks in `op`'s stderr reach the abort line and `-v` | closed in revision 3.1: Cf (Unicode 17.0) and U+2028/U+2029 shown as `?` (BR-21 i, j; SC-207 to SC-209, SC-93) |
-| F3 | Low | `find_op` accepts relative and empty `PATH` elements (`onepassword.rs:63-67`, `split_paths` then `join("op")`); the result then depends on the working directory. Checked with a stand-in program (not `op`): `Command::new` with the relative candidate runs the file in askpass's working directory for `PATH` `:/usr/bin`, `/usr/bin:`, `.` and `/usr/bin::/bin`; same trust as the shell. `find_op` also accepts a non-executable file; the start then fails (`cannot run op`) | closed in revision 3.1: only absolute elements are searched (BR-45 a, BR-46 a; SC-210, SC-211, SC-213, SC-214); the non-executable case is unchanged (BR-46 a) |
+| F1 | Low | The handler ends the `op` child before it zeroes the buffer and signals R (DN-17 order); an unkillable `op` delays both by up to 2000 ms (`op_child.rs:100-108`). Zeroing first would shorten the window for the secret; killing first keeps the child from outliving nyckel | closed in revision 3.1: zero, then kill and reap `op`, then SIGTERM to R (FR-246; SC-206, SC-212) |
+| F2 | Low | `display_safe` makes C0, DEL and C1 controls visible but not Unicode format characters (`is_control` only); bidi marks in `op`'s stderr reach the abort line and `-v` | closed in revision 3.1: Cf (Unicode 17.0) and U+2028/U+2029 shown as `?` (BR-21 i, j; SC-207 to SC-209, SC-93) |
+| F3 | Low | `find_op` accepts relative and empty `PATH` elements (`onepassword.rs:65-70`, `split_paths` then `join("op")`); the result then depends on the working directory. Checked with a stand-in program (not `op`): `Command::new` with the relative candidate runs the file in askpass's working directory for `PATH` `:/usr/bin`, `/usr/bin:`, `.` and `/usr/bin::/bin`; same trust as the shell. `find_op` also accepts a non-executable file; the start then fails (`cannot run op`) | closed in revision 3.1: only absolute elements are searched (BR-45 a, BR-46 a; SC-210, SC-211, SC-213, SC-214); the non-executable case is unchanged (BR-46 a) |
 | F4 | Low | The `op` that the wrapper pre-flight checks (`preflight/op.rs:23`) and the `op` that askpass runs (`askpass.rs:113-114`) are resolved separately and may differ | accepted by the owner (Gate C of v0.3; A-81) |
-| F5 | Low | The NFR-05 CI step listed `SSH_PASS_TEST_BACKEND` and none of the v0.3 knobs | done in V3-T8: `ci.yml:208` matches the `SSH_PASS_TEST_` prefix |
+| F5 | Low | The NFR-05 CI step listed `NYCKEL_TEST_BACKEND` and none of the v0.3 knobs | done in V3-T8: `ci.yml:214` matches the `NYCKEL_TEST_` prefix |
 | F6 | Low | Test-guard items | done in V3-T8: F6a, the env-cleared marker (`op_guard::clear_env`, removed before the start) replaces parsing of the `Debug` text; F6b, the E2E `World` has its own `bin/` with symlinked `ssh`/`scp` and a guarded `PATH` `bin:/usr/bin:/bin`, and the E2E entries are removed from `RAW_START_ALLOWED` (native files stay allowlisted by design, NFR-24) |
 | F7 | Info | Between `fork` and `pre_exec` the child runs with the standard library's mask, so a group-directed signal can run `on_signal` in a child that is not yet `exec`ed (`op_child.rs:56-59`); effect: the child ends, at most a doubled notice line. Not verified on this toolchain | open, owner decision |
 
@@ -575,7 +619,7 @@ grep -rn -E "eprintln|writeln!|write_all|println|libc::write" src --include=*.rs
 grep -rn -E "backend::open|security_framework|secret_service|zbus" src --include=*.rs  # NFR-06
 grep -rn -E "std::net|TcpStream|TcpListener|UdpSocket|AF_INET" src      # NFR-10
 grep -rn -E "process_group|env_clear|Command::new" src --include=*.rs   # the `op` sites (FR-43, BR-47, A-77)
-strings -a target/release/ssh-pass | grep -c SSH_PASS_TEST              # NFR-05, expect 0 (release build)
+strings -a target/release/nyckel | grep -c NYCKEL_TEST              # NFR-05, expect 0 (release build)
 cargo tree -e normal --prefix none | sort -u
 cargo tree -e normal --prefix none --target x86_64-unknown-linux-gnu | sort -u
 ```

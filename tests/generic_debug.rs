@@ -1,4 +1,4 @@
-//! Generic mode and plain `--pass`: `-v` debug lines, `SSH_PASS_VERBOSE` and the closed
+//! Generic mode and plain `--pass`: `-v` debug lines, `NYCKEL_VERBOSE` and the closed
 //! standard descriptors (BR-35 a, FR-159, FR-160, SC-130 wrapper side, SC-150).
 #![cfg(feature = "test-backend")]
 
@@ -9,7 +9,7 @@ use std::os::unix::process::CommandExt;
 
 use common::Sandbox;
 
-const PREFIX: &str = "ssh-pass: debug: ";
+const PREFIX: &str = "nyckel: debug: ";
 const WARNING: &str = "warning: host pattern '10.0.0.*' has a '*' that is not followed by '.', \
      so it also matches hostnames in other domains; prefer an exact hostname or a suffix \
      pattern that starts with '*.', such as '*.corp.example'";
@@ -29,9 +29,9 @@ fn value_of(env: &[String], name: &str) -> Option<String> {
         .find_map(|line| line.strip_prefix(&prefix).map(str::to_owned))
 }
 
-/// The debug lines of `ssh-pass <args>`, which must exit 0.
+/// The debug lines of `nyckel <args>`, which must exit 0.
 fn debug_run(sandbox: &Sandbox, args: &[&str]) -> Vec<String> {
-    let output = sandbox.run(&mut sandbox.ssh_pass(args));
+    let output = sandbox.run(&mut sandbox.nyckel(args));
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -107,7 +107,7 @@ fn generic_mode_logs_the_warning_directly_after_its_binding_line() {
 fn a_refused_generic_run_logs_binding_none_and_stops() {
     let sandbox = Sandbox::new();
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&GENERIC));
+    let output = sandbox.run(&mut sandbox.nyckel(&GENERIC));
 
     assert_eq!(output.status.code(), Some(9));
     let lines = debug_lines(&output.stderr);
@@ -123,7 +123,7 @@ fn without_v_nothing_is_logged_in_plain_and_generic_mode() {
 
     let plain = ["--pass", "router", "admin@h"];
     for args in [plain.as_slice(), &GENERIC[1..]] {
-        let output = sandbox.run(&mut sandbox.ssh_pass(args));
+        let output = sandbox.run(&mut sandbox.nyckel(args));
         assert_eq!(output.status.code(), Some(0));
         assert!(debug_lines(&output.stderr).is_empty());
     }
@@ -143,7 +143,7 @@ fn v_sets_the_verbose_marker_for_every_wrapper_mode() {
     let mapping = sandbox.record_list("env");
 
     for env in [plain, generic, mapping] {
-        assert_eq!(value_of(&env, "SSH_PASS_VERBOSE").as_deref(), Some("1"));
+        assert_eq!(value_of(&env, "NYCKEL_VERBOSE").as_deref(), Some("1"));
     }
 }
 
@@ -151,14 +151,14 @@ fn v_sets_the_verbose_marker_for_every_wrapper_mode() {
 #[test]
 fn without_v_an_inherited_marker_is_removed_and_no_debug_line_is_written() {
     let sandbox = Sandbox::new();
-    let mut cmd = sandbox.ssh_pass(&["--pass", "router", "admin@h"]);
-    cmd.env("SSH_PASS_VERBOSE", "1");
+    let mut cmd = sandbox.nyckel(&["--pass", "router", "admin@h"]);
+    cmd.env("NYCKEL_VERBOSE", "1");
 
     let output = sandbox.run(&mut cmd);
 
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
-        value_of(&sandbox.record_list("env"), "SSH_PASS_VERBOSE"),
+        value_of(&sandbox.record_list("env"), "NYCKEL_VERBOSE"),
         None
     );
     assert!(debug_lines(&output.stderr).is_empty());
@@ -170,7 +170,7 @@ fn sc150_closed_standard_descriptors_become_the_null_device_for_the_target() {
     let sandbox = Sandbox::new();
     let rule = "[[host]]\nmatch = \"admin@h\"\nentry = \"router\"\n";
     sandbox.write_config(rule);
-    let mut cmd = sandbox.ssh_pass(&["admin@h"]);
+    let mut cmd = sandbox.nyckel(&["admin@h"]);
     // SAFETY: only `close`, which is async-signal-safe, runs between fork and exec.
     unsafe {
         cmd.pre_exec(|| {

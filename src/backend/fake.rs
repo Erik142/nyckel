@@ -1,16 +1,20 @@
 //! Fake backend for tests (NFR-05: compiled only with the `test-backend` feature).
 //!
 //! State file, one record per line, fields separated by TAB:
-//! - `<name>TAB<secret>`: an entry in the `ssh-pass` namespace;
-//! - `!labelTAB<name>TAB<label>`: item label of an entry (default `ssh-pass: <name>`);
+//! - `<name>TAB<secret>`: an entry in the `nyckel` namespace;
+//! - `!oldTAB<name>TAB<secret>`: an entry of the old service (it has no label here);
+//! - `!labelTAB<name>TAB<label>`: item label of an entry (default `nyckel: <name>`);
 //! - `!foreignTAB<service>TAB<account>TAB<secret>`: an item of another service (invisible);
-//! - `!modeTAB<unlocked|locked-unlock-succeeds|locked-unlock-cancelled|unavailable>`;
+//! - `!modeTAB<unlocked|locked-unlock-succeeds|locked-unlock-cancelled|locked|unavailable>`;
+//! - `!afterTAB<n>TAB<mode>`: the store changes to this mode after `n` more operations;
+//! - `!faultTAB<operation>TAB<entry>TAB<kind>`: see `fault.rs`;
 //! - `!block-read`: `read` waits until the file `<state file>.go` exists;
 //! - `!countTAB<operation>TAB<entry>TAB<n>`: operations seen so far (`list` and a whole-store
-//!   `unlock` use the entry `*`).
+//!   `unlock` use the entry `*`). An operation on the old service is counted, and named in a
+//!   `!fault`, as `old-<operation>`.
 //!
 //! A missing state file means the preloaded state: entry `router` holding the canary. Every
-//! operation holds an exclusive advisory lock on `<state file>.lock`, so several ssh-pass
+//! operation holds an exclusive advisory lock on `<state file>.lock`, so several nyckel
 //! processes can share one file. Test-only code: secrets are zeroed where cheap, not everywhere.
 
 use std::fs::{self, File, OpenOptions};
@@ -22,10 +26,11 @@ use std::time::Duration;
 
 use zeroize::Zeroizing;
 
-use super::{Backend, BackendError, EntryName, WriteMode, WriteRequest};
+use super::{Backend, BackendError, EntryName, Service, WriteMode, WriteRequest};
 use crate::secret::Secret;
-use state::{Item, Op, State};
+use state::{Item, Op, Operation, State};
 
+mod fault;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -37,6 +42,7 @@ const WHOLE_STORE: &str = "*";
 
 pub struct FakeBackend {
     state_file: PathBuf,
+    service: Service,
 }
 
 /// Exclusive advisory lock, released when the file is closed on drop.
@@ -70,8 +76,11 @@ fn unavailable(e: io::Error) -> BackendError {
 }
 
 impl FakeBackend {
-    pub fn new(state_file: PathBuf) -> Self {
-        Self { state_file }
+    pub fn new(state_file: PathBuf, service: Service) -> Self {
+        Self {
+            state_file,
+            service,
+        }
     }
 
     fn load(&self) -> Result<State, BackendError> {
@@ -99,8 +108,13 @@ impl FakeBackend {
     ) -> Result<T, BackendError> {
         let _lock = StateLock::acquire(&self.state_file).map_err(unavailable)?;
         let mut state = self.load()?;
-        state.count(op, entry);
-        let result = state.gate(entry).and_then(|()| body(&mut state));
+        let operation = Operation {
+            service: self.service,
+            op,
+            entry,
+        };
+        state.count(&operation);
+        let result = state.gate(&operation).and_then(|()| body(&mut state));
         self.save(&state)?;
         result
     }
@@ -117,18 +131,22 @@ impl FakeBackend {
 impl Backend for FakeBackend {
     fn exists(&self, entry: &EntryName) -> Result<bool, BackendError> {
         self.transact(Op::Exists, entry.as_str(), |s| {
-            Ok(s.position(entry).is_some())
+            Ok(s.position(self.service, entry).is_some())
         })
     }
 
     fn read(&self, entry: &EntryName) -> Result<Secret, BackendError> {
-        let block = self.transact(Op::Read, entry.as_str(), |s| Ok(s.block_read))?;
+        let block = self.transact(Op::Read, entry.as_str(), |s| {
+            Ok(s.blocks_read(self.service, entry))
+        })?;
         if block {
             self.wait_for_go();
         }
         let _lock = StateLock::acquire(&self.state_file).map_err(unavailable)?;
         let state = self.load()?;
-        let index = state.position(entry).ok_or(BackendError::NotFound)?;
+        let index = state
+            .position(self.service, entry)
+            .ok_or(BackendError::NotFound)?;
         Ok(Secret::new(state.items[index].secret.to_vec()))
     }
 
@@ -136,11 +154,12 @@ impl Backend for FakeBackend {
         let entry = request.entry;
         self.transact(Op::Write, entry.as_str(), |s| {
             let item = Item {
+                service: self.service,
                 name: entry.as_str().to_owned(),
                 secret: Zeroizing::new(request.secret.to_vec()),
                 label: Some(request.label.to_owned()),
             };
-            match (s.position(entry), request.mode) {
+            match (s.position(self.service, entry), request.mode) {
                 (Some(_), WriteMode::CreateOnly) => return Err(BackendError::Exists),
                 (Some(index), WriteMode::Replace) => s.items[index] = item,
                 (None, _) => s.items.push(item),
@@ -151,7 +170,9 @@ impl Backend for FakeBackend {
 
     fn delete(&self, entry: &EntryName) -> Result<(), BackendError> {
         self.transact(Op::Delete, entry.as_str(), |s| {
-            let index = s.position(entry).ok_or(BackendError::NotFound)?;
+            let index = s
+                .position(self.service, entry)
+                .ok_or(BackendError::NotFound)?;
             s.items.remove(index);
             Ok(())
         })
@@ -159,7 +180,8 @@ impl Backend for FakeBackend {
 
     fn list(&self) -> Result<Vec<String>, BackendError> {
         self.transact(Op::List, WHOLE_STORE, |s| {
-            Ok(s.items.iter().map(|i| i.name.clone()).collect())
+            let own = s.items.iter().filter(|i| i.service == self.service);
+            Ok(own.map(|i| i.name.clone()).collect())
         })
     }
 

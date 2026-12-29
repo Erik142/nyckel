@@ -9,9 +9,9 @@ use std::process::Output;
 
 use common::{CANARY, Sandbox, run, run_with_stdin, stderr_of, stdout_of};
 
-/// Runs `ssh-pass <args>` with `stdin` on a pipe.
+/// Runs `nyckel <args>` with `stdin` on a pipe.
 fn piped(sandbox: &Sandbox, args: &[&str], stdin: &[u8]) -> Output {
-    run_with_stdin(&mut sandbox.ssh_pass(args), stdin)
+    run_with_stdin(&mut sandbox.nyckel(args), stdin)
 }
 
 #[test]
@@ -62,7 +62,7 @@ fn add_refuses_an_existing_entry_and_keeps_its_secret() {
     let output = piped(&sandbox, &["add", "router"], b"other\n");
 
     assert_eq!(output.status.code(), Some(7));
-    assert!(stderr_of(&output).starts_with("ssh-pass: "));
+    assert!(stderr_of(&output).starts_with("nyckel: "));
     let store = sandbox.fake_store();
     assert_eq!(store.secret_of("router").as_deref(), Some(CANARY));
     assert_eq!(store.entries(), ["router"]);
@@ -106,7 +106,7 @@ fn set_replaces_an_existing_entry() {
 fn rm_deletes_the_entry() {
     let sandbox = Sandbox::new();
 
-    let output = run(&mut sandbox.ssh_pass(&["rm", "router"]));
+    let output = run(&mut sandbox.nyckel(&["rm", "router"]));
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     assert!(sandbox.fake_store().entries().is_empty());
@@ -118,10 +118,10 @@ fn rm_deletes_the_entry() {
 fn rm_of_a_missing_entry_exits_3_and_changes_nothing() {
     let sandbox = Sandbox::new();
 
-    let output = run(&mut sandbox.ssh_pass(&["rm", "nosuch"]));
+    let output = run(&mut sandbox.nyckel(&["rm", "nosuch"]));
 
     assert_eq!(output.status.code(), Some(3));
-    assert!(stderr_of(&output).starts_with("ssh-pass: "));
+    assert!(stderr_of(&output).starts_with("nyckel: "));
     assert_eq!(sandbox.fake_store().entries(), ["router"]);
 }
 
@@ -138,7 +138,7 @@ fn ls_prints_names_sorted_by_byte_value() {
         .entry("a.1", "x")
         .save();
 
-    let output = run(&mut sandbox.ssh_pass(&["ls"]));
+    let output = run(&mut sandbox.nyckel(&["ls"]));
 
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(stdout_of(&output), "A\na.1\nb\n");
@@ -149,7 +149,7 @@ fn ls_of_an_empty_namespace_prints_nothing_and_exits_0() {
     let sandbox = Sandbox::new();
     sandbox.fake_store().configure().without_router().save();
 
-    let output = run(&mut sandbox.ssh_pass(&["ls"]));
+    let output = run(&mut sandbox.nyckel(&["ls"]));
 
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty());
@@ -158,8 +158,8 @@ fn ls_of_an_empty_namespace_prints_nothing_and_exits_0() {
 #[test]
 fn ls_lists_even_when_the_askpass_variable_is_set() {
     let sandbox = Sandbox::new();
-    let mut cmd = sandbox.ssh_pass(&["ls"]);
-    cmd.env("SSH_PASS_ENTRY", "router");
+    let mut cmd = sandbox.nyckel(&["ls"]);
+    cmd.env("NYCKEL_ENTRY", "router");
 
     let output = run(&mut cmd);
 
@@ -175,7 +175,7 @@ fn stored_item_is_labelled_with_the_entry_name() {
     piped(&sandbox, &["add", "sw1"], b"pw\n");
 
     let store = sandbox.fake_store();
-    assert_eq!(store.label_of("sw1").as_deref(), Some("ssh-pass: sw1"));
+    assert_eq!(store.label_of("sw1").as_deref(), Some("nyckel: sw1"));
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn set_refreshes_the_label_of_an_existing_item() {
     piped(&sandbox, &["set", "sw1"], b"pw2\n");
 
     let store = sandbox.fake_store();
-    assert_eq!(store.label_of("sw1").as_deref(), Some("ssh-pass: sw1"));
+    assert_eq!(store.label_of("sw1").as_deref(), Some("nyckel: sw1"));
 }
 
 #[test]
@@ -202,8 +202,8 @@ fn foreign_items_are_not_listed_removed_or_overwritten() {
         .foreign("other", "router2", "foreign-pw")
         .save();
 
-    let removed = run(&mut sandbox.ssh_pass(&["rm", "router2"]));
-    let listed = run(&mut sandbox.ssh_pass(&["ls"]));
+    let removed = run(&mut sandbox.nyckel(&["rm", "router2"]));
+    let listed = run(&mut sandbox.nyckel(&["ls"]));
 
     assert_eq!(removed.status.code(), Some(3));
     assert_eq!(stdout_of(&listed), "router\n");
@@ -230,7 +230,7 @@ fn surplus_arguments_exit_2_without_echo_and_without_backend_access() {
 
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         let stderr = stderr_of(&output);
-        assert!(stderr.starts_with("ssh-pass: "), "{args:?}");
+        assert!(stderr.starts_with("nyckel: "), "{args:?}");
         assert!(!stderr.contains("hunter2"), "{args:?}: {stderr}");
         assert!(output.stdout.is_empty(), "{args:?}");
         assert_eq!(sandbox.fake_store().total_operations(), 0, "{args:?}");
@@ -259,7 +259,7 @@ fn invalid_entry_names_exit_2_before_any_backend_operation() {
         let output = piped(&sandbox, &[verb, name], b"pw\n");
 
         assert_eq!(output.status.code(), Some(2), "{verb} {name:?}");
-        assert!(stderr_of(&output).starts_with("ssh-pass: "));
+        assert!(stderr_of(&output).starts_with("nyckel: "));
         assert_eq!(
             sandbox.fake_store().total_operations(),
             0,
@@ -284,7 +284,7 @@ fn entry_name_of_128_characters_is_accepted() {
 #[test]
 fn set_with_no_lockable_memory_succeeds_silently() {
     let sandbox = Sandbox::new();
-    let mut cmd = sandbox.ssh_pass(&["set", "sw1"]);
+    let mut cmd = sandbox.nyckel(&["set", "sw1"]);
     // SAFETY: the closure only calls setrlimit, which is async-signal-safe.
     unsafe {
         cmd.pre_exec(|| {

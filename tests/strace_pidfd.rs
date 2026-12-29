@@ -13,7 +13,7 @@ mod support;
 use std::fs;
 
 use abort_support::assert_ended_by_signal;
-use common::{Sandbox, ssh_pass_exe};
+use common::{Sandbox, nyckel_exe};
 use support::{PASSWORD_PROMPT, install_orig_askpass};
 
 #[test]
@@ -31,7 +31,7 @@ fn the_abort_signals_through_a_pidfd_and_never_through_kill() {
         "-o",
     ])
     .arg(&trace)
-    .arg(ssh_pass_exe())
+    .arg(nyckel_exe())
     .args(["--pass", "router", "admin@10.0.0.1"])
     .env(
         "FAKE_SSH_PROMPTS",

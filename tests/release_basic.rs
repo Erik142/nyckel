@@ -50,7 +50,7 @@ fn closed_askpass_pipe_makes_askpass_exit_1_not_die_by_signal() {
 
     assert_eq!(sandbox.record("askpass_status"), b"exit 1");
     assert!(
-        stderr_of(&output).starts_with("ssh-pass: cannot write the answer to stdout"),
+        stderr_of(&output).starts_with("nyckel: cannot write the answer to stdout"),
         "{}",
         stderr_of(&output)
     );
@@ -108,14 +108,14 @@ fn sigterm_while_the_secret_is_being_fetched_exits_143_without_an_answer() {
     assert_eq!(sandbox.record("askpass_status"), b"exit 143");
     assert_eq!(sandbox.record("askpass_stdout"), b"");
     assert!(
-        stderr_of(&output).starts_with("ssh-pass: terminated by SIGTERM"),
+        stderr_of(&output).starts_with("nyckel: terminated by SIGTERM"),
         "{}",
         stderr_of(&output)
     );
 }
 
 /// Raises the soft core limit to the hard one, so that a limit of 0 can only come from
-/// ssh-pass: the soft limit is normally 0 already.
+/// nyckel: the soft limit is normally 0 already.
 #[cfg(target_os = "linux")]
 fn raise_core_limit(cmd: &mut std::process::Command) {
     use std::os::unix::process::CommandExt;

@@ -12,8 +12,8 @@ use pass_through_support::connecting_ssh_started;
 
 const G_USAGE: &str = "cannot resolve the destination with ssh -G: usage: ssh";
 
-/// Compared whole: every line of ssh-pass holds "ssh", so a part of it would prove nothing.
-const NO_SSH: &str = "ssh-pass: ssh: not found in PATH (OpenSSH 8.4 or newer is required)\n";
+/// Compared whole: every line of nyckel holds "ssh", so a part of it would prove nothing.
+const NO_SSH: &str = "nyckel: ssh: not found in PATH (OpenSSH 8.4 or newer is required)\n";
 
 type Setup = fn(&Sandbox, &mut Command);
 
@@ -101,7 +101,7 @@ fn sc163_a_failed_step_ends_with_its_status_and_never_passes_through() {
         let mut line: Vec<&str> = row.options.to_vec();
         line.push("--ssh");
         line.extend(row.ssh_args);
-        let mut cmd = sandbox.ssh_pass(&line);
+        let mut cmd = sandbox.nyckel(&line);
         (row.setup)(&sandbox, &mut cmd);
 
         let output = sandbox.run(&mut cmd);
@@ -115,7 +115,7 @@ fn sc163_a_failed_step_ends_with_its_status_and_never_passes_through() {
             assert!(stderr.contains(row.text), "{shown}");
         }
         if row.code == 10 {
-            let prefix = format!("ssh-pass: {}", sandbox.config_path().display());
+            let prefix = format!("nyckel: {}", sandbox.config_path().display());
             assert!(stderr.starts_with(&prefix), "{shown}");
             assert!(!stderr.contains(CANARY), "{shown}");
         }

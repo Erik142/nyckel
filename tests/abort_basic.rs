@@ -29,7 +29,7 @@ fn second_password_prompt_aborts_with_sigterm_and_the_backend_is_read_once() {
 
     assert_ended_by_signal(&output, libc::SIGTERM);
     let stderr = stderr_of(&output);
-    assert!(stderr.starts_with("ssh-pass: "), "{stderr}");
+    assert!(stderr.starts_with("nyckel: "), "{stderr}");
     assert!(stderr.contains("router"), "{stderr}");
     assert!(stderr.contains("aborting connection"), "{stderr}");
     assert_eq!(sandbox.record("answer"), CANARY.as_bytes());
@@ -117,7 +117,7 @@ fn an_ssh_process_that_is_gone_when_the_abort_runs_gets_no_signal() {
     assert!(stderr.contains("entry not found"), "{stderr}");
     assert!(
         stderr.contains(&format!(
-            "ssh-pass: ssh process {pid} already gone; no signal sent\n"
+            "nyckel: ssh process {pid} already gone; no signal sent\n"
         )),
         "{stderr}"
     );

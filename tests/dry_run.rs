@@ -32,7 +32,7 @@ fn sc126_row(args: &[&str], report: &str) {
     let sandbox = Sandbox::new();
     sandbox.write_config(RULE);
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(args));
+    let output = sandbox.run(&mut sandbox.nyckel(args));
 
     let expected = report
         .replace("<S>", &sandbox.bin_dir().join("ssh").display().to_string())
@@ -83,7 +83,7 @@ fn sc126_generic_reports_the_binding_and_the_command_as_given() {
 fn sc127_dry_run_stops_at_a_missing_entry_without_a_command_line() {
     let sandbox = Sandbox::new();
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["--dry-run", "--pass", "nosuch", "admin@h"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["--dry-run", "--pass", "nosuch", "admin@h"]));
 
     assert_eq!(output.status.code(), Some(3));
     assert_eq!(
@@ -99,7 +99,7 @@ fn sc127_dry_run_stops_at_a_missing_entry_without_a_command_line() {
 fn sc149_generic_dry_run_looks_up_the_command_without_running_it() {
     let missing = Sandbox::new();
     missing.catch_all_config("router");
-    let output = missing.run(&mut missing.ssh_pass(&[
+    let output = missing.run(&mut missing.nyckel(&[
         "--dry-run",
         "--pass",
         "router",
@@ -108,7 +108,7 @@ fn sc149_generic_dry_run_looks_up_the_command_without_running_it() {
         "x",
     ]));
     assert_eq!(output.status.code(), Some(127));
-    assert!(stderr_of(&output).contains("ssh-pass: no-such-cmd: not found"));
+    assert!(stderr_of(&output).contains("nyckel: no-such-cmd: not found"));
     assert!(
         !stdout_of(&output)
             .lines()
@@ -121,10 +121,10 @@ fn sc149_generic_dry_run_looks_up_the_command_without_running_it() {
     fs::write(&tool, "#!/bin/sh\ntouch started\n").unwrap();
     fs::set_permissions(&tool, fs::Permissions::from_mode(0o644)).unwrap();
     let output =
-        plain.run(&mut plain.ssh_pass(&["--dry-run", "--pass", "router", "--", "tool", "x"]));
+        plain.run(&mut plain.nyckel(&["--dry-run", "--pass", "router", "--", "tool", "x"]));
     assert_eq!(output.status.code(), Some(126));
     assert!(
-        stderr_of(&output).contains("ssh-pass: tool: "),
+        stderr_of(&output).contains("nyckel: tool: "),
         "{}",
         stderr_of(&output)
     );
@@ -140,7 +140,7 @@ fn a_command_given_with_a_slash_is_looked_up_as_that_path() {
     let sandbox = Sandbox::new();
     sandbox.catch_all_config("router");
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&[
+    let output = sandbox.run(&mut sandbox.nyckel(&[
         "--dry-run",
         "--pass",
         "router",
@@ -149,7 +149,7 @@ fn a_command_given_with_a_slash_is_looked_up_as_that_path() {
     ]));
 
     assert_eq!(output.status.code(), Some(127));
-    assert!(stderr_of(&output).contains("ssh-pass: /no/such/dir/x: not found"));
+    assert!(stderr_of(&output).contains("nyckel: /no/such/dir/x: not found"));
 }
 
 // SC-148, dry-run row
@@ -158,7 +158,7 @@ fn sc148_the_dry_run_warning_follows_the_binding_line() {
     let sandbox = Sandbox::new();
     sandbox.write_config("[[host]]\nmatch = \"10.0.0.*\"\nentry = \"router\"\n");
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&[
+    let output = sandbox.run(&mut sandbox.nyckel(&[
         "--dry-run",
         "--pass",
         "router",
@@ -185,7 +185,7 @@ fn a_generic_dry_run_without_a_rule_for_the_entry_reports_only_defined_lines() {
     let sandbox = Sandbox::new();
     sandbox.write_config("[[host]]\nmatch = \"admin@h\"\nentry = \"other\"\n");
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&[
+    let output = sandbox.run(&mut sandbox.nyckel(&[
         "-v",
         "--dry-run",
         "--pass",
@@ -198,7 +198,7 @@ fn a_generic_dry_run_without_a_rule_for_the_entry_reports_only_defined_lines() {
 
     assert_eq!(output.status.code(), Some(9));
     assert_eq!(stdout_of(&output), "rule: --pass\nentry: router\n");
-    assert!(stderr_of(&output).contains("ssh-pass: debug: binding: none\n"));
+    assert!(stderr_of(&output).contains("nyckel: debug: binding: none\n"));
     assert_eq!(sandbox.fake_store().total_operations(), 0);
 }
 
@@ -208,7 +208,7 @@ fn sc127_generic_dry_run_stops_at_a_missing_entry() {
     let sandbox = Sandbox::new();
     sandbox.write_config("[[host]]\nmatch = \"admin@h\"\nentry = \"nosuch\"\n");
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&[
+    let output = sandbox.run(&mut sandbox.nyckel(&[
         "--dry-run",
         "--pass",
         "nosuch",
@@ -241,7 +241,7 @@ fn install_with_mode(sandbox: &Sandbox, dir: &str, name: &str, mode: u32) -> std
 fn run_with_path(sandbox: &Sandbox, dirs: &[&std::path::Path], program: &str) -> Output {
     let path =
         std::env::join_paths(dirs.iter().copied().chain([std::path::Path::new("/bin")])).unwrap();
-    let mut cmd = sandbox.ssh_pass(&["--dry-run", "--pass", "router", "--", program, "x"]);
+    let mut cmd = sandbox.nyckel(&["--dry-run", "--pass", "router", "--", program, "x"]);
     cmd.env("PATH", path);
     sandbox.run(&mut cmd)
 }
@@ -293,7 +293,7 @@ fn sc148_dry_run_with_v_writes_the_warning_to_both_streams() {
     let sandbox = Sandbox::new();
     sandbox.write_config("[[host]]\nmatch = \"10.0.0.*\"\nentry = \"router\"\n");
 
-    let output = sandbox.run(&mut sandbox.ssh_pass(&[
+    let output = sandbox.run(&mut sandbox.nyckel(&[
         "-v",
         "--dry-run",
         "--pass",
@@ -308,6 +308,6 @@ fn sc148_dry_run_with_v_writes_the_warning_to_both_streams() {
     assert!(
         stderr_of(&output)
             .lines()
-            .any(|l| l == format!("ssh-pass: debug: {WARNING}"))
+            .any(|l| l == format!("nyckel: debug: {WARNING}"))
     );
 }

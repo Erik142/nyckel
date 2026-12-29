@@ -4,14 +4,14 @@ mod input;
 
 use std::io;
 
-use crate::backend::{Backend, BackendError, EntryName, WriteMode, WriteRequest};
+use crate::backend::{self, Backend, BackendError, EntryName, WriteMode, WriteRequest};
 use crate::cli::MgmtCommand;
 use crate::error::Failure;
 use crate::process_guard::{self, SignalGuard};
 
 /// Item label shown in Keychain Access or a Secret Service browser (FR-38).
-fn label(entry: &EntryName) -> String {
-    format!("ssh-pass: {entry}")
+pub fn label(entry: &EntryName) -> String {
+    format!("nyckel: {entry}")
 }
 
 fn backend_failure(error: BackendError) -> Failure {
@@ -22,15 +22,21 @@ pub fn run(command: MgmtCommand, backend: &dyn Backend) -> Result<(), Failure> {
     match command {
         MgmtCommand::Add(entry) => store(backend, &entry, WriteMode::CreateOnly),
         MgmtCommand::Set(entry) => store(backend, &entry, WriteMode::Replace),
-        MgmtCommand::Rm(entry) => backend.delete(&entry).map_err(backend_failure),
+        MgmtCommand::Rm(entry) => remove(backend, &entry),
         MgmtCommand::Ls => list(backend),
     }
+}
+
+fn remove(backend: &dyn Backend, entry: &EntryName) -> Result<(), Failure> {
+    backend.delete(entry).map_err(|error| {
+        backend_failure(error).with_migrate_hint(entry, backend::open_old().as_ref())
+    })
 }
 
 /// Hardening, then signal handlers, both before any prompt or input (FR-92, E-43). The first
 /// failure ends the run with exit 1 and the second step is not tried. Injected so tests can
 /// fail either step.
-fn protect(
+pub fn protect(
     harden: impl FnOnce() -> io::Result<()>,
     install: impl FnOnce() -> io::Result<SignalGuard>,
 ) -> Result<SignalGuard, Failure> {
@@ -63,9 +69,11 @@ fn list(backend: &dyn Backend) -> Result<(), Failure> {
     crate::print_stdout(&listing)
 }
 
-/// One name per line, LF-terminated, in ascending byte order (FR-34).
+/// One name per line, LF-terminated, in ascending byte order (FR-34). A name that several items
+/// have is listed once.
 fn render_listing(mut names: Vec<String>) -> String {
     names.sort_unstable();
+    names.dedup();
     names.iter().map(|name| format!("{name}\n")).collect()
 }
 
@@ -111,7 +119,7 @@ mod tests {
     fn label_is_the_prefix_and_the_entry_name() {
         let entry = EntryName::parse(OsStr::new("sw1")).unwrap();
 
-        assert_eq!(label(&entry), "ssh-pass: sw1");
+        assert_eq!(label(&entry), "nyckel: sw1");
     }
 
     #[test]
@@ -119,6 +127,13 @@ mod tests {
         let names = ["b", "A", "a.1"].map(String::from).to_vec();
 
         assert_eq!(render_listing(names), "A\na.1\nb\n");
+    }
+
+    #[test]
+    fn listing_names_an_entry_with_several_items_once() {
+        let names = ["b", "a", "b"].map(String::from).to_vec();
+
+        assert_eq!(render_listing(names), "a\nb\n");
     }
 
     #[test]

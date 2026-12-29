@@ -1,5 +1,5 @@
 //! Support for the end-to-end suite: real OpenSSH client and servers (the three sshd of
-//! `e2e/run.sh`), ssh-pass with the fake backend.
+//! `e2e/run.sh`), nyckel with the fake backend.
 //!
 //! The suite refuses to pass without its environment (`E2eEnv::require`): CI sets the
 //! variables, so a missing one is a broken job, not a reason to skip.
@@ -22,10 +22,10 @@ use std::time::Duration;
 
 pub use world::World;
 
-pub const ENABLE_VAR: &str = "SSH_PASS_E2E";
+pub const ENABLE_VAR: &str = "NYCKEL_E2E";
 
 /// What a missing environment looks like to the person reading the failure.
-pub const HOW_TO_RUN: &str = "set SSH_PASS_E2E=1, start the servers with `e2e/run.sh up` and \
+pub const HOW_TO_RUN: &str = "set NYCKEL_E2E=1, start the servers with `e2e/run.sh up` and \
      load their variables with `eval \"$(e2e/run.sh env)\"` (see scripts/e2e-local.sh)";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,7 +56,7 @@ impl Server {
     }
 }
 
-/// The client under test (`SSH_PASS_E2E_CLIENT`); the binary itself is found through `PATH`.
+/// The client under test (`NYCKEL_E2E_CLIENT`); the binary itself is found through `PATH`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Client {
     /// The distribution's OpenSSH (every pull request).
@@ -71,7 +71,7 @@ impl Client {
             None | Some("distro") => Ok(Self::Distro),
             Some("openssh-8.4p1") => Ok(Self::OpenSsh84),
             Some(other) => Err(format!(
-                "SSH_PASS_E2E_CLIENT={other:?} is not one of `distro`, `openssh-8.4p1`"
+                "NYCKEL_E2E_CLIENT={other:?} is not one of `distro`, `openssh-8.4p1`"
             )),
         }
     }
@@ -114,8 +114,8 @@ impl E2eEnv {
         Ok(Self {
             log_dir: path("E2E_LOG_DIR")?,
             ssh_config: path("E2E_SSH_CONFIG")?,
-            client: Client::parse(lookup("SSH_PASS_E2E_CLIENT").as_deref())?,
-            record_dir: path("SSH_PASS_E2E_RECORD_DIR").ok(),
+            client: Client::parse(lookup("NYCKEL_E2E_CLIENT").as_deref())?,
+            record_dir: path("NYCKEL_E2E_RECORD_DIR").ok(),
         })
     }
 
@@ -124,7 +124,7 @@ impl E2eEnv {
         if self.client == Client::OpenSsh84 {
             assert!(
                 banner.starts_with("OpenSSH_8.4p1"),
-                "SSH_PASS_E2E_CLIENT=openssh-8.4p1 but `ssh -V` says {banner:?}; put the 8.4p1 \
+                "NYCKEL_E2E_CLIENT=openssh-8.4p1 but `ssh -V` says {banner:?}; put the 8.4p1 \
                  build first in PATH"
             );
         }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2329,SC2016  # functions are used via check(); askpass body is meant literal
 # Container smoke probe: checks the container contract of PLAN A5 only (servers, sshd settings, users,
-# resolver entry); it does not exercise ssh-pass, tests/e2e.rs does. Requires a running
+# resolver entry); it does not exercise nyckel, tests/e2e.rs does. Requires a running
 # `e2e/run.sh up` and E2E_KNOWN_HOSTS in the environment (use `eval "$(e2e/run.sh env)"`).
 #
 # It writes successful logins into the sshd logs, so it calls `run.sh reset-logs` at the end: tests
@@ -10,7 +10,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${E2E_KNOWN_HOSTS:?E2E_KNOWN_HOSTS not set}"
-container="${E2E_CONTAINER:-ssh-pass-e2e-sshd}"
+container="${E2E_CONTAINER:-nyckel-e2e-sshd}"
 fail=0
 check() { # check <description> <command...>
     local d="$1"; shift

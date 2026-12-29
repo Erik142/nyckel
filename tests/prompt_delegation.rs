@@ -11,16 +11,16 @@ use std::os::unix::ffi::OsStrExt;
 use std::process::Command;
 
 use common::pty::{Pty, WAIT};
-use common::{Sandbox, ssh_pass_exe};
+use common::{Sandbox, nyckel_exe};
 
 const PASSPHRASE_PROMPT: &str = "Enter passphrase for key '/k': ";
 
-/// `ssh-pass` in askpass mode for entry `router`, with `orig-askpass` as the original askpass.
+/// `nyckel` in askpass mode for entry `router`, with `orig-askpass` as the original askpass.
 fn askpass_with_original(sandbox: &Sandbox, prompt: &OsStr) -> Command {
     sandbox.install("orig-askpass", env!("CARGO_BIN_EXE_orig-askpass"));
-    let mut cmd = sandbox.command(ssh_pass_exe());
-    cmd.arg(prompt).env("SSH_PASS_ENTRY", "router").env(
-        "SSH_PASS_ORIG_ASKPASS",
+    let mut cmd = sandbox.command(nyckel_exe());
+    cmd.arg(prompt).env("NYCKEL_ENTRY", "router").env(
+        "NYCKEL_ORIG_ASKPASS",
         sandbox.bin_dir().join("orig-askpass"),
     );
     cmd
@@ -62,11 +62,11 @@ fn at_the_prompt(sandbox: &Sandbox) -> (Pty, std::path::PathBuf) {
     cmd.args([
         "-c",
         r#"exec "$0" "$1" >"$2""#,
-        ssh_pass_exe(),
+        nyckel_exe(),
         PASSPHRASE_PROMPT,
     ])
     .arg(&stdout_file)
-    .env("SSH_PASS_ENTRY", "router");
+    .env("NYCKEL_ENTRY", "router");
     let pty = Pty::spawn(&mut cmd);
     assert!(
         pty.wait_for_output(PASSPHRASE_PROMPT, WAIT),
@@ -94,23 +94,23 @@ fn signal_during_delegation(signal: i32, expected_code: i32, notice: &str) {
 // SC-102
 #[test]
 fn sigint_during_terminal_delegation_exits_1() {
-    signal_during_delegation(libc::SIGINT, 1, "ssh-pass: interrupted by SIGINT");
+    signal_during_delegation(libc::SIGINT, 1, "nyckel: interrupted by SIGINT");
 }
 
 // SC-102
 #[test]
 fn sighup_during_terminal_delegation_exits_129() {
-    signal_during_delegation(libc::SIGHUP, 129, "ssh-pass: terminated by SIGHUP");
+    signal_during_delegation(libc::SIGHUP, 129, "nyckel: terminated by SIGHUP");
 }
 
 // SC-102
 #[test]
 fn sigquit_during_terminal_delegation_exits_131() {
-    signal_during_delegation(libc::SIGQUIT, 131, "ssh-pass: terminated by SIGQUIT");
+    signal_during_delegation(libc::SIGQUIT, 131, "nyckel: terminated by SIGQUIT");
 }
 
 // SC-102
 #[test]
 fn sigterm_during_terminal_delegation_exits_143() {
-    signal_during_delegation(libc::SIGTERM, 143, "ssh-pass: terminated by SIGTERM");
+    signal_during_delegation(libc::SIGTERM, 143, "nyckel: terminated by SIGTERM");
 }

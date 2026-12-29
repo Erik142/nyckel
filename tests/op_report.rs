@@ -21,7 +21,7 @@ use op_support::{REFERENCE, target_started};
 use read_support::{asking_once, assert_aborted};
 use support::{PASSWORD_PROMPT, install_orig_askpass};
 
-const PREFIX: &str = "ssh-pass: debug: ";
+const PREFIX: &str = "nyckel: debug: ";
 const SPACED: &str = "op://Private/Core switch/password";
 const ADMIN_RULE: &str = "[[host]]\nmatch = \"admin@h\"\nentry = \"op://Infra/router/password\"\n";
 const TAIL: &str = "backend: 1Password\nentry status: not checked (1Password)\n";
@@ -32,7 +32,7 @@ const WRAPPER_HEAD: &str =
 fn run_with(setup: impl FnOnce(&Sandbox), args: &[&str]) -> (Sandbox, Output) {
     let sandbox = Sandbox::new();
     setup(&sandbox);
-    let output = sandbox.run(&mut sandbox.ssh_pass(args));
+    let output = sandbox.run(&mut sandbox.nyckel(args));
     (sandbox, output)
 }
 
@@ -152,7 +152,7 @@ fn a_missing_op_ends_the_report_at_unavailable_with_exit_5() {
         assert_report(&sandbox, &output, 5, &report);
         assert_eq!(
             stderr_of(&output),
-            "ssh-pass: 1Password unavailable: op not found\n"
+            "nyckel: 1Password unavailable: op not found\n"
         );
     }
 }
@@ -196,7 +196,7 @@ fn asking(sandbox: &Sandbox, flags: &[&str]) -> Command {
     let orig = install_orig_askpass(sandbox);
     let mut args = flags.to_vec();
     args.extend(["--pass", REFERENCE, "admin@10.0.0.1"]);
-    let mut cmd = sandbox.ssh_pass(&args);
+    let mut cmd = sandbox.nyckel(&args);
     cmd.env("FAKE_SSH_PROMPTS", PASSWORD_PROMPT)
         .env("SSH_ASKPASS", orig);
     cmd
@@ -312,7 +312,7 @@ fn v_logs_the_sigkill_of_a_child_whose_output_is_too_long() {
     let raw = sandbox.bin_dir().join("raw-output");
     std::fs::write(&raw, vec![b'a'; 1025]).unwrap();
     let mut cmd = asking_once(&sandbox);
-    cmd.env("SSH_PASS_VERBOSE", "1")
+    cmd.env("NYCKEL_VERBOSE", "1")
         .env("FAKE_OP_READ_RAW_FILE", &raw);
 
     let output = sandbox.run(&mut cmd);
@@ -334,7 +334,7 @@ fn v_logs_op_not_found_and_the_abort_reason_when_askpass_finds_no_op() {
     let sandbox = Sandbox::new();
     sandbox.remove_op();
     let mut cmd = asking_once(&sandbox);
-    cmd.env("SSH_PASS_VERBOSE", "1");
+    cmd.env("NYCKEL_VERBOSE", "1");
 
     let output = sandbox.run(&mut cmd);
 

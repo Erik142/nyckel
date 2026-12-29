@@ -1,5 +1,5 @@
 //! End-to-end with a real OpenSSH client and servers: SC-78 to SC-85 (NFR-11, NFR-14).
-//! ssh-pass runs with the fake backend; the proof that the one-attempt guarantee holds is in
+//! nyckel runs with the fake backend; the proof that the one-attempt guarantee holds is in
 //! the sshd logs (FR-21, FR-23, FR-66, BR-13, C-07, C-08, C-14, C-15).
 //!
 //! These tests are `#[ignore]`d in a plain `cargo test`, so they are reported as ignored with
@@ -7,12 +7,12 @@
 //!
 //! ```text
 //! e2e/run.sh up && eval "$(e2e/run.sh env)"
-//! SSH_PASS_E2E=1 cargo test --features test-backend --test e2e -- --ignored --test-threads=1
+//! NYCKEL_E2E=1 cargo test --features test-backend --test e2e -- --ignored --test-threads=1
 //! ```
 //!
 //! With `--ignored` and no environment they fail with a message that says what is missing.
-//! Variables: `SSH_PASS_E2E=1`, `E2E_LOG_DIR`, `E2E_SSH_CONFIG` (all from `e2e/run.sh env`);
-//! optional `SSH_PASS_E2E_CLIENT=distro|openssh-8.4p1` and `SSH_PASS_E2E_RECORD_DIR`.
+//! Variables: `NYCKEL_E2E=1`, `E2E_LOG_DIR`, `E2E_SSH_CONFIG` (all from `e2e/run.sh env`);
+//! optional `NYCKEL_E2E_CLIENT=distro|openssh-8.4p1` and `NYCKEL_E2E_RECORD_DIR`.
 #![cfg(feature = "test-backend")]
 
 mod common;
@@ -41,7 +41,7 @@ fn world_with_router(env: &E2eEnv, secret: &str) -> World {
 }
 
 #[test]
-#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+#[ignore = "needs the E2E sshd container: NYCKEL_E2E=1 and `e2e/run.sh up`"]
 fn sc_78_correct_password_logs_in_once() {
     let env = E2eEnv::require();
     let world = World::new(&env);
@@ -57,7 +57,7 @@ fn sc_78_correct_password_logs_in_once() {
 }
 
 #[test]
-#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+#[ignore = "needs the E2E sshd container: NYCKEL_E2E=1 and `e2e/run.sh up`"]
 fn sc_79_wrong_password_on_the_password_server_is_tried_once() {
     let env = E2eEnv::require();
     let world = world_with_router(&env, WRONG_PASSWORD);
@@ -72,7 +72,7 @@ fn sc_79_wrong_password_on_the_password_server_is_tried_once() {
 }
 
 #[test]
-#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+#[ignore = "needs the E2E sshd container: NYCKEL_E2E=1 and `e2e/run.sh up`"]
 fn sc_80_wrong_password_on_the_keyboard_interactive_server_aborts_the_second_prompt() {
     let env = E2eEnv::require();
     let world = world_with_router(&env, WRONG_PASSWORD);
@@ -100,7 +100,7 @@ fn sc_80_wrong_password_on_the_keyboard_interactive_server_aborts_the_second_pro
 }
 
 #[test]
-#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+#[ignore = "needs the E2E sshd container: NYCKEL_E2E=1 and `e2e/run.sh up`"]
 fn sc_81_generic_mode_with_scp_stops_after_one_failed_password() {
     let env = E2eEnv::require();
     let world = world_with_router(&env, WRONG_PASSWORD);
@@ -129,7 +129,7 @@ fn sc_81_generic_mode_with_scp_stops_after_one_failed_password() {
 }
 
 #[test]
-#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+#[ignore = "needs the E2E sshd container: NYCKEL_E2E=1 and `e2e/run.sh up`"]
 fn sc_82_proxy_jump_delegates_the_jump_prompt_and_releases_to_the_target() {
     let env = E2eEnv::require();
     let world = World::new(&env);
@@ -157,7 +157,7 @@ fn sc_82_proxy_jump_delegates_the_jump_prompt_and_releases_to_the_target() {
 }
 
 #[test]
-#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+#[ignore = "needs the E2E sshd container: NYCKEL_E2E=1 and `e2e/run.sh up`"]
 fn sc_83_a_1023_byte_password_is_delivered_whole() {
     let env = E2eEnv::require();
     let world = World::new(&env);
@@ -177,7 +177,7 @@ fn sc_83_a_1023_byte_password_is_delivered_whole() {
 }
 
 #[test]
-#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+#[ignore = "needs the E2E sshd container: NYCKEL_E2E=1 and `e2e/run.sh up`"]
 fn sc_84_keyboard_interactive_prompt_of_the_minimum_client_has_no_prefix() {
     let env = E2eEnv::require();
     let world = World::new(&env);
@@ -198,7 +198,7 @@ fn sc_84_keyboard_interactive_prompt_of_the_minimum_client_has_no_prefix() {
 }
 
 #[test]
-#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+#[ignore = "needs the E2E sshd container: NYCKEL_E2E=1 and `e2e/run.sh up`"]
 fn sc_85_prompt_fixtures_are_recorded_for_both_servers() {
     let env = E2eEnv::require();
     let world = World::new(&env);
@@ -219,7 +219,7 @@ fn sc_85_prompt_fixtures_are_recorded_for_both_servers() {
 const BOUND_ONLY: &str = "[[host]]\nmatch = \"admin@localhost\"\nentry = \"router\"\n";
 
 #[test]
-#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+#[ignore = "needs the E2E sshd container: NYCKEL_E2E=1 and `e2e/run.sh up`"]
 fn sc_142_generic_mode_releases_to_a_bound_destination() {
     let env = E2eEnv::require();
     let world = World::new(&env);
@@ -262,7 +262,7 @@ fn sc143_world(env: &E2eEnv) -> World {
 
 // SC-143 row 1: the hostname is lowercased by `ssh -G`, the user keeps its case (C-17)
 #[test]
-#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+#[ignore = "needs the E2E sshd container: NYCKEL_E2E=1 and `e2e/run.sh up`"]
 fn sc_143_row_1_explain_lowercases_the_hostname_as_resolved_by_ssh_g() {
     let env = E2eEnv::require();
     let world = sc143_world(&env);
@@ -272,7 +272,7 @@ fn sc_143_row_1_explain_lowercases_the_hostname_as_resolved_by_ssh_g() {
 
 // SC-143 row 2: a Host alias resolves to its Hostname and User; HostKeyAlias is not shown (A-34)
 #[test]
-#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+#[ignore = "needs the E2E sshd container: NYCKEL_E2E=1 and `e2e/run.sh up`"]
 fn sc_143_row_2_explain_resolves_a_host_alias_to_its_hostname_and_user() {
     let env = E2eEnv::require();
     let world = sc143_world(&env);
@@ -285,7 +285,7 @@ fn sc_143_row_2_explain_resolves_a_host_alias_to_its_hostname_and_user() {
 
 // SC-143 row 3: CanonicalizeHostname appends the canonical domain (needs name resolution)
 #[test]
-#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+#[ignore = "needs the E2E sshd container: NYCKEL_E2E=1 and `e2e/run.sh up`"]
 fn sc_143_row_3_explain_shows_the_canonicalised_hostname() {
     let env = E2eEnv::require();
     let world = sc143_world(&env);
@@ -301,7 +301,7 @@ fn sc_143_row_3_explain_shows_the_canonicalised_hostname() {
 
 // SC-143 row 4: an at sign inside the -l value stays part of the user
 #[test]
-#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+#[ignore = "needs the E2E sshd container: NYCKEL_E2E=1 and `e2e/run.sh up`"]
 fn sc_143_row_4_explain_keeps_an_at_sign_in_the_login_name() {
     let env = E2eEnv::require();
     let world = sc143_world(&env);
@@ -315,7 +315,7 @@ fn sc_143_row_4_explain_keeps_an_at_sign_in_the_login_name() {
 }
 
 #[test]
-#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+#[ignore = "needs the E2E sshd container: NYCKEL_E2E=1 and `e2e/run.sh up`"]
 fn sc_154_generic_mode_delegates_an_unbound_destination() {
     let env = E2eEnv::require();
     let world = World::new(&env);
@@ -344,7 +344,7 @@ fn sc_154_generic_mode_delegates_an_unbound_destination() {
 }
 
 #[test]
-#[ignore = "needs the E2E sshd container: SSH_PASS_E2E=1 and `e2e/run.sh up`"]
+#[ignore = "needs the E2E sshd container: NYCKEL_E2E=1 and `e2e/run.sh up`"]
 fn sc_155_mapping_mode_checks_the_host_at_the_prompt() {
     let env = E2eEnv::require();
     let world = World::new(&env);
@@ -362,12 +362,12 @@ fn sc_155_mapping_mode_checks_the_host_at_the_prompt() {
 #[test]
 fn the_environment_check_names_what_is_missing() {
     let none = |_: &str| None;
-    let only_flag = |name: &str| (name == "SSH_PASS_E2E").then(|| "1".to_owned());
+    let only_flag = |name: &str| (name == "NYCKEL_E2E").then(|| "1".to_owned());
     let all_but_client = |name: &str| match name {
-        "SSH_PASS_E2E" => Some("1".to_owned()),
+        "NYCKEL_E2E" => Some("1".to_owned()),
         "E2E_LOG_DIR" => Some("/logs".to_owned()),
         "E2E_SSH_CONFIG" => Some("/cfg".to_owned()),
-        "SSH_PASS_E2E_CLIENT" => Some("openssh-9".to_owned()),
+        "NYCKEL_E2E_CLIENT" => Some("openssh-9".to_owned()),
         _ => None,
     };
 
@@ -375,7 +375,7 @@ fn the_environment_check_names_what_is_missing() {
     let no_logs = E2eEnv::from_lookup(only_flag).unwrap_err();
     let bad_client = E2eEnv::from_lookup(all_but_client).unwrap_err();
 
-    assert_eq!(disabled, "SSH_PASS_E2E=1 is not set");
+    assert_eq!(disabled, "NYCKEL_E2E=1 is not set");
     assert_eq!(no_logs, "E2E_LOG_DIR is not set");
     assert!(
         bad_client.contains("`distro`, `openssh-8.4p1`"),
@@ -386,7 +386,7 @@ fn the_environment_check_names_what_is_missing() {
 #[test]
 fn the_environment_defaults_to_the_distribution_client_and_no_fixture_directory() {
     let lookup = |name: &str| match name {
-        "SSH_PASS_E2E" => Some("1".to_owned()),
+        "NYCKEL_E2E" => Some("1".to_owned()),
         "E2E_LOG_DIR" => Some("/logs".to_owned()),
         "E2E_SSH_CONFIG" => Some("/cfg".to_owned()),
         _ => None,

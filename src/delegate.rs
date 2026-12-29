@@ -1,4 +1,4 @@
-//! Delegation: a prompt that ssh-pass does not answer itself goes to the operator, through the
+//! Delegation: a prompt that nyckel does not answer itself goes to the operator, through the
 //! original askpass program (FR-25, FR-26, FR-51) or, when there is none, through the terminal
 //! (FR-27 to FR-29, FR-53, FR-68). Delegation never touches release records (FR-30).
 
@@ -22,7 +22,7 @@ const TERMINAL_SIGINT_STATUS: u8 = code::FAILURE;
 pub struct Request<'a> {
     pub prompt: &'a OsStr,
     pub hint: Hint,
-    /// Raw `SSH_PASS_ORIG_ASKPASS`.
+    /// Raw `NYCKEL_ORIG_ASKPASS`.
     pub orig_askpass: Option<&'a OsStr>,
 }
 
@@ -49,7 +49,7 @@ fn open_guarded(
     Ok((tty, guard))
 }
 
-/// An original askpass is usable when it is set, not empty and not ssh-pass itself (E-32).
+/// An original askpass is usable when it is set, not empty and not nyckel itself (E-32).
 /// Whether it can be started is not checked here: failing to start it is E-21, not a reason to
 /// fall back to the terminal.
 pub(crate) fn usable_original(value: Option<&OsStr>) -> Option<&OsStr> {

@@ -14,7 +14,7 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 /// Test-backend builds only: milliseconds that replace `VERSION_TIMEOUT`. A variable of its own,
 /// so that scaling the read timeout of a test never shortens the pre-flight check of the same run.
 #[cfg(feature = "test-backend")]
-const TEST_VERSION_TIMEOUT_VARIABLE: &str = "SSH_PASS_TEST_OP_VERSION_TIMEOUT_MS";
+const TEST_VERSION_TIMEOUT_VARIABLE: &str = "NYCKEL_TEST_OP_VERSION_TIMEOUT_MS";
 /// Bytes of `op --version` stdout that are read (BR-45 b).
 const VERSION_OUTPUT_LIMIT: usize = 4096;
 /// The oldest `op` major version that passes the version check (A-60).
@@ -38,7 +38,7 @@ pub fn check_version(op: &Path) -> Result<String, Unavailable> {
 }
 
 /// `VERSION_TIMEOUT`, except that a `test-backend` build takes a scaled value from
-/// `SSH_PASS_TEST_OP_VERSION_TIMEOUT_MS`.
+/// `NYCKEL_TEST_OP_VERSION_TIMEOUT_MS`.
 fn version_timeout() -> Duration {
     #[cfg(feature = "test-backend")]
     if let Some(millis) = std::env::var(TEST_VERSION_TIMEOUT_VARIABLE)

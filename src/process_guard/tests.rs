@@ -141,10 +141,10 @@ fn deliver(signal: libc::c_int, sigint_status: u8) -> (ChildResult, SharedPage) 
 #[test]
 fn signals_zero_the_registered_buffer_and_exit_with_128_plus_signal() {
     for (signal, status, notice) in [
-        (libc::SIGHUP, 129, "ssh-pass: terminated by SIGHUP\n"),
-        (libc::SIGINT, 130, "ssh-pass: interrupted by SIGINT\n"),
-        (libc::SIGTERM, 143, "ssh-pass: terminated by SIGTERM\n"),
-        (libc::SIGQUIT, 131, "ssh-pass: terminated by SIGQUIT\n"),
+        (libc::SIGHUP, 129, "nyckel: terminated by SIGHUP\n"),
+        (libc::SIGINT, 130, "nyckel: interrupted by SIGINT\n"),
+        (libc::SIGTERM, 143, "nyckel: terminated by SIGTERM\n"),
+        (libc::SIGQUIT, 131, "nyckel: terminated by SIGQUIT\n"),
     ] {
         let (result, page) = deliver(signal, SIGINT_STATUS);
 
@@ -345,7 +345,7 @@ fn flood_parent_with_sighup() -> Option<libc::pid_t> {
 }
 
 // The guard must not handle an ignored signal even for a moment: under `nohup` a SIGHUP that
-// arrives during `install` would end ssh-pass.
+// arrives during `install` would end nyckel.
 #[test]
 fn a_signal_that_is_ignored_on_entry_cannot_end_the_process_during_the_installation() {
     const ROUNDS: usize = 20_000;

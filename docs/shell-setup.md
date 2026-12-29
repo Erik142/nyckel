@@ -1,15 +1,15 @@
 # Shell setup
 
-With one line in the start file of your shell, `ssh`, `scp`, `sftp`, `rsync` and `git` use ssh-pass and
+With one line in the start file of your shell, `ssh`, `scp`, `sftp`, `rsync` and `git` use nyckel and
 you never type its name.
 
 | Shell | File | Line |
 |---|---|---|
-| fish | `~/.config/fish/config.fish` | `ssh-pass --eval fish \| source` |
-| bash | `~/.bashrc` | `eval "$(ssh-pass --eval bash)"` |
-| zsh | `~/.zshrc` | `eval "$(ssh-pass --eval zsh)"` |
+| fish | `~/.config/fish/config.fish` | `nyckel --eval fish \| source` |
+| bash | `~/.bashrc` | `eval "$(nyckel --eval bash)"` |
+| zsh | `~/.zshrc` | `eval "$(nyckel --eval zsh)"` |
 
-`ssh-pass` must be in `PATH` at that point, so put the line below the one that sets `PATH`. Then open a new
+`nyckel` must be in `PATH` at that point, so put the line below the one that sets `PATH`. Then open a new
 shell.
 
 A host without a rule works as before, with your keys, your agent and the normal password prompt, unless
@@ -17,7 +17,7 @@ your configuration has a [`default`](configuration.md#the-default-entry) entry.
 
 ## What the line does
 
-`ssh-pass --eval <shell>` only prints code; run it to read what your shell gets. The code
+`nyckel --eval <shell>` only prints code; run it to read what your shell gets. The code
 
 - defines the shell functions `ssh`, `scp` and `sftp`,
 - exports `RSYNC_RSH`, `GIT_SSH_COMMAND` and `GIT_SSH_VARIANT`.
@@ -25,7 +25,7 @@ your configuration has a [`default`](configuration.md#the-default-entry) entry.
 ## Leave git alone
 
 ```sh
-ssh-pass --eval zsh --no-git
+nyckel --eval zsh --no-git
 ```
 
 With `--no-git` the code sets nothing for `git`. Use it if your git configuration has a
@@ -42,34 +42,34 @@ With `--no-git` the code sets nothing for `git`. Use it if your git configuratio
   that a submodule URL names.
 - **Batch mode has no passwords.** `sftp -b` and `scp -B` turn password logins off in OpenSSH. For a batch
   file use `sftp -oBatchMode=no -b <file> <host>`, with that option first.
-- **Inside generic mode the outer entry counts.** Under `ssh-pass --pass <entry> -- <command>`, an
-  `ssh-pass` that the command starts through these settings picks no entry of its own. It runs `ssh`
+- **Inside generic mode the outer entry counts.** Under `nyckel --pass <entry> -- <command>`, a
+  `nyckel` that the command starts through these settings picks no entry of its own. It runs `ssh`
   under the binding of `<entry>`.
 - **Completion.** Completion of host names works as before. Completion of remote paths (`scp host:<Tab>`)
-  has not been tested. It can start `ssh` through ssh-pass.
+  has not been tested. It can start `ssh` through nyckel.
 
 ## Programs that do not use your shell
 
 `ssh`, `scp` and `sftp` are functions of your shell, so they work for commands that you type. A script, `make`
 or `sudo` does not see them and runs the plain programs. `rsync` and `git` read the exported variables, so they
-use ssh-pass there too.
+use nyckel there too.
 
 For a whole script, use [generic mode](usage.md#generic-mode----bound-to-hosts):
-`ssh-pass --pass <entry> -- ./deploy.sh`. In other places name ssh-pass yourself, always with `--ssh`:
+`nyckel --pass <entry> -- ./deploy.sh`. In other places name nyckel yourself, always with `--ssh`:
 
 | Place | Setting |
 |---|---|
-| git, for one repository | `git config core.sshCommand "ssh-pass --ssh"` and `git config ssh.variant ssh` |
-| one command in a script | `ssh-pass --ssh admin@switch1.example.net` |
-| rsync | `rsync -e "ssh-pass --ssh" ...` |
+| git, for one repository | `git config core.sshCommand "nyckel --ssh"` and `git config ssh.variant ssh` |
+| one command in a script | `nyckel --ssh admin@switch1.example.net` |
+| rsync | `rsync -e "nyckel --ssh" ...` |
 
 For a jump host with a password, write a `ProxyCommand` in the `Host` block of the hosts behind it. The block
 must not match the jump host itself:
 
 ```text
 Host *.inside.example.net
-    ProxyCommand ssh-pass --ssh -W %h:%p jump.example.net
+    ProxyCommand nyckel --ssh -W %h:%p jump.example.net
 ```
 
-Do not leave out `--ssh`. A process that ssh-pass started has `SSH_PASS_ENTRY` in its environment, and
-there `ssh-pass <one argument>` means "answer this prompt" and does not connect.
+Do not leave out `--ssh`. A process that nyckel started has `NYCKEL_ENTRY` in its environment, and
+there `nyckel <one argument>` means "answer this prompt" and does not connect.

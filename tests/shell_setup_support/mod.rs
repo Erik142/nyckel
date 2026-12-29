@@ -6,28 +6,28 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-use crate::common::{ORIG_ASKPASS_EXE, Sandbox, ssh_pass_exe, stderr_of, stdout_of};
+use crate::common::{ORIG_ASKPASS_EXE, Sandbox, nyckel_exe, stderr_of, stdout_of};
 
 /// BR-49, copied from `reqs/shell-setup.md`; change it only together with the spec.
-pub const FISH_BASE: &str = r#"function ssh; ssh-pass --ssh $argv; end
-function scp; command scp -S ssh-pass $argv; end
-function sftp; command sftp -S ssh-pass $argv; end
+pub const FISH_BASE: &str = r#"function ssh; nyckel --ssh $argv; end
+function scp; command scp -S nyckel $argv; end
+function sftp; command sftp -S nyckel $argv; end
 if not set -q RSYNC_RSH
-    set -gx RSYNC_RSH "ssh-pass --ssh"
+    set -gx RSYNC_RSH "nyckel --ssh"
 end
 "#;
 pub const FISH_GIT: &str = r#"if not set -q GIT_SSH_COMMAND; and not set -q GIT_SSH
-    set -gx GIT_SSH_COMMAND "ssh-pass --ssh"
+    set -gx GIT_SSH_COMMAND "nyckel --ssh"
     set -gx GIT_SSH_VARIANT ssh
 end
 "#;
-pub const SH_BASE: &str = r#"function ssh { ssh-pass --ssh "$@"; }
-function scp { command scp -S ssh-pass "$@"; }
-function sftp { command sftp -S ssh-pass "$@"; }
-[ -n "${RSYNC_RSH+x}" ] || export RSYNC_RSH='ssh-pass --ssh'
+pub const SH_BASE: &str = r#"function ssh { nyckel --ssh "$@"; }
+function scp { command scp -S nyckel "$@"; }
+function sftp { command sftp -S nyckel "$@"; }
+[ -n "${RSYNC_RSH+x}" ] || export RSYNC_RSH='nyckel --ssh'
 "#;
 pub const SH_GIT: &str = r#"if [ -z "${GIT_SSH_COMMAND+x}" ] && [ -z "${GIT_SSH+x}" ]; then
-    export GIT_SSH_COMMAND='ssh-pass --ssh'
+    export GIT_SSH_COMMAND='nyckel --ssh'
     export GIT_SSH_VARIANT=ssh
 fi
 "#;
@@ -49,16 +49,16 @@ fn find(name: &str) -> Option<PathBuf> {
 }
 
 /// NFR-26: the shell, or `None` after a `skipped:` line. A shell that
-/// `SSH_PASS_REQUIRE_SHELLS` names fails the test instead, and so does a missing bash: without
+/// `NYCKEL_REQUIRE_SHELLS` names fails the test instead, and so does a missing bash: without
 /// any shell the real-shell tests would pass with nothing run.
 pub fn shell(name: &'static str) -> Option<Shell> {
     if let Some(path) = find(name) {
         return Some(Shell { name, path });
     }
-    let required = env::var("SSH_PASS_REQUIRE_SHELLS").unwrap_or_default();
+    let required = env::var("NYCKEL_REQUIRE_SHELLS").unwrap_or_default();
     assert!(
         name != "bash" && !required.split_whitespace().any(|wanted| wanted == name),
-        "{name} not found, but it is bash or SSH_PASS_REQUIRE_SHELLS names it"
+        "{name} not found, but it is bash or NYCKEL_REQUIRE_SHELLS names it"
     );
     // Not `eprintln!`: the test harness hides its output when the test passes.
     let line = format!("skipped: {name} not found\n");
@@ -71,12 +71,12 @@ pub fn installed_shells() -> Vec<Shell> {
 }
 
 impl Shell {
-    /// The line that sources the real output of `ssh-pass --eval`.
+    /// The line that sources the real output of `nyckel --eval`.
     pub fn setup(&self, no_git: bool) -> String {
         let flag = if no_git { " --no-git" } else { "" };
         match self.name {
-            "fish" => format!("$SSH_PASS_EXE --eval fish{flag} | source"),
-            name => format!(r#"eval "$("$SSH_PASS_EXE" --eval {name}{flag})""#),
+            "fish" => format!("$NYCKEL_EXE --eval fish{flag} | source"),
+            name => format!(r#"eval "$("$NYCKEL_EXE" --eval {name}{flag})""#),
         }
     }
 
@@ -88,7 +88,7 @@ impl Shell {
             "zsh" => cmd.arg("-f"),
             _ => cmd.args(["--noprofile", "--norc"]),
         };
-        cmd.args(["-c", script]).env("SSH_PASS_EXE", ssh_pass_exe());
+        cmd.args(["-c", script]).env("NYCKEL_EXE", nyckel_exe());
         cmd
     }
 }
@@ -102,9 +102,9 @@ pub fn run_clean(sandbox: &Sandbox, cmd: &mut Command, context: &str) -> Output 
     output
 }
 
-/// Puts recording programs named `ssh-pass`, `scp` and `sftp` first in `PATH`.
+/// Puts recording programs named `nyckel`, `scp` and `sftp` first in `PATH`.
 pub fn install_stubs(sandbox: &Sandbox) {
-    for name in ["ssh-pass", "scp", "sftp"] {
+    for name in ["nyckel", "scp", "sftp"] {
         sandbox.install_script(
             name,
             r#"{ printf '%s\n' "${0##*/}" "$@"; echo ---; } >> "$FAKE_SSH_RECORD_DIR/calls""#,
@@ -134,16 +134,16 @@ pub fn value_of<'a>(env: &'a [String], name: &str) -> Option<&'a str> {
     env.iter().find_map(|line| line.strip_prefix(&prefix))
 }
 
-/// `ssh-pass <outer> <inner...>` with an original askpass and fake-ssh asking `prompt`.
+/// `nyckel <outer> <inner...>` with an original askpass and fake-ssh asking `prompt`.
 pub fn wrapped(sandbox: &Sandbox, args: &[&str], prompt: &str) -> Command {
     sandbox.install("orig-askpass", ORIG_ASKPASS_EXE);
-    let mut cmd = sandbox.ssh_pass(args);
+    let mut cmd = sandbox.nyckel(args);
     cmd.env("SSH_ASKPASS", sandbox.bin_dir().join("orig-askpass"))
         .env("FAKE_SSH_PROMPT", prompt);
     cmd
 }
 
-/// `ssh-pass --pass router -- ssh-runner --exe <ssh-pass> <inner...>`
+/// `nyckel --pass router -- ssh-runner --exe <nyckel> <inner...>`
 pub fn under_runner(sandbox: &Sandbox, inner: &[&str], prompt: &str) -> Command {
     let mut args = vec![
         "--pass",
@@ -151,7 +151,7 @@ pub fn under_runner(sandbox: &Sandbox, inner: &[&str], prompt: &str) -> Command 
         "--",
         "ssh-runner",
         "--exe",
-        ssh_pass_exe(),
+        nyckel_exe(),
     ];
     args.extend(inner);
     wrapped(sandbox, &args, prompt)
@@ -176,7 +176,7 @@ pub fn eval_output(shell: &str, no_git: bool) -> Output {
     let sandbox = Sandbox::new();
     let mut args = vec!["--eval", shell];
     args.extend(no_git.then_some("--no-git"));
-    sandbox.run(&mut sandbox.ssh_pass(&args))
+    sandbox.run(&mut sandbox.nyckel(&args))
 }
 
 pub fn assert_nothing_started(sandbox: &Sandbox, context: &str) {
@@ -280,7 +280,7 @@ pub fn good_and_default(sandbox: &Sandbox) {
     sandbox.fake_store().configure().entry("other", HELD).save();
 }
 
-/// The prompt went to the original askpass and the inner ssh-pass chose no entry.
+/// The prompt went to the original askpass and the inner nyckel chose no entry.
 pub fn assert_delegated(sandbox: &Sandbox, output: &Output, other: &str) {
     let stderr = stderr_of(output);
     assert_eq!(output.status.code(), Some(0), "{stderr}");
@@ -292,5 +292,5 @@ pub fn assert_delegated(sandbox: &Sandbox, output: &Output, other: &str) {
 }
 
 pub fn not_bound(destination: &str) -> String {
-    format!("ssh-pass: entry 'router' is not bound to {destination}; prompt delegated")
+    format!("nyckel: entry 'router' is not bound to {destination}; prompt delegated")
 }

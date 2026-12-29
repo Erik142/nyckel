@@ -1,6 +1,6 @@
 # Decision: macOS Keychain backend (spike S1)
 
-Status: accepted for ssh-pass v0.1. Checked on 2026-12-11 with Rust 1.91.1 on macOS (arm64).
+Status: accepted for nyckel v0.1. Checked on 2026-12-11 with Rust 1.91.1 on macOS (arm64).
 
 ## Decision
 
@@ -11,7 +11,7 @@ shows only `bitflags`, `core-foundation(-sys)`, `libc`, `security-framework-sys`
 
 Items are written with the modern item API (`SecItemAdd`, `SecItemUpdate`, `SecItemCopyMatching`,
 `SecItemDelete`) through `ItemAddOptions`, `ItemUpdateOptions` and `ItemSearchOptions`, because
-only that API sets the label attribute (`ssh-pass: <entry>`). The legacy
+only that API sets the label attribute (`nyckel: <entry>`). The legacy
 `SecKeychainAddGenericPassword` wrapper in the crate cannot set a label.
 
 One declaration of our own is needed: `SecKeychainGetStatus` (a single `unsafe extern "C"`
@@ -23,8 +23,8 @@ see whether the keychain is locked before a listing (see "Locked state").
 | Criterion | Result |
 |---|---|
 | (a) builds on MSRV 1.85 | `rust-version = 1.85` in the crate; `cargo clippy`/`test` pass here on 1.91.1. Verified with `cargo +1.85.0 check --all-targets --all-features`. |
-| (b) generic password, service `ssh-pass`, account = entry, label `ssh-pass: <entry>` | `ItemAddOptions::{set_service,set_account_name,set_label}` with `ItemClass::generic_password()`. Verified by the native tests on CI only. |
-| (c) list only service `ssh-pass` | Search by class and service, scoped to the default keychain (`keychains(&[default])`), case-sensitive, plus a second service check on each result (FR-42). |
+| (b) generic password, service `nyckel`, account = entry, label `nyckel: <entry>` | `ItemAddOptions::{set_service,set_account_name,set_label}` with `ItemClass::generic_password()`. Verified by the native tests on CI only. |
+| (c) list only service `nyckel` | Search by class and service, scoped to the default keychain (`keychains(&[default])`), case-sensitive, plus a second service check on each result (FR-42). |
 | (d) locked / denied / other errors | `OSStatus` mapping in `classify`: -25308 `errSecInteractionNotAllowed` to `Locked`; -25293 `errSecAuthFailed` and -128 `errSecUserCanceled` to `AccessDenied`; -25300 to `NotFound`; -25299 to `Exists`; everything else to `Unavailable` with code and system text. Unit-tested. |
 | (e) non-login default keychain in tests | Yes, through the system tool, see "Test design". |
 
@@ -44,7 +44,7 @@ keychain) is an assumption verified only by the CI test
   `SecKeychainCreate` is assumed to do the same (not tested, because testing it would change
   the search list). There is therefore no known way to create a test keychain without touching the keychain
   configuration, so native tests never run on a developer machine. They are `#[ignore]` and run
-  on the CI macOS runner with `SSH_PASS_NATIVE_TESTS=1`.
+  on the CI macOS runner with `NYCKEL_NATIVE_TESTS=1`.
 - `tests/common/keychain_guard.rs` makes a temporary keychain the default one and the only
   search-list entry, checks that the switch took effect before any test touches the backend,
   and puts the previous default and list back on drop (also after a panic) before deleting the
@@ -55,7 +55,7 @@ keychain) is an assumption verified only by the CI test
 - The package is a binary crate. `tests/native_keychain.rs` compiles `src/secret.rs` and
   `src/backend/mod.rs` through `#[path]` and uses the backend through `backend::open()`. Moving
   the core into a library crate would remove this; that belongs to the orchestrator.
-- The CLI assertions of SC-64 and SC-86 (`ssh-pass set/ls/rm`, exit 4 on a locked keychain)
+- The CLI assertions of SC-64 and SC-86 (`nyckel set/ls/rm`, exit 4 on a locked keychain)
   are PENDING-T-11; the backend-level tests carry the verification until then.
 
 ## Rejected alternatives

@@ -10,19 +10,19 @@ use std::os::unix::ffi::OsStrExt;
 use std::process::Command;
 
 use common::pty::{Pty, WAIT};
-use common::{Sandbox, ssh_pass_exe};
+use common::{Sandbox, nyckel_exe};
 
 /// Bytes that must never reach the terminal from a server-chosen prompt (SC-93).
 const FORBIDDEN: [u8; 6] = [0x00, 0x07, 0x1b, 0x7f, 0x9b, 0xff];
 /// UTF-8 of U+202E, U+2066 and U+2028, which must not reach the terminal either (SC-93, 3.1).
 const FORBIDDEN_SEQUENCES: [&[u8]; 3] = [b"\xe2\x80\xae", b"\xe2\x81\xa6", b"\xe2\x80\xa8"];
 
-/// `ssh-pass` in askpass mode with the raw prompt bytes as its argument. fake-ssh cannot carry
+/// `nyckel` in askpass mode with the raw prompt bytes as its argument. fake-ssh cannot carry
 /// invalid UTF-8 in its environment, so these rows start askpass directly.
 fn askpass(sandbox: &Sandbox, prompt: &[u8], hint: Option<&str>) -> Command {
-    let mut cmd = sandbox.command(ssh_pass_exe());
+    let mut cmd = sandbox.command(nyckel_exe());
     cmd.arg(OsStr::from_bytes(prompt))
-        .env("SSH_PASS_ENTRY", "router");
+        .env("NYCKEL_ENTRY", "router");
     if let Some(hint) = hint {
         cmd.env("SSH_ASKPASS_PROMPT", hint);
     }
@@ -117,8 +117,8 @@ mod line_tail {
             r#""$0" admin@10.0.0.1; read next; printf 'QUEUED:[%s]\n' "$next""#,
         ])
         .arg(sandbox.bin_dir().join("ssh"))
-        .env("SSH_ASKPASS", ssh_pass_exe())
-        .env("SSH_PASS_ENTRY", "router")
+        .env("SSH_ASKPASS", nyckel_exe())
+        .env("NYCKEL_ENTRY", "router")
         .env("FAKE_SSH_PROMPTS", "Enter passphrase for key '/k': ");
         let mut pty = Pty::spawn(&mut cmd);
         assert!(

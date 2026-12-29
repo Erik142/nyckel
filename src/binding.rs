@@ -1,7 +1,7 @@
 //! Binding (BR-04): is the process that started askpass the ssh process the wrapper started?
 //!
 //! Only that process may receive the secret. The wrapper tells every descendant who it is
-//! through `SSH_PASS_WRAPPER_PID` and `SSH_PASS_WRAPPER_START`; askpass believes the claim only
+//! through `NYCKEL_WRAPPER_PID` and `NYCKEL_WRAPPER_START`; askpass believes the claim only
 //! if the operating system agrees: the requester is an executable named `ssh`, the wrapper is
 //! reached through at most 64 parent steps without another `ssh` on the way, and the wrapper's
 //! start time still matches (so a reused PID is not the wrapper). Anything unreadable means
@@ -77,8 +77,8 @@ impl Claim {
 
     fn of_environment() -> Option<Self> {
         Self::parse(
-            std::env::var_os("SSH_PASS_WRAPPER_PID").as_deref(),
-            std::env::var_os("SSH_PASS_WRAPPER_START").as_deref(),
+            std::env::var_os("NYCKEL_WRAPPER_PID").as_deref(),
+            std::env::var_os("NYCKEL_WRAPPER_START").as_deref(),
         )
     }
 }
@@ -171,7 +171,7 @@ pub fn outer_wrapper() -> Option<Pid> {
 }
 
 /// BR-50 b and c: the claimed wrapper may still be that process, and no `ssh` is known to be on
-/// the way to it. An `ssh-pass` that an `ssh` started (`ProxyCommand`) keeps its own entry.
+/// the way to it. A `nyckel` that an `ssh` started (`ProxyCommand`) keeps its own entry.
 fn is_command_of(procs: &impl Processes, own: Pid, claim: &Claim, wrapper: &StartLookup) -> bool {
     let may_be_wrapper = match wrapper {
         StartLookup::Found(start) => start.as_str() == claim.start,

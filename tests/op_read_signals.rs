@@ -39,7 +39,7 @@ enum Hold {
     SecretWritten,
 }
 
-/// A signal and what ssh-pass answers with: exit status `code` and stderr line `notice`.
+/// A signal and what nyckel answers with: exit status `code` and stderr line `notice`.
 struct Case {
     signal: i32,
     code: i32,
@@ -108,7 +108,7 @@ fn assert_ended_as_wanted(sandbox: &Sandbox, output: &Output, code: i32, notice:
 
 #[test]
 fn sigterm_during_the_read_ends_op_and_exits_143() {
-    let notice = "ssh-pass: terminated by SIGTERM";
+    let notice = "nyckel: terminated by SIGTERM";
     signal_during_read(
         Case {
             signal: libc::SIGTERM,
@@ -122,7 +122,7 @@ fn sigterm_during_the_read_ends_op_and_exits_143() {
 
 #[test]
 fn sigterm_with_the_secret_in_the_buffer_releases_nothing() {
-    let notice = "ssh-pass: terminated by SIGTERM";
+    let notice = "nyckel: terminated by SIGTERM";
     signal_during_read(
         Case {
             signal: libc::SIGTERM,
@@ -136,7 +136,7 @@ fn sigterm_with_the_secret_in_the_buffer_releases_nothing() {
 
 #[test]
 fn sigint_during_the_read_ends_op_and_exits_130() {
-    let notice = "ssh-pass: interrupted by SIGINT";
+    let notice = "nyckel: interrupted by SIGINT";
     signal_during_read(
         Case {
             signal: libc::SIGINT,
@@ -150,7 +150,7 @@ fn sigint_during_the_read_ends_op_and_exits_130() {
 
 #[test]
 fn sighup_during_the_read_ends_op_and_exits_129() {
-    let notice = "ssh-pass: terminated by SIGHUP";
+    let notice = "nyckel: terminated by SIGHUP";
     signal_during_read(
         Case {
             signal: libc::SIGHUP,
@@ -164,7 +164,7 @@ fn sighup_during_the_read_ends_op_and_exits_129() {
 
 #[test]
 fn sigquit_during_the_read_ends_op_and_exits_131() {
-    let notice = "ssh-pass: terminated by SIGQUIT";
+    let notice = "nyckel: terminated by SIGQUIT";
     signal_during_read(
         Case {
             signal: libc::SIGQUIT,
@@ -184,7 +184,7 @@ fn op_is_gone_before_the_sigterm_reaches_ssh() {
         Case {
             signal: libc::SIGTERM,
             code: 143,
-            notice: "ssh-pass: terminated by SIGTERM",
+            notice: "nyckel: terminated by SIGTERM",
         },
         Hold::SecretWritten,
         |sandbox, cmd| {

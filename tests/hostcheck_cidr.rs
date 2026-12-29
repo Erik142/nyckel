@@ -22,7 +22,7 @@ fn g_invocations(sandbox: &Sandbox) -> usize {
 }
 
 fn not_bound_line(destination: &str) -> String {
-    format!("ssh-pass: entry 'router' is not bound to {destination}; prompt delegated")
+    format!("nyckel: entry 'router' is not bound to {destination}; prompt delegated")
 }
 
 // SC-171
@@ -41,7 +41,7 @@ fn sc171_the_second_resolution_is_checked_against_the_range_in_format_version_2(
         let sandbox = Sandbox::new();
         sandbox.write_config("[[host]]\nmatch = \"root@10.0.5.0/24\"\nentry = \"router\"\n");
         let orig = install_orig_askpass(&sandbox);
-        let mut cmd = sandbox.ssh_pass(&["t"]);
+        let mut cmd = sandbox.nyckel(&["t"]);
         cmd.env("SSH_ASKPASS", orig)
             .env("FAKE_SSH_PROMPT", "root@10.0.5.7's password: ")
             .env("FAKE_SSH_G_TABLE", "t\troot\t10.0.5.7")
@@ -51,7 +51,7 @@ fn sc171_the_second_resolution_is_checked_against_the_range_in_format_version_2(
 
         let stderr = stderr_of(&output);
         assert_eq!(output.status.code(), Some(0), "{second}: {stderr}");
-        let binding = "SSH_PASS_BINDING=2\nrouter\troot@10.0.5.0/24".to_owned();
+        let binding = "NYCKEL_BINDING=2\nrouter\troot@10.0.5.0/24".to_owned();
         assert!(sandbox.record_list("env").contains(&binding), "{second}");
         assert_eq!(g_invocations(&sandbox), 2, "{second}");
         assert_eq!(text_record(&sandbox, "answer"), answer, "{second}");
@@ -87,7 +87,7 @@ fn sc172_generic_mode_binds_through_a_range() {
             unbound.display()
         ),
     );
-    let mut cmd = sandbox.ssh_pass(&["--pass", "router", "--", "two"]);
+    let mut cmd = sandbox.nyckel(&["--pass", "router", "--", "two"]);
     cmd.env("SSH_ASKPASS", orig)
         .env("FAKE_SSH_PROMPT", "admin@10.0.5.7's password: ");
 

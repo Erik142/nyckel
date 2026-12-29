@@ -7,9 +7,9 @@ mod common;
 use common::pty::{Pty, WAIT};
 use common::{Sandbox, run_with_stdin, stderr_of};
 
-/// Starts `ssh-pass set sw1` under a terminal and answers the two prompts.
+/// Starts `nyckel set sw1` under a terminal and answers the two prompts.
 fn set_on_terminal(sandbox: &Sandbox, first: &str, second: &str) -> (Pty, Option<i32>) {
-    let mut pty = Pty::spawn(&mut sandbox.ssh_pass(&["set", "sw1"]));
+    let mut pty = Pty::spawn(&mut sandbox.nyckel(&["set", "sw1"]));
     assert!(
         pty.wait_for_output("Secret for sw1: ", WAIT),
         "{:?}",
@@ -44,7 +44,7 @@ fn terminal_asks_twice_without_echo_and_stores_the_answer() {
 #[test]
 fn terminal_echo_is_off_while_the_prompts_wait() {
     let sandbox = Sandbox::new();
-    let mut pty = Pty::spawn(&mut sandbox.ssh_pass(&["set", "sw1"]));
+    let mut pty = Pty::spawn(&mut sandbox.nyckel(&["set", "sw1"]));
 
     assert!(pty.wait_for_output("Secret for sw1: ", WAIT));
 
@@ -61,7 +61,7 @@ fn terminal_answers_that_differ_exit_8_and_store_nothing() {
     let (pty, code) = set_on_terminal(&sandbox, "pw\n", "px\n");
 
     assert_eq!(code, Some(8), "{:?}", pty.output());
-    assert!(pty.output().contains("ssh-pass: "), "{:?}", pty.output());
+    assert!(pty.output().contains("nyckel: "), "{:?}", pty.output());
     assert_eq!(sandbox.fake_store().count("write", "sw1"), 0);
     assert!(pty.echo_enabled(), "echo must be back on");
 }
@@ -79,7 +79,7 @@ fn terminal_empty_answer_exits_8_and_stores_nothing() {
 #[test]
 fn terminal_end_of_input_at_the_first_prompt_exits_8() {
     let sandbox = Sandbox::new();
-    let mut pty = Pty::spawn(&mut sandbox.ssh_pass(&["set", "sw1"]));
+    let mut pty = Pty::spawn(&mut sandbox.nyckel(&["set", "sw1"]));
     assert!(pty.wait_for_output("Secret for sw1: ", WAIT));
 
     pty.send_eof();
@@ -110,10 +110,10 @@ fn invalid_pipe_input_exits_8_and_stores_nothing() {
     for (name, input) in cases {
         let sandbox = Sandbox::new();
 
-        let output = run_with_stdin(&mut sandbox.ssh_pass(&["set", "sw1"]), input);
+        let output = run_with_stdin(&mut sandbox.nyckel(&["set", "sw1"]), input);
 
         assert_eq!(output.status.code(), Some(8), "{name}");
-        assert!(stderr_of(&output).starts_with("ssh-pass: "), "{name}");
+        assert!(stderr_of(&output).starts_with("nyckel: "), "{name}");
         assert_eq!(sandbox.fake_store().count("write", "sw1"), 0, "{name}");
     }
 }
@@ -123,7 +123,7 @@ fn pipe_input_of_1023_bytes_is_stored_whole() {
     let sandbox = Sandbox::new();
     let input = [vec![b'a'; 1023], b"\n".to_vec()].concat();
 
-    let output = run_with_stdin(&mut sandbox.ssh_pass(&["set", "sw1"]), &input);
+    let output = run_with_stdin(&mut sandbox.nyckel(&["set", "sw1"]), &input);
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     let stored = sandbox.fake_store().secret_of("sw1").expect("stored");
@@ -137,7 +137,7 @@ fn pipe_input_of_multibyte_characters_filling_1023_bytes_is_stored_whole() {
     let secret = "\u{20ac}".repeat(341);
     let input = format!("{secret}\n");
 
-    let output = run_with_stdin(&mut sandbox.ssh_pass(&["set", "sw1"]), input.as_bytes());
+    let output = run_with_stdin(&mut sandbox.nyckel(&["set", "sw1"]), input.as_bytes());
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     assert_eq!(sandbox.fake_store().secret_of("sw1"), Some(secret));
@@ -149,12 +149,12 @@ fn pipe_input_whose_last_character_crosses_the_1023_byte_limit_exits_8() {
     // 1021 bytes, then a 3-byte character that would end at byte 1024.
     let input = format!("{}\u{20ac}\n", "a".repeat(1021));
 
-    let output = run_with_stdin(&mut sandbox.ssh_pass(&["set", "sw1"]), input.as_bytes());
+    let output = run_with_stdin(&mut sandbox.nyckel(&["set", "sw1"]), input.as_bytes());
 
     assert_eq!(output.status.code(), Some(8));
     assert_eq!(
         stderr_of(&output),
-        "ssh-pass: the secret is longer than 1023 bytes\n"
+        "nyckel: the secret is longer than 1023 bytes\n"
     );
     assert_eq!(sandbox.fake_store().count("write", "sw1"), 0);
 }
@@ -164,7 +164,7 @@ fn pipe_input_of_1023_bytes_with_crlf_is_stored_without_the_cr() {
     let sandbox = Sandbox::new();
     let input = [vec![b'a'; 1023], b"\r\n".to_vec()].concat();
 
-    let output = run_with_stdin(&mut sandbox.ssh_pass(&["set", "big"]), &input);
+    let output = run_with_stdin(&mut sandbox.nyckel(&["set", "big"]), &input);
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     let stored = sandbox.fake_store().secret_of("big").expect("stored");
@@ -176,14 +176,14 @@ fn pipe_input_of_1023_bytes_with_crlf_is_stored_without_the_cr() {
 fn invalid_input_to_add_leaves_the_existing_store_unchanged() {
     let sandbox = Sandbox::new();
 
-    let output = run_with_stdin(&mut sandbox.ssh_pass(&["add", "sw1"]), b"a\x00b\n");
+    let output = run_with_stdin(&mut sandbox.nyckel(&["add", "sw1"]), b"a\x00b\n");
 
     assert_eq!(output.status.code(), Some(8));
     assert_eq!(sandbox.fake_store().total_operations(), 0);
 }
 
 /// FR-48: the core-dump limit is 0 while the process still waits for the secret. The soft limit
-/// is raised to the hard limit first, so a limit of 0 can only come from ssh-pass. Linux reads
+/// is raised to the hard limit first, so a limit of 0 can only come from nyckel. Linux reads
 /// it from `/proc`; macOS has no way to read another process's limits.
 #[cfg(target_os = "linux")]
 #[test]
@@ -199,7 +199,7 @@ fn core_dump_limit_is_zero_while_the_secret_is_awaited() {
     assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut limit) }, 0);
     assert_ne!(limit.rlim_max, 0, "a hard core limit of 0 proves nothing");
     let sandbox = Sandbox::new();
-    let mut cmd = sandbox.ssh_pass(&["set", "sw1"]);
+    let mut cmd = sandbox.nyckel(&["set", "sw1"]);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -216,7 +216,7 @@ fn core_dump_limit_is_zero_while_the_secret_is_awaited() {
             }
         });
     }
-    let mut child = common::guarded(&mut cmd).spawn().expect("spawn ssh-pass");
+    let mut child = common::guarded(&mut cmd).spawn().expect("spawn nyckel");
     let limits = format!("/proc/{}/limits", child.id());
 
     let zero = common::pty::poll_until(WAIT, || {
@@ -226,7 +226,7 @@ fn core_dump_limit_is_zero_while_the_secret_is_awaited() {
         })
     });
 
-    child.kill().expect("kill ssh-pass");
-    child.wait().expect("reap ssh-pass");
+    child.kill().expect("kill nyckel");
+    child.wait().expect("reap nyckel");
     assert!(zero, "soft core limit never became 0");
 }

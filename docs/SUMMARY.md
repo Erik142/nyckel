@@ -6,6 +6,7 @@
 
 - [Getting started](getting-started.md)
 - [Installation](installation.md)
+- [Upgrading from ssh-pass](upgrading.md)
 - [Configuration](configuration.md)
 - [Usage](usage.md)
 - [Shell setup](shell-setup.md)

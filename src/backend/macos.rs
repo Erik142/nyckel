@@ -1,7 +1,7 @@
 //! macOS Keychain backend: generic password items in the operator's default keychain.
 //!
-//! Items carry service `ssh-pass`, account = entry name and label `ssh-pass: <entry>`
-//! (BR-01, FR-38). Every search is scoped to the default keychain and to service `ssh-pass`,
+//! Items carry service `nyckel`, account = entry name and label `nyckel: <entry>`
+//! (BR-01, FR-38). Every search is scoped to the default keychain and to one `Service`,
 //! so foreign items are never listed, read, changed or deleted (FR-42). A locked keychain is
 //! unlocked through the system dialog (FR-41); without a GUI session the system refuses and
 //! the failure is reported as `Locked`.
@@ -15,11 +15,9 @@ use security_framework::item::{
 };
 use security_framework::os::macos::keychain::SecKeychain;
 
-use super::{Backend, BackendError, EntryName, WriteMode, WriteRequest};
+use super::{Backend, BackendError, EntryName, Service, WriteMode, WriteRequest};
 use crate::secret::Secret;
 
-/// Service attribute of every item ssh-pass owns (BR-01).
-const SERVICE: &str = "ssh-pass";
 /// Key of the account attribute (`kSecAttrAccount`) in a search result dictionary.
 const ACCOUNT_KEY: &str = "acct";
 /// Key of the service attribute (`kSecAttrService`) in a search result dictionary.
@@ -40,8 +38,10 @@ unsafe extern "C" {
     fn SecKeychainGetStatus(keychain: *mut std::ffi::c_void, status: *mut u32) -> i32;
 }
 
-/// The default-keychain backend. Stateless: the default keychain is resolved per operation.
-pub struct Keychain;
+/// The default-keychain backend. The default keychain is resolved per operation.
+pub struct Keychain {
+    pub service: Service,
+}
 
 /// Maps an `OSStatus` to the backend error classes (A3, FR-41, E-10, E-11).
 fn classify(code: i32, message: Option<String>) -> BackendError {
@@ -91,30 +91,34 @@ fn unlocked_default() -> Result<SecKeychain, BackendError> {
     Ok(keychain)
 }
 
-fn item_query(keychain: &SecKeychain, entry: &EntryName) -> ItemSearchOptions {
-    let mut query = base_query(keychain);
+fn item_query(keychain: &SecKeychain, service: Service, entry: &EntryName) -> ItemSearchOptions {
+    let mut query = base_query(keychain, service);
     query.account(entry.as_str());
     query
 }
 
-/// Generic passwords of service `ssh-pass` in `keychain`, compared case-sensitively.
-fn base_query(keychain: &SecKeychain) -> ItemSearchOptions {
+/// Generic passwords of `service` in `keychain`, compared case-sensitively.
+fn base_query(keychain: &SecKeychain, service: Service) -> ItemSearchOptions {
     let mut query = ItemSearchOptions::new();
     query
         .class(ItemClass::generic_password())
-        .service(SERVICE)
+        .service(service.name())
         .case_insensitive(Some(false))
         .keychains(std::slice::from_ref(keychain));
     query
 }
 
-fn add_item(keychain: &SecKeychain, request: &WriteRequest<'_>) -> Result<(), BackendError> {
+fn add_item(
+    keychain: &SecKeychain,
+    service: Service,
+    request: &WriteRequest<'_>,
+) -> Result<(), BackendError> {
     let value = ItemAddValue::Data {
         class: ItemClass::generic_password(),
         data: CFData::from_buffer(request.secret),
     };
     ItemAddOptions::new(value)
-        .set_service(SERVICE)
+        .set_service(service.name())
         .set_account_name(request.entry.as_str())
         .set_label(request.label)
         .set_location(Location::FileKeychain(keychain.clone()))
@@ -122,8 +126,12 @@ fn add_item(keychain: &SecKeychain, request: &WriteRequest<'_>) -> Result<(), Ba
         .map_err(map_err)
 }
 
-fn update_item(keychain: &SecKeychain, request: &WriteRequest<'_>) -> Result<(), BackendError> {
-    let query = item_query(keychain, request.entry);
+fn update_item(
+    keychain: &SecKeychain,
+    service: Service,
+    request: &WriteRequest<'_>,
+) -> Result<(), BackendError> {
+    let query = item_query(keychain, service, request.entry);
     let mut update = ItemUpdateOptions::new();
     update
         .set_value(ItemUpdateValue::Data(CFData::from_buffer(request.secret)))
@@ -134,7 +142,7 @@ fn update_item(keychain: &SecKeychain, request: &WriteRequest<'_>) -> Result<(),
 impl Backend for Keychain {
     fn exists(&self, entry: &EntryName) -> Result<bool, BackendError> {
         let keychain = unlocked_default()?;
-        let mut query = item_query(&keychain, entry);
+        let mut query = item_query(&keychain, self.service, entry);
         match query.limit(1).load_attributes(true).search() {
             Ok(found) => Ok(!found.is_empty()),
             Err(error) => match map_err(error) {
@@ -146,7 +154,7 @@ impl Backend for Keychain {
 
     fn read(&self, entry: &EntryName) -> Result<Secret, BackendError> {
         let keychain = unlocked_default()?;
-        let mut query = item_query(&keychain, entry);
+        let mut query = item_query(&keychain, self.service, entry);
         let found = query.limit(1).load_data(true).search().map_err(map_err)?;
         match found.into_iter().next() {
             // `Secret::new` zeroes the buffer it takes over.
@@ -158,9 +166,9 @@ impl Backend for Keychain {
     fn write(&self, request: &WriteRequest<'_>) -> Result<(), BackendError> {
         let keychain = unlocked_default()?;
         match request.mode {
-            WriteMode::CreateOnly => add_item(&keychain, request),
-            WriteMode::Replace => match update_item(&keychain, request) {
-                Err(BackendError::NotFound) => add_item(&keychain, request),
+            WriteMode::CreateOnly => add_item(&keychain, self.service, request),
+            WriteMode::Replace => match update_item(&keychain, self.service, request) {
+                Err(BackendError::NotFound) => add_item(&keychain, self.service, request),
                 other => other,
             },
         }
@@ -168,19 +176,23 @@ impl Backend for Keychain {
 
     fn delete(&self, entry: &EntryName) -> Result<(), BackendError> {
         let keychain = unlocked_default()?;
-        item_query(&keychain, entry).delete().map_err(map_err)
+        item_query(&keychain, self.service, entry)
+            .delete()
+            .map_err(map_err)
     }
 
     fn list(&self) -> Result<Vec<String>, BackendError> {
         let keychain = unlocked_default()?;
-        let mut query = base_query(&keychain);
+        let mut query = base_query(&keychain, self.service);
         let found = match query.limit(Limit::All).load_attributes(true).search() {
             Ok(found) => found,
             Err(error) => return empty_if_not_found(map_err(error)),
         };
-        let mut names: Vec<String> = found.iter().filter_map(account_of).collect();
+        let mut names: Vec<String> = found
+            .iter()
+            .filter_map(|r| account_of(r, self.service))
+            .collect();
         names.sort();
-        names.dedup();
         Ok(names)
     }
 
@@ -196,11 +208,11 @@ fn empty_if_not_found(error: BackendError) -> Result<Vec<String>, BackendError> 
     }
 }
 
-/// The account of a result that belongs to ssh-pass; the service is re-checked here so that a
+/// The account of a result that belongs to `service`; the attribute is re-checked here so that a
 /// match the system returned loosely can never leak a foreign item into the list (FR-42).
-fn account_of(result: &SearchResult) -> Option<String> {
+fn account_of(result: &SearchResult, service: Service) -> Option<String> {
     let attributes = result.simplify_dict()?;
-    (attributes.get(SERVICE_KEY).map(String::as_str) == Some(SERVICE))
+    (attributes.get(SERVICE_KEY).map(String::as_str) == Some(service.name()))
         .then(|| attributes.get(ACCOUNT_KEY).cloned())
         .flatten()
 }

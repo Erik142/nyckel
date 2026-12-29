@@ -53,6 +53,10 @@ impl Probe for FakeProbe {
     fn outer_wrapper(&self) -> Option<crate::procinfo::Pid> {
         None
     }
+
+    fn old_store(&self) -> Box<dyn Backend> {
+        Box::new(Exists::answering(false))
+    }
 }
 
 /// Backend double for step 5: `exists` answers fixed and counts its calls.

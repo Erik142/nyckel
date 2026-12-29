@@ -92,14 +92,14 @@ fn an_op_version_that_does_not_finish_is_killed_and_reaped() {
     let sandbox = Sandbox::new();
     let mut cmd = pass_reference(&sandbox);
     cmd.env("FAKE_OP_VERSION_SLEEP_MS", "30000")
-        .env("SSH_PASS_TEST_OP_VERSION_TIMEOUT_MS", VERSION_LIMIT_MS);
+        .env("NYCKEL_TEST_OP_VERSION_TIMEOUT_MS", VERSION_LIMIT_MS);
 
     let output = sandbox.run(&mut cmd);
 
     assert_unavailable(&sandbox, &output, "op --version timed out");
-    // BR-47: the test knob is an SSH_PASS_ variable, so the child never sees it.
+    // BR-47: the test knob is a NYCKEL_ variable, so the child never sees it.
     let env = sandbox.op_record_list("env_version");
-    assert!(!env.iter().any(|v| v.starts_with("SSH_PASS_")), "{env:?}");
+    assert!(!env.iter().any(|v| v.starts_with("NYCKEL_")), "{env:?}");
     let pid: u32 = String::from_utf8(sandbox.record_in("op", "pid_version"))
         .unwrap()
         .parse()
@@ -155,7 +155,7 @@ fn an_op_that_cannot_be_started_is_exit_5_with_the_os_description() {
         "op --version failed: "
     };
     assert!(
-        stderr.starts_with(&format!("ssh-pass: 1Password unavailable: {cause}")),
+        stderr.starts_with(&format!("nyckel: 1Password unavailable: {cause}")),
         "{stderr}"
     );
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
@@ -171,20 +171,14 @@ fn a_failing_check_ends_mapping_and_generic_mode_without_the_target() {
     sandbox.write_config(&format!(
         "[[host]]\nmatch = \"admin@h\"\nentry = \"{REFERENCE}\"\n"
     ));
-    let output = sandbox.run(&mut sandbox.ssh_pass(&["admin@h"]));
+    let output = sandbox.run(&mut sandbox.nyckel(&["admin@h"]));
     assert_unavailable(&sandbox, &output, "op not found");
 
     let generic = Sandbox::new();
     generic.remove_op();
     generic.catch_all_config(REFERENCE);
-    let output = generic.run(&mut generic.ssh_pass(&[
-        "--pass",
-        REFERENCE,
-        "--",
-        "scp",
-        "f",
-        "admin@h:/tmp/",
-    ]));
+    let output =
+        generic.run(&mut generic.nyckel(&["--pass", REFERENCE, "--", "scp", "f", "admin@h:/tmp/"]));
     assert_unavailable(&generic, &output, "op not found");
     assert!(!generic.records_dir().join("scp/argv").exists());
 }
@@ -230,7 +224,7 @@ fn an_op_reachable_only_through_an_empty_or_relative_path_element_is_exit_5() {
         let (cwd, ssh_only) = cwd_with_op_and_ssh_only_dir(&sandbox);
         let path = path_of(&cwd.display().to_string(), &ssh_only.display().to_string());
         let mut cmd = if outcome == Outcome::DryRunExit5 {
-            sandbox.ssh_pass(&["--dry-run", "--pass", REFERENCE, "h"])
+            sandbox.nyckel(&["--dry-run", "--pass", REFERENCE, "h"])
         } else {
             pass_reference(&sandbox)
         };
@@ -243,7 +237,7 @@ fn an_op_reachable_only_through_an_empty_or_relative_path_element_is_exit_5() {
             Outcome::DryRunExit5 => {
                 assert_eq!(output.status.code(), Some(5), "PATH {path}");
                 let stderr = stderr_of(&output);
-                let line = "ssh-pass: 1Password unavailable: op not found";
+                let line = "nyckel: 1Password unavailable: op not found";
                 assert!(stderr.lines().any(|l| l == line), "{stderr}");
                 assert!(!target_started(&sandbox));
                 assert_eq!(sandbox.fake_store().total_operations(), 0);

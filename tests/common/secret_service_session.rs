@@ -10,7 +10,7 @@ use secret_service::blocking::{Collection, SecretService};
 use zbus::message::Header;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
-const GUARD_VAR: &str = "SSH_PASS_NATIVE_TESTS";
+const GUARD_VAR: &str = "NYCKEL_NATIVE_TESTS";
 
 /// Refuses to touch a real keyring unless the operator opted in.
 pub fn require_native_guard() {
@@ -42,17 +42,44 @@ pub fn foreign_item_exists(account: &str) -> bool {
 }
 
 pub fn delete_foreign_item(account: &str) {
-    let attributes = HashMap::from([("service", "other"), ("account", account)]);
+    delete_items("other", account);
+}
+
+/// Adds an item, also when one with the same attributes is there.
+pub fn add_item(service: &str, account: &str, secret: &[u8]) {
+    let attributes = HashMap::from([("service", service), ("account", account)]);
+    with_default_collection(|c| {
+        c.create_item("test item", attributes, secret, false, "text/plain")
+            .expect("add item");
+    });
+}
+
+/// The secrets of every item with this service and account, sorted.
+pub fn secrets_of(service: &str, account: &str) -> Vec<Vec<u8>> {
+    let attributes = HashMap::from([("service", service), ("account", account)]);
+    with_default_collection(|c| {
+        let items = c.search_items(attributes).expect("search");
+        let mut secrets: Vec<_> = items
+            .iter()
+            .map(|i| i.get_secret().expect("secret"))
+            .collect();
+        secrets.sort();
+        secrets
+    })
+}
+
+pub fn delete_items(service: &str, account: &str) {
+    let attributes = HashMap::from([("service", service), ("account", account)]);
     with_default_collection(|c| {
         for item in c.search_items(attributes).expect("search") {
-            item.delete().expect("delete foreign item");
+            item.delete().expect("delete item");
         }
     });
 }
 
-/// Labels of every `service=ssh-pass` item with this account.
-pub fn ssh_pass_labels(account: &str) -> Vec<String> {
-    let attributes = HashMap::from([("service", "ssh-pass"), ("account", account)]);
+/// Labels of every `service=nyckel` item with this account.
+pub fn nyckel_labels(account: &str) -> Vec<String> {
+    let attributes = HashMap::from([("service", "nyckel"), ("account", account)]);
     with_default_collection(|c| {
         let items = c.search_items(attributes).expect("search");
         items

@@ -28,7 +28,7 @@ mod tests;
 pub struct Choice {
     pub entry: EntryName,
     pub host_check: HostCheck,
-    /// `SSH_PASS_BINDING` for the target (FR-142, FR-168); `None` removes the variable (FR-143).
+    /// `NYCKEL_BINDING` for the target (FR-142, FR-168); `None` removes the variable (FR-143).
     pub binding: Option<String>,
 }
 
@@ -124,7 +124,9 @@ impl<'a> Run<'a> {
             ),
             Source::Native => (
                 backend.label(),
-                check_entry_exists(entry, backend),
+                check_entry_exists(entry, backend).map_err(|missing| {
+                    missing.with_migrate_hint(entry, self.probe.old_store().as_ref())
+                }),
                 entry_status as StatusOf,
             ),
         };

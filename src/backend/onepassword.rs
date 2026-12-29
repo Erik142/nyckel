@@ -1,6 +1,6 @@
 //! The 1Password backend (BR-42 to BR-47, DN-17). Not a `Backend`: a 1Password entry is
 //! read-only and the askpass path selects this module by the form of the entry name (BR-44).
-//! ssh-pass runs `op` in two ways only, `op --version` (FR-217) and
+//! nyckel runs `op` in two ways only, `op --version` (FR-217) and
 //! `op read --no-newline <reference>` (FR-221), and never keeps the secret in its own buffers.
 
 use std::ffi::{OsStr, OsString};
@@ -37,16 +37,16 @@ pub const LABEL: &str = "1Password";
 /// The read timeout, counted from the start of the `op read` child (BR-46 e, A-62).
 pub const READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// Test-backend builds only: milliseconds that replace `READ_TIMEOUT`, so that no test waits
-/// 60 s. The name starts with `SSH_PASS_`, which BR-47 keeps from every `op` child.
+/// 60 s. The name starts with `NYCKEL_`, which BR-47 keeps from every `op` child.
 #[cfg(feature = "test-backend")]
-const TEST_TIMEOUT_VARIABLE: &str = "SSH_PASS_TEST_OP_TIMEOUT_MS";
+const TEST_TIMEOUT_VARIABLE: &str = "NYCKEL_TEST_OP_TIMEOUT_MS";
 /// Quoted child text is cut at this many raw bytes before it is shown (BR-45 b, BR-46 f).
 const QUOTE_LIMIT: usize = 200;
 /// Longest valid secret in bytes (BR-07).
 const MAX_SECRET_LEN: usize = 1023;
 
 /// The timeout of an `op read` (BR-46 e): `READ_TIMEOUT`, except that a `test-backend` build
-/// takes a scaled value from `SSH_PASS_TEST_OP_TIMEOUT_MS`. The abort reason keeps saying 60 s.
+/// takes a scaled value from `NYCKEL_TEST_OP_TIMEOUT_MS`. The abort reason keeps saying 60 s.
 pub fn read_timeout() -> Duration {
     #[cfg(feature = "test-backend")]
     if let Some(millis) = std::env::var(TEST_TIMEOUT_VARIABLE)
@@ -101,21 +101,21 @@ pub fn locate_op(path_var: Option<&OsStr>) -> Result<PathBuf, LookupError> {
     }
 }
 
-/// BR-47: the environment of the ssh-pass process without `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE`
-/// and every `SSH_PASS_*` variable. `OP_*` and everything else stay, and nothing is added.
+/// BR-47: the environment of the nyckel process without `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE`
+/// and every `NYCKEL_*` variable. `OP_*` and everything else stay, and nothing is added.
 pub fn child_environment(
     vars: impl Iterator<Item = (OsString, OsString)>,
 ) -> Vec<(OsString, OsString)> {
     let removed = |name: &OsStr| {
         let name = name.as_bytes();
-        name == b"SSH_ASKPASS" || name == b"SSH_ASKPASS_REQUIRE" || name.starts_with(b"SSH_PASS_")
+        name == b"SSH_ASKPASS" || name == b"SSH_ASKPASS_REQUIRE" || name.starts_with(b"NYCKEL_")
     };
     vars.filter(|(name, _)| !removed(name)).collect()
 }
 
 /// An `op` child with the setup of BR-45 b and BR-46 b: filtered environment, stdin
 /// `/dev/null`, stdout and stderr on pipes. The standard library opens its own descriptors
-/// close-on-exec, so no other descriptor of ssh-pass reaches it.
+/// close-on-exec, so no other descriptor of nyckel reaches it.
 fn command(op: &Path, args: &[&str]) -> Command {
     command_with_env(op, args, std::env::vars_os())
 }
@@ -264,7 +264,7 @@ fn first_line(bytes: &[u8]) -> &[u8] {
 }
 
 /// BR-35 b item 5a: how the child ended, then the first line of its stderr when stderr is not
-/// empty. Never a byte of stdout (FR-163). A child that ssh-pass killed because stdout was too
+/// empty. Never a byte of stdout (FR-163). A child that nyckel killed because stdout was too
 /// long ended by SIGKILL.
 fn log_end(log: &dyn Fn(&str), op: &Path, driven: &Driven, elapsed: Duration) {
     let ms = elapsed.as_millis();

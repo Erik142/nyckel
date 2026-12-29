@@ -27,7 +27,7 @@ fn locked_kb(pid: u32) -> u64 {
 #[test]
 fn set_holds_locked_memory_while_it_waits_at_the_second_prompt() {
     let sandbox = Sandbox::new();
-    let mut cmd = sandbox.ssh_pass(&["set", "sw1"]);
+    let mut cmd = sandbox.nyckel(&["set", "sw1"]);
     // SAFETY: the closure only calls getrlimit and setrlimit, which are async-signal-safe.
     unsafe {
         cmd.pre_exec(|| {

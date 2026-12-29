@@ -1,23 +1,24 @@
 # Command line
 
-`ssh-pass --help` prints the same forms in short.
+`nyckel --help` prints the same forms in short.
 
 ## Forms
 
 | Form | What it does |
 |---|---|
-| `ssh-pass [-v] [--dry-run] <ssh arguments>` | Mapping mode: the configuration picks the entry, then `ssh` runs |
-| `ssh-pass [-v] [--dry-run] --ssh [<ssh arguments>]` | The same, but every word after `--ssh` goes to `ssh`. Use this form in functions, aliases and settings |
-| `ssh-pass [-v] [--dry-run] --pass <entry> <ssh arguments>` | Runs `ssh` with the password of `<entry>`, without configuration and host check |
-| `ssh-pass [-v] [--dry-run] --pass <entry> -- <command> [<arguments>]` | Generic mode: runs a command that starts `ssh`; rules must bind `<entry>` to the hosts |
-| `ssh-pass [-v] explain <ssh arguments>` | Shows the destination, the rule and the entry |
-| `ssh-pass add <entry>` | Stores a new entry |
-| `ssh-pass set <entry>` | Stores or replaces an entry |
-| `ssh-pass rm <entry>` | Deletes an entry |
-| `ssh-pass ls` | Lists the entry names |
-| `ssh-pass --eval <fish\|bash\|zsh> [--no-git]` | Prints the code for the [shell setup](shell-setup.md) |
-| `ssh-pass --help`, `-h` | Prints the usage |
-| `ssh-pass --version`, `-V` | Prints the version |
+| `nyckel [-v] [--dry-run] <ssh arguments>` | Mapping mode: the configuration picks the entry, then `ssh` runs |
+| `nyckel [-v] [--dry-run] --ssh [<ssh arguments>]` | The same, but every word after `--ssh` goes to `ssh`. Use this form in functions, aliases and settings |
+| `nyckel [-v] [--dry-run] --pass <entry> <ssh arguments>` | Runs `ssh` with the password of `<entry>`, without configuration and host check |
+| `nyckel [-v] [--dry-run] --pass <entry> -- <command> [<arguments>]` | Generic mode: runs a command that starts `ssh`; rules must bind `<entry>` to the hosts |
+| `nyckel [-v] explain <ssh arguments>` | Shows the destination, the rule and the entry |
+| `nyckel add <entry>` | Stores a new entry |
+| `nyckel set <entry>` | Stores or replaces an entry |
+| `nyckel rm <entry>` | Deletes an entry |
+| `nyckel ls` | Lists the entry names |
+| `nyckel migrate [--delete-old]` | [`migrate`](upgrading.md#what-migrate-does): copy the entries stored by ssh-pass; `--delete-old` also deletes the old ones |
+| `nyckel --eval <fish\|bash\|zsh> [--no-git]` | Prints the code for the [shell setup](shell-setup.md) |
+| `nyckel --help`, `-h` | Prints the usage |
+| `nyckel --version`, `-V` | Prints the version |
 
 `--pass=<entry>` is the same as `--pass <entry>`.
 
@@ -28,9 +29,9 @@
 | `-v` | Writes debug lines to standard error, also at the password prompt. Never a password |
 | `--dry-run` | Runs the checks, prints the [report](#the-report) and does not start the program |
 
-Options of ssh-pass stand first. Everything after the first other word belongs to `ssh` or to the command.
+Options of nyckel stand first. Everything after the first other word belongs to `ssh` or to the command.
 
-A host with the name of a command, such as `ls`, `add` or `explain`, needs `--ssh`: `ssh-pass --ssh ls`.
+A host with the name of a command, such as `ls`, `add`, `migrate` or `explain`, needs `--ssh`: `nyckel --ssh ls`.
 
 ## The report
 
@@ -52,8 +53,8 @@ The exit status is the one that a real run would stop with at that point, or 0.
 
 ## Exit status
 
-After the checks, ssh-pass becomes the program that it starts. The exit status is then the one of `ssh` or
-of the command. These are the ones of ssh-pass itself:
+After the checks, nyckel becomes the program that it starts. The exit status is then the one of `ssh` or
+of the command. These are the ones of nyckel itself:
 
 | Status | Meaning |
 |---|---|
@@ -71,20 +72,22 @@ of the command. These are the ones of ssh-pass itself:
 | 126 | The command cannot be executed |
 | 127 | The command was not found |
 
-A signal during `add` or `set` gives 128 plus its number, for example 130 for Ctrl-C.
+`migrate` exits with 0 when no entry failed and with 1 when one did.
+
+A signal during `add`, `set` or `migrate` gives 128 plus its number, for example 130 for Ctrl-C.
 
 ## Environment
 
-ssh-pass reads:
+nyckel reads:
 
 | Variable | Use |
 |---|---|
 | `XDG_CONFIG_HOME`, `HOME` | [Location](configuration.md#location) of the configuration |
 | `PATH` | Finds `ssh`, `op` and the command of generic mode |
-| `SSH_ASKPASS` | Your own askpass program. It gets the prompts that ssh-pass does not answer; without one they go to the terminal |
+| `SSH_ASKPASS` | Your own askpass program. It gets the prompts that nyckel does not answer; without one they go to the terminal |
 | `XDG_RUNTIME_DIR`, else `TMPDIR` | Directory for the notes that a password was given to an `ssh` process. They hold no password |
 | `DBUS_SESSION_BUS_ADDRESS` | Linux: the session bus of the Secret Service |
 
-For the program that it starts, ssh-pass sets `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE=force` and variables that
-start with `SSH_PASS_`. They hold the entry name and the rules, never a password. Do not set them yourself.
-When no rule and no `default` applies, ssh-pass changes nothing in the environment.
+For the program that it starts, nyckel sets `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE=force` and variables that
+start with `NYCKEL_`. They hold the entry name and the rules, never a password. Do not set them yourself.
+When no rule and no `default` applies, nyckel changes nothing in the environment.

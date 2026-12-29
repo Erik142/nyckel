@@ -4,7 +4,7 @@
 
 use std::io::Write;
 
-const PREFIX: &str = "ssh-pass: debug: ";
+const PREFIX: &str = "nyckel: debug: ";
 
 /// Writes debug lines when `-v` was given, else nothing.
 #[derive(Debug, Clone, Copy)]
@@ -17,7 +17,7 @@ impl DebugLog {
         Self { enabled }
     }
 
-    /// One line `ssh-pass: debug: <text>` on stderr.
+    /// One line `nyckel: debug: <text>` on stderr.
     pub fn line(&self, text: &str) {
         if self.enabled {
             write_line(&mut std::io::stderr(), text);
@@ -55,7 +55,7 @@ mod tests {
 
         write_line(&mut sink, "entry: router");
 
-        assert_eq!(sink, b"ssh-pass: debug: entry: router\n");
+        assert_eq!(sink, b"nyckel: debug: entry: router\n");
     }
 
     #[test]

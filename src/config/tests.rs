@@ -1,6 +1,8 @@
 //! Unit tests of the config file: location, schema diagnostics with lines (the proof of spike
 //! S1: the TOML crate gives a line for every error of BR-28 g) and entry selection.
 
+use std::os::unix::fs::symlink;
+
 use super::*;
 
 const PATH: &str = "/cfg/config.toml";
@@ -26,7 +28,7 @@ fn destination(user: &str, hostname: &str) -> Destination {
 fn location_prefers_an_absolute_xdg_config_home() {
     let found = location(Some(OsStr::new("/xdg")), Some(OsStr::new("/home/u")));
 
-    assert_eq!(found, Some(PathBuf::from("/xdg/ssh-pass/config.toml")));
+    assert_eq!(found, Some(PathBuf::from("/xdg/nyckel/config.toml")));
 }
 
 #[test]
@@ -36,7 +38,7 @@ fn location_falls_back_to_home_when_xdg_is_unset_or_relative() {
 
         assert_eq!(
             found,
-            Some(PathBuf::from("/home/u/.config/ssh-pass/config.toml")),
+            Some(PathBuf::from("/home/u/.config/nyckel/config.toml")),
             "{xdg:?}"
         );
     }
@@ -49,6 +51,24 @@ fn location_is_none_without_an_absolute_variable() {
         location(Some(OsStr::new("x")), Some(OsStr::new("home"))),
         None
     );
+}
+
+// BR-52: a link to a missing file is no config file, at the old path as at the new one.
+#[test]
+fn an_old_path_that_is_a_link_to_a_missing_file_is_no_old_config_file() {
+    let base = tempfile::tempdir().unwrap();
+    let new = base.path().join(DIR).join(FILE);
+    let old = base.path().join(OLD_DIR).join(FILE);
+    let gone = base.path().join("gone.toml");
+    std::fs::create_dir(old.parent().unwrap()).unwrap();
+    symlink(&gone, &old).unwrap();
+
+    assert_eq!(or_old_location(new.clone()), new, "nothing at the new path");
+
+    std::fs::create_dir(new.parent().unwrap()).unwrap();
+    symlink(&gone, &new).unwrap();
+    assert_eq!(or_old_location(new.clone()), new, "links at both paths");
+    assert_eq!(load(Some(&new)).unwrap().source, Source::Missing(new));
 }
 
 #[test]

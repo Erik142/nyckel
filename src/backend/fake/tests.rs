@@ -11,7 +11,7 @@ fn entry(name: &str) -> EntryName {
 fn backend_with(dir: &tempfile::TempDir, content: &[u8]) -> FakeBackend {
     let path = dir.path().join("state");
     fs::write(&path, content).unwrap();
-    FakeBackend::new(path)
+    FakeBackend::new(path, Service::Current)
 }
 
 fn count_of(backend: &FakeBackend, op: &str, entry: &str) -> u64 {
@@ -27,14 +27,14 @@ fn write_request<'a>(name: &'a EntryName, secret: &'a Secret, mode: WriteMode) -
         entry: name,
         secret: secret.as_bytes(),
         mode,
-        label: "ssh-pass: x",
+        label: "nyckel: x",
     }
 }
 
 #[test]
 fn missing_state_file_is_preloaded_with_router_canary() {
     let dir = tempfile::tempdir().unwrap();
-    let backend = FakeBackend::new(dir.path().join("absent"));
+    let backend = FakeBackend::new(dir.path().join("absent"), Service::Current);
 
     assert_eq!(
         backend.read(&entry("router")).unwrap().as_bytes(),
@@ -76,7 +76,7 @@ fn unreadable_state_file_is_unavailable() {
     let state = dir.path().join("state");
     fs::create_dir(&state).unwrap();
 
-    let result = FakeBackend::new(state).exists(&entry("a"));
+    let result = FakeBackend::new(state, Service::Current).exists(&entry("a"));
 
     assert!(matches!(result, Err(BackendError::Unavailable(_))));
 }
@@ -107,7 +107,7 @@ fn write_replace_overwrites_and_stores_the_label() {
 
     assert_eq!(backend.read(&name).unwrap().as_bytes(), b"new");
     let raw = fs::read_to_string(&backend.state_file).unwrap();
-    assert!(raw.contains("!label\ta\tssh-pass: x\n"), "{raw}");
+    assert!(raw.contains("!label\ta\tnyckel: x\n"), "{raw}");
 }
 
 #[test]
@@ -121,7 +121,7 @@ fn delete_removes_the_entry_and_reports_missing_ones() {
 }
 
 #[test]
-fn list_returns_only_ssh_pass_entries_not_foreign_items() {
+fn list_returns_only_nyckel_entries_not_foreign_items() {
     let dir = tempfile::tempdir().unwrap();
     let backend = backend_with(
         &dir,
@@ -134,6 +134,51 @@ fn list_returns_only_ssh_pass_entries_not_foreign_items() {
             .unwrap()
             .contains("!foreign\tother\tit-test-1\tsecret\n")
     );
+}
+
+#[test]
+fn each_service_sees_and_counts_its_own_entries_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let current = backend_with(&dir, b"a\tnew\n!old\ta\told\n!old\tb\ttwo\ttabs\n");
+    let old = FakeBackend::new(current.state_file.clone(), Service::Old);
+
+    assert_eq!(current.list(), Ok(vec!["a".to_owned()]));
+    assert_eq!(old.list(), Ok(vec!["a".to_owned(), "b".to_owned()]));
+    assert_eq!(current.read(&entry("a")).unwrap().as_bytes(), b"new");
+    assert_eq!(old.read(&entry("a")).unwrap().as_bytes(), b"old");
+    assert_eq!(old.read(&entry("b")).unwrap().as_bytes(), b"two\ttabs");
+    assert_eq!(current.exists(&entry("b")), Ok(false));
+    assert_eq!(count_of(&current, "read", "a"), 1);
+    assert_eq!(count_of(&current, "old-read", "a"), 1);
+    assert_eq!(count_of(&current, "exists", "b"), 1);
+    assert_eq!(count_of(&current, "old-exists", "b"), 0);
+}
+
+#[test]
+fn a_fault_hits_only_the_named_operation_entry_and_service() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = b"!fault\told-read\ta\tdenied\na\tnew\n!old\ta\told\n!old\tb\ttwo\n";
+    let current = backend_with(&dir, state);
+    let old = FakeBackend::new(current.state_file.clone(), Service::Old);
+
+    for _ in 0..2 {
+        let denied = old.read(&entry("a")).err();
+        assert_eq!(denied, Some(BackendError::AccessDenied));
+    }
+    assert_eq!(old.exists(&entry("a")), Ok(true));
+    assert_eq!(old.read(&entry("b")).unwrap().as_bytes(), b"two");
+    assert_eq!(current.read(&entry("a")).unwrap().as_bytes(), b"new");
+}
+
+#[test]
+fn the_store_changes_its_mode_after_the_given_number_of_operations() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend_with(&dir, b"!after\t2\tlocked\na\tone\n");
+
+    assert_eq!(backend.exists(&entry("a")), Ok(true));
+    assert_eq!(backend.exists(&entry("a")), Ok(true));
+    assert_eq!(backend.exists(&entry("a")), Err(BackendError::Locked));
+    assert_eq!(backend.list(), Err(BackendError::Locked));
 }
 
 #[test]
@@ -233,7 +278,7 @@ fn counters_stay_exact_across_concurrent_processes_sharing_one_state_file() {
     const WORKERS: u64 = 4;
     const READS: u64 = 25;
     if let Some(state) = std::env::var_os("FAKE_BACKEND_WORKER_STATE") {
-        let backend = FakeBackend::new(state.into());
+        let backend = FakeBackend::new(state.into(), Service::Current);
         (0..READS).for_each(|_| drop(backend.read(&entry("a"))));
         return;
     }

@@ -238,13 +238,13 @@ fn the_not_found_reason_is_fixed() {
 
 // BR-47, SC-181
 #[test]
-fn the_child_environment_drops_ssh_askpass_and_ssh_pass_variables_only() {
+fn the_child_environment_drops_ssh_askpass_and_nyckel_variables_only() {
     let vars = [
         ("SSH_ASKPASS", "x"),
         ("SSH_ASKPASS_REQUIRE", "force"),
         ("SSH_ASKPASS_PROMPT", "keep"),
-        ("SSH_PASS_ENTRY", "x"),
-        ("SSH_PASS_", "x"),
+        ("NYCKEL_ENTRY", "x"),
+        ("NYCKEL_", "x"),
         ("SSH_PASSWORD", "keep"),
         ("OP_ACCOUNT", "acme"),
         ("OP_SERVICE_ACCOUNT_TOKEN", "t"),
@@ -268,11 +268,11 @@ fn the_child_environment_drops_ssh_askpass_and_ssh_pass_variables_only() {
 }
 
 #[test]
-fn the_child_gets_no_ssh_pass_variable_and_keeps_op_variables() {
+fn the_child_gets_no_nyckel_variable_and_keeps_op_variables() {
     let f = fixture();
     let op = f.op("/usr/bin/env");
     let vars = [
-        ("SSH_PASS_ENTRY", "x"),
+        ("NYCKEL_ENTRY", "x"),
         ("SSH_ASKPASS", "x"),
         ("SSH_ASKPASS_REQUIRE", "force"),
         ("OP_ACCOUNT", "acme"),
@@ -285,7 +285,7 @@ fn the_child_gets_no_ssh_pass_variable_and_keeps_op_variables() {
 
     let env = String::from_utf8(output.stdout).unwrap();
     assert!(env.lines().any(|l| l == "OP_ACCOUNT=acme"), "{env}");
-    assert!(!env.contains("SSH_PASS_"), "{env}");
+    assert!(!env.contains("NYCKEL_"), "{env}");
     assert!(!env.contains("SSH_ASKPASS"), "{env}");
 }
 

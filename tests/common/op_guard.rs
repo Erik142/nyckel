@@ -4,7 +4,7 @@
 //! never reach it, so every `PATH` that a test gives to a process is checked before the process
 //! starts: a directory on it that holds an entry named `op` must lie inside the test's own
 //! sandbox. The check is a plain file system lookup; it never executes anything. A second check
-//! confirms that the `ssh-pass` under test is a `test-backend` build, which is the only build
+//! confirms that the `nyckel` under test is a `test-backend` build, which is the only build
 //! that can run without the operator's keychain.
 
 use std::ffi::{OsStr, OsString};
@@ -16,7 +16,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// The text only a `test-backend` build holds: the name of the variable that selects the fake
 /// backend (NFR-05).
-const FAKE_BACKEND_SELECTOR: &str = "SSH_PASS_TEST_BACKEND";
+const FAKE_BACKEND_SELECTOR: &str = "NYCKEL_TEST_BACKEND";
 
 /// Sandboxes alive in this test run. Process-wide, not per thread: a test may start its
 /// commands from helper threads. A sandbox is removed when its test ends, so a `PATH` into a
@@ -87,7 +87,7 @@ pub fn assert_refused_outside(reason: &str, dir: &Path) {
 /// Variable that `clear_env` sets and `assert_startable` removes again before the start. std has
 /// no getter for `env_clear`, so the harness records "cleared" in the command's own explicit
 /// environment, which `Command::get_envs` does expose; the child never sees it.
-pub const CLEARED_MARKER: &str = "SSH_PASS_HARNESS_ENV_CLEARED";
+pub const CLEARED_MARKER: &str = "NYCKEL_HARNESS_ENV_CLEARED";
 
 /// `env_clear` that the guard can see. Every harness builder that clears the environment calls
 /// this; a bare `env_clear` is not recognised, so the guard stays on the safe side. The record is
@@ -121,13 +121,13 @@ pub fn path_values(cmd: &Command, inherited: Option<&OsStr>) -> Vec<OsString> {
     own.into_iter().chain(from_args).collect()
 }
 
-/// NFR-25: an `ssh-pass` other than the test build (for example a release build) may only be
+/// NFR-25: a `nyckel` other than the test build (for example a release build) may only be
 /// started with a cleared environment, so it cannot find a keychain through `HOME` or the
 /// session; the fake-backend selector is checked separately for the test build.
-pub fn check_other_ssh_pass(cmd: &Command) -> Result<(), String> {
+pub fn check_other_nyckel(cmd: &Command) -> Result<(), String> {
     let program = Path::new(cmd.get_program());
-    let is_ssh_pass = program.file_name().is_some_and(|name| name == "ssh-pass");
-    if is_ssh_pass && program != Path::new(super::ssh_pass_exe()) && !is_cleared(cmd) {
+    let is_nyckel = program.file_name().is_some_and(|name| name == "nyckel");
+    if is_nyckel && program != Path::new(super::nyckel_exe()) && !is_cleared(cmd) {
         return Err(format!(
             "{} is not the test build and must start with env_clear (NFR-25)",
             program.display()
@@ -181,19 +181,19 @@ fn check_startable(cmd: &Command) {
             assert_path(&resolved_against(&value, dir));
         }
     }
-    if let Err(reason) = check_other_ssh_pass(cmd) {
+    if let Err(reason) = check_other_nyckel(cmd) {
         panic!("{reason}");
     }
-    if cmd.get_program() == super::ssh_pass_exe() {
-        assert_ssh_pass_is_test_build();
+    if cmd.get_program() == super::nyckel_exe() {
+        assert_nyckel_is_test_build();
     }
 }
 
 /// NFR-25, checked once per test run: the executable under test is a `test-backend` build.
-pub fn assert_ssh_pass_is_test_build() {
+pub fn assert_nyckel_is_test_build() {
     static CONFIRMED: OnceLock<Result<(), String>> = OnceLock::new();
     let confirmed =
-        CONFIRMED.get_or_init(|| check_test_backend_build(Path::new(super::ssh_pass_exe())));
+        CONFIRMED.get_or_init(|| check_test_backend_build(Path::new(super::nyckel_exe())));
     if let Err(reason) = confirmed {
         panic!("{reason}");
     }

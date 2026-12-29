@@ -1,11 +1,11 @@
-# Example configuration for ssh-pass.
+# Example configuration for nyckel.
 #
-# Copy it to ~/.config/ssh-pass/config.toml and replace the hosts and entry names, which are all
+# Copy it to ~/.config/nyckel/config.toml and replace the hosts and entry names, which are all
 # made up. The file holds names only, never a password. It must not be writable by group or others.
 #
-# ssh-pass uses the first rule that matches, from top to bottom. Put exact hosts above patterns.
+# nyckel uses the first rule that matches, from top to bottom. Put exact hosts above patterns.
 
-# The entry for hosts that no rule matches. Optional, and off here on purpose: ssh-pass sends this
+# The entry for hosts that no rule matches. Optional, and off here on purpose: nyckel sends this
 # password to any such server that asks for one. It must stand above the first [[host]].
 # default = "lab/shared"
 

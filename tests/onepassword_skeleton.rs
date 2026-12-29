@@ -2,7 +2,7 @@
 //! (SC-178), and askpass reads one field through `op read --no-newline` (SC-180, SC-198, BR-44,
 //! BR-46, BR-47). `op` is always the fake `op` of the sandbox (NFR-20).
 //!
-//! The reads are driven the way `release_*` does: a fake ssh that binds itself and has ssh-pass
+//! The reads are driven the way `release_*` does: a fake ssh that binds itself and has nyckel
 //! as `SSH_ASKPASS`, without the wrapper pre-flight. The run through the wrapper, with its
 //! `op --version` check, is in `op_preflight.rs`.
 #![cfg(feature = "test-backend")]
@@ -20,12 +20,12 @@ use common::{CANARY, OP_CANARY, Sandbox, stderr_of};
 use support::{PASSWORD_PROMPT, record_names, self_bound, without_inherited_descriptors};
 
 const REFERENCE: &str = "op://Infra/router/password";
-const BR38_REASON: &str = "ssh-pass: invalid 1Password reference: use op://<vault>/<item>/<field> or op://<vault>/<item>/<section>/<field>";
+const BR38_REASON: &str = "nyckel: invalid 1Password reference: use op://<vault>/<item>/<field> or op://<vault>/<item>/<section>/<field>";
 
-/// A fake ssh that asks one password prompt for `entry` through ssh-pass.
+/// A fake ssh that asks one password prompt for `entry` through nyckel.
 fn asking_for(sandbox: &Sandbox, entry: &str) -> Command {
     let mut cmd = self_bound(sandbox, "ssh", PASSWORD_PROMPT);
-    cmd.env("SSH_PASS_ENTRY", entry);
+    cmd.env("NYCKEL_ENTRY", entry);
     cmd
 }
 
@@ -68,7 +68,7 @@ fn an_invalid_reference_after_pass_is_a_usage_error_before_anything_starts() {
         let mut all = args.clone();
         all.push("admin@h");
 
-        let output = sandbox.run(&mut sandbox.ssh_pass(&all));
+        let output = sandbox.run(&mut sandbox.nyckel(&all));
 
         let stderr = stderr_of(&output);
         assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
@@ -151,7 +151,7 @@ fn a_reference_is_looked_up_by_its_exact_text() {
 
 // SC-181 (BR-47), the part of it this task owns.
 #[test]
-fn the_op_child_gets_the_environment_without_the_ssh_and_ssh_pass_variables() {
+fn the_op_child_gets_the_environment_without_the_ssh_and_nyckel_variables() {
     let sandbox = Sandbox::new();
     let mut cmd = asking_for(&sandbox, REFERENCE);
     cmd.env("OP_ACCOUNT", "acme.1password.com")
@@ -166,7 +166,7 @@ fn the_op_child_gets_the_environment_without_the_ssh_and_ssh_pass_variables() {
         .into_iter()
         .filter(|var| !var.starts_with("FAKE_OP_"))
         .filter(|var| !var.starts_with("SSH_ASKPASS=") && !var.starts_with("SSH_ASKPASS_REQUIRE="))
-        .filter(|var| !var.starts_with("SSH_PASS_"))
+        .filter(|var| !var.starts_with("NYCKEL_"))
         .collect();
     // macOS adds this variable to a process that links CoreFoundation, on its own.
     let mut actual: Vec<String> = sandbox
@@ -184,7 +184,7 @@ fn the_op_child_gets_the_environment_without_the_ssh_and_ssh_pass_variables() {
     ] {
         assert!(actual.iter().any(|var| var == kept), "{kept} missing");
     }
-    assert!(!actual.iter().any(|var| var.starts_with("SSH_PASS_")));
+    assert!(!actual.iter().any(|var| var.starts_with("NYCKEL_")));
 }
 
 // SC-198, BR-44: the entry name alone selects the backend.

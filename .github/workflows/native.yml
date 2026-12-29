@@ -34,10 +34,10 @@ jobs:
       - name: build
         run: cargo test --locked --test native_keychain --no-run
       # The test guard (tests/common/keychain_guard.rs, T-04) creates, switches to and restores its
-      # own temporary keychain; it refuses to run unless SSH_PASS_NATIVE_TESTS=1.
+      # own temporary keychain; it refuses to run unless NYCKEL_NATIVE_TESTS=1.
       - name: native keychain tests (SC-64, SC-86)
         env:
-          SSH_PASS_NATIVE_TESTS: "1"
+          NYCKEL_NATIVE_TESTS: "1"
         # The runner has a GUI session, where a locked keychain opens a dialog that nobody answers.
         # Only root may create a session, so sudo starts it and python returns to the runner's user.
         run: |
@@ -77,7 +77,7 @@ jobs:
         run: cargo test --locked --test native_secret_service --no-run
       - name: Secret Service tests under dbus-run-session (SC-65, SC-87)
         env:
-          SSH_PASS_NATIVE_TESTS: "1"
+          NYCKEL_NATIVE_TESTS: "1"
         run: |
           set -euo pipefail
           inner="$RUNNER_TEMP/in-session.sh"

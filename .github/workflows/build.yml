@@ -107,7 +107,7 @@ jobs:
       CARGO_TERM_COLOR: always
       DEBIAN_FRONTEND: noninteractive
       MACOSX_DEPLOYMENT_TARGET: "14.0" # NFR-08
-      SSH_PASS_BUILD_VERSION: ${{ needs.version.outputs.version }}
+      NYCKEL_BUILD_VERSION: ${{ needs.version.outputs.version }}
       LABEL: ${{ needs.version.outputs.label }}
       TARGET: ${{ matrix.target }}
     steps:
@@ -128,24 +128,24 @@ jobs:
       - name: check the reported version
         run: |
           set -euo pipefail
-          binary="target/$TARGET/release/ssh-pass"
+          binary="target/$TARGET/release/nyckel"
           if [ "$TARGET" = aarch64-apple-darwin ] && [ "$RUNNER_ARCH" = X64 ]; then
             # An Intel Mac cannot run it.
             test "$(lipo -archs "$binary")" = arm64
           else
-            test "$("$binary" --version)" = "ssh-pass ${SSH_PASS_BUILD_VERSION}"
+            test "$("$binary" --version)" = "nyckel ${NYCKEL_BUILD_VERSION}"
           fi
       - name: package
         run: |
           set -euo pipefail
-          dir="ssh-pass-${LABEL}-${TARGET}"
+          dir="nyckel-${LABEL}-${TARGET}"
           mkdir "$dir"
-          cp "target/$TARGET/release/ssh-pass" README.md LICENSE-MIT LICENSE-APACHE "$dir/"
+          cp "target/$TARGET/release/nyckel" README.md LICENSE-MIT LICENSE-APACHE "$dir/"
           tar -czf "$dir.tar.gz" "$dir"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ssh-pass-${{ needs.version.outputs.label }}-${{ matrix.target }}
-          path: ssh-pass-*.tar.gz
+          name: nyckel-${{ needs.version.outputs.label }}-${{ matrix.target }}
+          path: nyckel-*.tar.gz
           if-no-files-found: error
           retention-days: 14
 
@@ -160,7 +160,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: ssh-pass-*
+          pattern: nyckel-*
           path: dist
           merge-multiple: true
       - name: tag and publish the release
@@ -171,9 +171,9 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum ssh-pass-*.tar.gz >SHA256SUMS
+          sha256sum nyckel-*.tar.gz >SHA256SUMS
           gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --generate-notes \
-            ssh-pass-*.tar.gz SHA256SUMS
+            nyckel-*.tar.gz SHA256SUMS
           echo "Released ${TAG}" >>"$GITHUB_STEP_SUMMARY"
 
   # The one status check that branch protection requires. A job skipped because a check failed counts

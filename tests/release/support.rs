@@ -9,7 +9,7 @@ use std::process::{Command, Output};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::common::{ORIG_ASKPASS_EXE, Sandbox, guarded, ssh_pass_exe};
+use crate::common::{ORIG_ASKPASS_EXE, Sandbox, guarded, nyckel_exe};
 
 pub const PASSWORD_PROMPT: &str = "admin@10.0.0.1's password: ";
 pub const ORIG_ANSWER: &[u8] = b"orig-answer\n";
@@ -22,36 +22,36 @@ pub fn install_orig_askpass(sandbox: &Sandbox) -> PathBuf {
     sandbox.bin_dir().join("orig-askpass")
 }
 
-/// Plain wrapper mode: `ssh-pass --pass <entry> admin@10.0.0.1`; fake-ssh asks `prompts`
+/// Plain wrapper mode: `nyckel --pass <entry> admin@10.0.0.1`; fake-ssh asks `prompts`
 /// (LF separated, see `FAKE_SSH_PROMPTS`). The operator's askpass is `orig-askpass`.
 pub fn wrapper(sandbox: &Sandbox, entry: &str, prompts: &str) -> Command {
     let orig = install_orig_askpass(sandbox);
-    let mut cmd = sandbox.ssh_pass(&["--pass", entry, "admin@10.0.0.1"]);
+    let mut cmd = sandbox.nyckel(&["--pass", entry, "admin@10.0.0.1"]);
     cmd.env("FAKE_SSH_PROMPTS", prompts)
         .env("SSH_ASKPASS", orig);
     cmd
 }
 
-/// Generic mode: `ssh-pass --pass router -- <program> <args>` with the same environment as
+/// Generic mode: `nyckel --pass router -- <program> <args>` with the same environment as
 /// `wrapper`, and the catch-all config of the entry `router` (every destination maps to it).
 pub fn generic(sandbox: &Sandbox, prompts: &str, command: &[&str]) -> Command {
     let orig = install_orig_askpass(sandbox);
     sandbox.catch_all_config("router");
     let mut args = vec!["--pass", "router", "--"];
     args.extend_from_slice(command);
-    let mut cmd = sandbox.ssh_pass(&args);
+    let mut cmd = sandbox.nyckel(&args);
     cmd.env("FAKE_SSH_PROMPTS", prompts)
         .env("SSH_ASKPASS", orig);
     cmd
 }
 
-/// The environment of a fake ssh started without the wrapper: ssh-pass as `SSH_ASKPASS`,
+/// The environment of a fake ssh started without the wrapper: nyckel as `SSH_ASKPASS`,
 /// `orig-askpass` behind it, the entry, and the prompts to ask.
 pub fn askpass_env(sandbox: &Sandbox, cmd: &mut Command, prompts: &str) {
     let orig = install_orig_askpass(sandbox);
-    cmd.env("SSH_ASKPASS", ssh_pass_exe())
-        .env("SSH_PASS_ORIG_ASKPASS", orig)
-        .env("SSH_PASS_ENTRY", "router")
+    cmd.env("SSH_ASKPASS", nyckel_exe())
+        .env("NYCKEL_ORIG_ASKPASS", orig)
+        .env("NYCKEL_ENTRY", "router")
         .env("FAKE_SSH_PROMPTS", prompts);
 }
 
@@ -66,7 +66,7 @@ pub fn self_bound(sandbox: &Sandbox, program: &str, prompts: &str) -> Command {
 
 /// Gives the process started from `cmd` (and so every process below it) the default action for
 /// the four handled signals, whatever the test runner inherited. A runner started in the
-/// background has SIGINT and SIGQUIT ignored, and ssh-pass leaves an ignored signal alone.
+/// background has SIGINT and SIGQUIT ignored, and nyckel leaves an ignored signal alone.
 pub fn default_dispositions(cmd: &mut Command) {
     use std::os::unix::process::CommandExt;
     // SAFETY: the closure calls `signal`, which is async-signal-safe, and nothing else.
@@ -150,7 +150,7 @@ pub fn when_exists<T: Send + 'static>(
     })
 }
 
-/// Waits for the first release record in `dir`, then runs `action` with its path. ssh-pass creates
+/// Waits for the first release record in `dir`, then runs `action` with its path. nyckel creates
 /// the file and then writes it, so a record that is still empty is not there yet.
 pub fn when_record_exists<T: Send + 'static>(
     dir: PathBuf,

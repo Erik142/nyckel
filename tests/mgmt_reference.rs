@@ -12,9 +12,9 @@ use std::process::{Output, Stdio};
 use common::pty::{Pty, WAIT};
 use common::{Sandbox, run, run_with_stdin, stderr_of, stdout_of};
 
-const REASON: &str = "ssh-pass: 1Password entries are read-only; manage them in 1Password\nUsage:";
+const REASON: &str = "nyckel: 1Password entries are read-only; manage them in 1Password\nUsage:";
 
-/// Runs `ssh-pass <args>` with stdin on a pipe holding "pw\n". Returns the output and the
+/// Runs `nyckel <args>` with stdin on a pipe holding "pw\n". Returns the output and the
 /// test's own read end of that pipe, to show afterwards that nothing was consumed.
 fn run_with_kept_stdin(sandbox: &Sandbox, args: &[&str]) -> (Output, File) {
     let mut fds = [0; 2];
@@ -23,11 +23,11 @@ fn run_with_kept_stdin(sandbox: &Sandbox, args: &[&str]) -> (Output, File) {
     // SAFETY: pipe(2) returned two fresh descriptors that nothing else owns.
     let (kept, mut writer) = unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) };
     writer.write_all(b"pw\n").unwrap();
-    let mut cmd = sandbox.ssh_pass(args);
+    let mut cmd = sandbox.nyckel(args);
     let output = common::guarded(&mut cmd)
         .stdin(Stdio::from(kept.try_clone().unwrap()))
         .output()
-        .expect("run ssh-pass");
+        .expect("run nyckel");
     (output, kept)
 }
 
@@ -65,7 +65,7 @@ fn add_set_rm_refuse_a_reference_before_any_backend_op_prompt_or_input() {
 #[test]
 fn set_of_a_reference_under_a_terminal_exits_2_without_a_prompt() {
     let sandbox = Sandbox::new();
-    let mut pty = Pty::spawn(&mut sandbox.ssh_pass(&["set", "op://Infra/router/password"]));
+    let mut pty = Pty::spawn(&mut sandbox.nyckel(&["set", "op://Infra/router/password"]));
 
     let status = pty.wait_exit(WAIT).expect("process exits");
 
@@ -84,7 +84,7 @@ fn set_of_a_reference_under_a_terminal_exits_2_without_a_prompt() {
 fn add_of_a_native_name_still_stores() {
     let sandbox = Sandbox::new();
 
-    let output = run_with_stdin(&mut sandbox.ssh_pass(&["add", "sw1"]), b"pw1\n");
+    let output = run_with_stdin(&mut sandbox.nyckel(&["add", "sw1"]), b"pw1\n");
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     assert_eq!(
@@ -103,7 +103,7 @@ fn ls_lists_native_entries_only_and_never_starts_op() {
          [[host]]\nmatch = \"admin@h\"\nentry = \"op://Infra/router/password\"\n",
     );
 
-    let output = run(&mut sandbox.ssh_pass(&["ls"]));
+    let output = run(&mut sandbox.nyckel(&["ls"]));
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     assert_eq!(stdout_of(&output), "router\n");
@@ -116,10 +116,10 @@ fn version_flags_print_the_0_3_0_line_and_never_start_op() {
     for flag in ["--version", "-V"] {
         let sandbox = Sandbox::new();
 
-        let output = run(&mut sandbox.ssh_pass(&[flag]));
+        let output = run(&mut sandbox.nyckel(&[flag]));
 
         assert_eq!(output.status.code(), Some(0), "{flag}");
-        assert_eq!(stdout_of(&output), "ssh-pass 0.3.0\n", "{flag}");
+        assert_eq!(stdout_of(&output), "nyckel 0.4.0\n", "{flag}");
         assert!(output.stderr.is_empty(), "{flag}");
         assert_eq!(sandbox.op_invocations(), Vec::<String>::new(), "{flag}");
     }

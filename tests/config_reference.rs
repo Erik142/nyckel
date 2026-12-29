@@ -15,14 +15,14 @@ const REFERENCE: &str = "op://Infra/router/password";
 const REASON: &str = "is not a valid 1Password reference";
 
 fn run_admin(sandbox: &Sandbox) -> Output {
-    sandbox.run(&mut sandbox.ssh_pass(&["admin@h"]))
+    sandbox.run(&mut sandbox.nyckel(&["admin@h"]))
 }
 
 fn assert_rejected(sandbox: &Sandbox, output: &Output, expected: &str) {
     let stderr = stderr_of(output);
     assert_eq!(output.status.code(), Some(10), "{stderr}");
     let path = sandbox.config_path();
-    assert_eq!(stderr, format!("ssh-pass: {}:{expected}\n", path.display()));
+    assert_eq!(stderr, format!("nyckel: {}:{expected}\n", path.display()));
     assert!(!stderr.contains(CANARY), "{stderr}");
     assert_eq!(invocations(sandbox), ["V"], "only the version check ran");
     assert_eq!(
@@ -87,7 +87,7 @@ fn sc188_mapping_mode_selects_the_reference_of_the_rule_or_the_default() {
             "default = \"{REFERENCE}\"\n[[host]]\nmatch = \"admin@h\"\nentry = \"{spaced}\"\n"
         ));
 
-        let output = sandbox.run(&mut sandbox.ssh_pass(&["--dry-run", destination]));
+        let output = sandbox.run(&mut sandbox.nyckel(&["--dry-run", destination]));
 
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         assert!(

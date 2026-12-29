@@ -4,7 +4,7 @@
 
 use super::{Pid, Unreadable};
 
-/// Fields of `/proc/<pid>/stat` that ssh-pass needs.
+/// Fields of `/proc/<pid>/stat` that nyckel needs.
 #[derive(Debug, PartialEq, Eq)]
 struct Stat {
     ppid: Pid,

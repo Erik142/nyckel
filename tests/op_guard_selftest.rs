@@ -16,7 +16,7 @@ use std::process::Command;
 
 use common::executable::copy_executable;
 use common::op_guard::{
-    assert_refused_outside, assert_startable, check_other_ssh_pass, check_path,
+    assert_refused_outside, assert_startable, check_other_nyckel, check_path,
     check_test_backend_build, clear_env, path_values, resolved_against,
 };
 use common::{FAKE_OP_EXE, SSH_RUNNER_EXE, Sandbox, run};
@@ -186,7 +186,7 @@ fn smoke_homebrews_directory_is_refused_exactly_when_it_holds_an_op() {
 #[test]
 fn the_executable_under_test_holds_the_fake_backend_selector() {
     assert_eq!(
-        check_test_backend_build(Path::new(common::ssh_pass_exe())),
+        check_test_backend_build(Path::new(common::nyckel_exe())),
         Ok(())
     );
 }
@@ -209,11 +209,11 @@ fn an_executable_without_the_selector_is_not_a_test_backend_build() {
 #[test]
 fn the_sandbox_names_its_own_state_file_for_the_fake_backend() {
     let sandbox = Sandbox::new();
-    let cmd = sandbox.ssh_pass(&["--help"]);
+    let cmd = sandbox.nyckel(&["--help"]);
 
     let selected = cmd
         .get_envs()
-        .find(|(k, _)| *k == "SSH_PASS_TEST_BACKEND")
+        .find(|(k, _)| *k == "NYCKEL_TEST_BACKEND")
         .and_then(|(_, v)| v)
         .map(PathBuf::from);
 
@@ -287,34 +287,34 @@ fn an_op_that_links_out_of_the_sandbox_or_nowhere_is_refused() {
     assert_eq!(check_path(inside.as_os_str(), &roots), Ok(()));
 }
 
-// B3: another ssh-pass executable (a release build) needs a cleared environment.
+// B3: another nyckel executable (a release build) needs a cleared environment.
 #[test]
-fn another_ssh_pass_executable_must_start_with_a_cleared_environment() {
-    let mut inheriting = Command::new("/some/release/ssh-pass");
+fn another_nyckel_executable_must_start_with_a_cleared_environment() {
+    let mut inheriting = Command::new("/some/release/nyckel");
     inheriting.arg("x");
-    let mut cleared = Command::new("/some/release/ssh-pass");
+    let mut cleared = Command::new("/some/release/nyckel");
     clear_env(&mut cleared);
 
     assert!(
-        check_other_ssh_pass(&inheriting)
+        check_other_nyckel(&inheriting)
             .unwrap_err()
             .contains("env_clear")
     );
-    assert_eq!(check_other_ssh_pass(&cleared), Ok(()));
-    assert_eq!(check_other_ssh_pass(&Command::new("/usr/bin/true")), Ok(()));
+    assert_eq!(check_other_nyckel(&cleared), Ok(()));
+    assert_eq!(check_other_nyckel(&Command::new("/usr/bin/true")), Ok(()));
 }
 
 // F6a: "cleared" is recorded by `clear_env`, not read from the Debug text; a bare `env_clear`
 // is not trusted, and the record never reaches the child.
 #[test]
 fn only_the_guarded_clear_counts_as_a_cleared_environment() {
-    let mut bare = Command::new("/some/release/ssh-pass");
+    let mut bare = Command::new("/some/release/nyckel");
     bare.env_clear();
-    let mut recorded = Command::new("/some/release/ssh-pass");
+    let mut recorded = Command::new("/some/release/nyckel");
     clear_env(&mut recorded);
 
-    assert!(check_other_ssh_pass(&bare).is_err());
-    assert_eq!(check_other_ssh_pass(&recorded), Ok(()));
+    assert!(check_other_nyckel(&bare).is_err());
+    assert_eq!(check_other_nyckel(&recorded), Ok(()));
 }
 
 #[test]

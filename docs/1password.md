@@ -1,6 +1,6 @@
 # 1Password entries
 
-An entry name that starts with `op://` is a 1Password reference. ssh-pass then reads the password from
+An entry name that starts with `op://` is a 1Password reference. nyckel then reads the password from
 1Password with the `op` command-line tool, and the OS password store is not used.
 
 ```toml
@@ -19,8 +19,8 @@ check, here as well.
 - The 1Password desktop app with the CLI integration turned on, or another `op` sign-in that you have set
   up.
 
-`op` gets your environment, with every `OP_*` variable. ssh-pass removes only `SSH_ASKPASS`,
-`SSH_ASKPASS_REQUIRE` and the `SSH_PASS_*` variables.
+`op` gets your environment, with every `OP_*` variable. nyckel removes only `SSH_ASKPASS`,
+`SSH_ASKPASS_REQUIRE` and the `NYCKEL_*` variables.
 
 ## Write a reference
 
@@ -34,16 +34,16 @@ op://<vault>/<item>/<section>/<field>
   ID.
 - The whole reference has at most 512 bytes.
 - Letter case counts: `op://Infra/router/password` and `op://infra/router/password` are two entries for
-  ssh-pass, although `op` treats them as the same item. Write a reference the same way everywhere.
+  nyckel, although `op` treats them as the same item. Write a reference the same way everywhere.
 - Quote a reference with spaces in the shell:
 
 ```sh
-ssh-pass --pass 'op://Private/Core switch/admin/password' admin@switch1.example.net
+nyckel --pass 'op://Private/Core switch/admin/password' admin@switch1.example.net
 ```
 
 ## When 1Password is asked
 
-ssh-pass asks 1Password only when the server asks for the password. That is when 1Password can want your
+nyckel asks 1Password only when the server asks for the password. That is when 1Password can want your
 fingerprint or password.
 
 `explain` and `--dry-run` look only for an executable `op`. A real run also checks the version of `op`
@@ -55,16 +55,16 @@ backend: 1Password
 entry status: not checked (1Password)
 ```
 
-If `op` is missing or too old, ssh-pass stops with exit status 5.
+If `op` is missing or too old, nyckel stops with exit status 5.
 
 ## When the read fails
 
-If the read fails, if you dismiss the question, or if there is no answer within 60 seconds, ssh-pass ends
+If the read fails, if you dismiss the question, or if there is no answer within 60 seconds, nyckel ends
 the connection and prints the reason. It never sends an empty password instead.
 
 ## Limits
 
-- ssh-pass only reads from 1Password. `add`, `set` and `rm` refuse a reference, and `ls` lists only the
-  entries that ssh-pass stores itself.
+- nyckel only reads from 1Password. `add`, `set` and `rm` refuse a reference, and `ls` lists only the
+  entries that nyckel stores itself.
 - While 1Password is authorised, other programs of your user account can read items too. Lock 1Password
   before you leave the machine.

@@ -1,4 +1,4 @@
-//! Config file (BR-25, BR-28, BR-29): location, checked read, schema, entry selection.
+//! Config file (BR-25, BR-28, BR-29, BR-52): location, checked read, schema, entry selection.
 //!
 //! Submodules: `load` (open, file status, size; DN-15), `schema` (UTF-8, TOML, schema with line
 //! numbers), `pattern` (BR-30, FR-171) and `binding_data` (BR-31, BR-34, DN-12).
@@ -14,6 +14,7 @@ mod schema;
 mod tests;
 
 use std::ffi::OsStr;
+use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -22,6 +23,10 @@ use crate::destination::Destination;
 use crate::display;
 use crate::error::{Failure, code};
 
+const DIR: &str = "nyckel";
+/// The directory of the config file under the old name of the project (BR-52).
+const OLD_DIR: &str = "ssh-pass";
+const FILE: &str = "config.toml";
 const MAX_RULES: usize = 1000;
 const MAX_MATCH_LEN: usize = 255;
 
@@ -83,33 +88,67 @@ impl Selection<'_> {
     }
 }
 
-/// BR-25: `$XDG_CONFIG_HOME/ssh-pass/config.toml` if that variable is an absolute path, else
-/// `$HOME/.config/ssh-pass/config.toml` if `HOME` is an absolute path, else no location.
+/// BR-25: `$XDG_CONFIG_HOME/nyckel/config.toml` if that variable is an absolute path, else
+/// `$HOME/.config/nyckel/config.toml` if `HOME` is an absolute path, else no location.
 pub fn location(xdg_config_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     let absolute = |value: &&OsStr| value.as_bytes().starts_with(b"/");
     let base = match xdg_config_home.filter(absolute) {
         Some(xdg) => PathBuf::from(xdg),
         None => Path::new(home.filter(absolute)?).join(".config"),
     };
-    Some(base.join("ssh-pass").join("config.toml"))
+    Some(base.join(DIR).join(FILE))
 }
 
-/// The location for this process's environment.
+/// The location for this process's environment, after the fallback of BR-52.
 pub fn location_from_env() -> Option<PathBuf> {
     location(
         std::env::var_os("XDG_CONFIG_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
     )
+    .map(or_old_location)
+}
+
+/// BR-52: the old config file if it exists and nothing at all is at `new`, else `new`.
+fn or_old_location(new: PathBuf) -> PathBuf {
+    // A link to a missing target, at `new` or at its directory, must not select the old rules.
+    let is_missing =
+        is_not_found(new.symlink_metadata()) && !new.parent().is_some_and(is_dangling_link);
+    if is_missing {
+        existing_old_location(&new).unwrap_or(new)
+    } else {
+        new
+    }
+}
+
+fn is_dangling_link(path: &Path) -> bool {
+    path.is_symlink() && is_not_found(path.metadata())
+}
+
+/// The old config file in the same base directory as `new`, unless it is missing (BR-28 a). A
+/// file whose status cannot be read counts as existing, so that reading it reports the problem.
+fn existing_old_location(new: &Path) -> Option<PathBuf> {
+    let dir = new.parent().filter(|dir| dir.ends_with(DIR))?;
+    let old = dir.with_file_name(OLD_DIR).join(FILE);
+    (!is_not_found(old.metadata())).then_some(old)
+}
+
+fn is_not_found<T>(result: io::Result<T>) -> bool {
+    result.is_err_and(|e| e.kind() == ErrorKind::NotFound)
 }
 
 /// Reads and checks the file at `location` (BR-28). A missing file or no location is an empty
-/// config (BR-28 a); every other problem is exit status 10 (BR-28 g).
+/// config (BR-28 a), except when an old config file exists (BR-52): the path or its directory then
+/// is a link to a missing target. Every other problem is exit status 10 (BR-28 g).
 pub fn load(location: Option<&Path>) -> Result<Config, Failure> {
     let Some(path) = location else {
         return Ok(Config::empty(Source::NoLocation));
     };
     match load::read_file(path).map_err(|reason| file_failure(path, None, &reason))? {
         Some(bytes) => parse(&bytes, path),
+        None if existing_old_location(path).is_some() => {
+            let not_found = io::Error::from_raw_os_error(libc::ENOENT);
+            Err(file_failure(path, None, &load::cannot_read(&not_found)))
+        }
         None => Ok(Config::empty(Source::Missing(path.to_owned()))),
     }
 }

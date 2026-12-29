@@ -96,6 +96,25 @@ impl fmt::Display for EntryName {
     }
 }
 
+/// The service attribute that an entry is stored under. Each backend value sees the entries of
+/// one service only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Service {
+    /// Everything nyckel stores and reads (BR-01).
+    Current,
+    /// Entries stored under the old name of the project; `migrate` copies them (FR-259).
+    Old,
+}
+
+impl Service {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Current => "nyckel",
+            Self::Old => "ssh-pass",
+        }
+    }
+}
+
 /// Whether `write` may replace an existing item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteMode {
@@ -110,7 +129,7 @@ pub struct WriteRequest<'a> {
     /// signal-registered buffer until the write returns (A-18).
     pub secret: &'a [u8],
     pub mode: WriteMode,
-    /// Human-readable item label, `ssh-pass: <entry>` (FR-38).
+    /// Human-readable item label, `nyckel: <entry>` (FR-38).
     pub label: &'a str,
 }
 
@@ -140,14 +159,34 @@ impl fmt::Display for BackendError {
 
 impl std::error::Error for BackendError {}
 
-/// The OS secret store. Only items in the `ssh-pass` namespace are visible (BR-01, FR-42).
+/// What `Backend::delete_single` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deletion {
+    Deleted,
+    /// More than one item has the entry name, so none was deleted.
+    SeveralItems,
+}
+
+/// The OS secret store. Only items of one `Service` are visible (BR-01, FR-42).
 /// Unlocking a locked store is part of each implementation.
 pub trait Backend {
     fn exists(&self, entry: &EntryName) -> Result<bool, BackendError>;
     fn read(&self, entry: &EntryName) -> Result<Secret, BackendError>;
     fn write(&self, request: &WriteRequest<'_>) -> Result<(), BackendError>;
+    /// Deletes every item of the entry.
     fn delete(&self, entry: &EntryName) -> Result<(), BackendError>;
+    /// The entry name of each item, in no given order. A name that several items have is there
+    /// several times.
     fn list(&self) -> Result<Vec<String>, BackendError>;
+
+    /// Deletes the item of the entry, but none when there are several (FR-269).
+    fn delete_single(&self, entry: &EntryName) -> Result<Deletion, BackendError> {
+        let names = self.list()?;
+        if names.iter().filter(|name| *name == entry.as_str()).count() > 1 {
+            return Ok(Deletion::SeveralItems);
+        }
+        self.delete(entry).map(|()| Deletion::Deleted)
+    }
 
     /// Name shown on the `backend:` line of the report (BR-36 item 7).
     #[allow(
@@ -159,31 +198,48 @@ pub trait Backend {
 
 /// Name of the variable that selects the fake backend (test builds only).
 #[cfg(feature = "test-backend")]
-const TEST_BACKEND_VAR: &str = "SSH_PASS_TEST_BACKEND";
+const TEST_BACKEND_VAR: &str = "NYCKEL_TEST_BACKEND";
 
 /// Opens the backend for this process: the fake one when built with `test-backend` and
-/// `SSH_PASS_TEST_BACKEND` names a state file, else the platform's native one.
+/// `NYCKEL_TEST_BACKEND` names a state file, else the platform's native one.
 pub fn open() -> Box<dyn Backend> {
+    open_service(Service::Current)
+}
+
+/// The same store as `open`, showing the entries of the old service.
+pub fn open_old() -> Box<dyn Backend> {
+    open_service(Service::Old)
+}
+
+fn open_service(service: Service) -> Box<dyn Backend> {
     #[cfg(feature = "test-backend")]
     if let Some(state_file) = std::env::var_os(TEST_BACKEND_VAR).filter(|v| !v.is_empty()) {
-        return Box::new(fake::FakeBackend::new(state_file.into()));
+        return Box::new(fake::FakeBackend::new(state_file.into(), service));
     }
-    open_native()
+    open_native(service)
 }
 
 #[cfg(target_os = "macos")]
-fn open_native() -> Box<dyn Backend> {
-    Box::new(macos::Keychain)
+fn open_native(service: Service) -> Box<dyn Backend> {
+    Box::new(macos::Keychain { service })
 }
 
 #[cfg(target_os = "linux")]
-fn open_native() -> Box<dyn Backend> {
-    Box::new(linux::SecretService)
+fn open_native(service: Service) -> Box<dyn Backend> {
+    Box::new(linux::SecretService { service })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Equal names would make `--delete-old` compare an item with itself and delete the only copy.
+    #[test]
+    fn the_old_and_the_current_service_keep_their_names() {
+        assert_eq!(Service::Current.name(), "nyckel");
+        // Joined so that the allow-list (SC-236) still counts one literal old name in this file.
+        assert_eq!(Service::Old.name(), concat!("ssh-", "pass"));
+    }
 
     fn parse(raw: &str) -> Result<EntryName, InvalidEntryName> {
         EntryName::parse(OsStr::new(raw))

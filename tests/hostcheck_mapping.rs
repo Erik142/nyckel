@@ -23,12 +23,12 @@ fn g_invocations(sandbox: &Sandbox) -> usize {
         .count()
 }
 
-/// `ssh-pass t` where fake-ssh's `-G` resolves `t` to admin@good the first time and to
+/// `nyckel t` where fake-ssh's `-G` resolves `t` to admin@good the first time and to
 /// admin@`second` from the second invocation on; the prompt names admin@good either way.
 fn run_mapping(sandbox: &Sandbox, second: &str) -> Output {
     sandbox.write_config(CONFIG);
     let orig = install_orig_askpass(sandbox);
-    let mut cmd = sandbox.ssh_pass(&["t"]);
+    let mut cmd = sandbox.nyckel(&["t"]);
     cmd.env("SSH_ASKPASS", orig)
         .env("FAKE_SSH_PROMPT", "admin@good's password: ")
         .env("FAKE_SSH_G_TABLE", "t\tadmin\tgood")
@@ -52,17 +52,14 @@ fn sc144_the_second_resolution_decides_against_the_rules_up_to_the_matched_one()
         let output = run_mapping(&sandbox, second);
 
         let env = sandbox.record_list("env");
-        assert!(
-            env.contains(&"SSH_PASS_ENTRY=router".to_owned()),
-            "{second}"
-        );
+        assert!(env.contains(&"NYCKEL_ENTRY=router".to_owned()), "{second}");
         assert_eq!(g_invocations(&sandbox), 2, "{second}");
         assert_eq!(text_record(&sandbox, "answer"), answer, "{second}");
         let stderr = stderr_of(&output);
         match not_bound {
             Some(shown) => {
                 let line =
-                    format!("ssh-pass: entry 'router' is not bound to {shown}; prompt delegated");
+                    format!("nyckel: entry 'router' is not bound to {shown}; prompt delegated");
                 assert!(stderr.contains(&line), "{second}: {stderr}");
             }
             None => assert_eq!(stderr, "", "{second}"),
@@ -81,7 +78,7 @@ fn sc144_the_second_resolution_decides_against_the_rules_up_to_the_matched_one()
 fn sc145_a_second_prompt_in_mapping_mode_runs_no_third_ssh_g() {
     let sandbox = Sandbox::new();
     sandbox.catch_all_config("router");
-    let mut cmd = sandbox.ssh_pass(&["admin@h"]);
+    let mut cmd = sandbox.nyckel(&["admin@h"]);
     cmd.env(
         "FAKE_SSH_PROMPTS",
         "admin@h's password: \nadmin@h's password: ",
@@ -102,13 +99,13 @@ fn sc145_a_second_prompt_in_mapping_mode_runs_no_third_ssh_g() {
     assert_eq!(sandbox.fake_store().count("read", "router"), 1);
 }
 
-/// `ssh-pass [-v] t` with the rule `admin@10.0.0.*` (a `*` not followed by `.`, so `explain`,
+/// `nyckel [-v] t` with the rule `admin@10.0.0.*` (a `*` not followed by `.`, so `explain`,
 /// `--dry-run` and `-v` warn about it): fake-ssh resolves `t` to admin@10.0.0.7 and asks for
 /// that user's password, so the askpass run matches the rule and delivers the secret.
 fn run_wildcard_rule(sandbox: &Sandbox, args: &[&str]) -> Output {
     sandbox.write_config("[[host]]\nmatch = \"admin@10.0.0.*\"\nentry = \"router\"\n");
     let orig = install_orig_askpass(sandbox);
-    let mut cmd = sandbox.ssh_pass(args);
+    let mut cmd = sandbox.nyckel(args);
     cmd.env("SSH_ASKPASS", orig)
         .env("FAKE_SSH_PROMPT", "admin@10.0.0.7's password: ")
         .env("FAKE_SSH_G_TABLE", "t\tadmin\t10.0.0.7");
@@ -158,7 +155,7 @@ fn sc148_the_askpass_run_prints_no_warning() {
 }
 
 // SC-148 with -v: FR-172 makes the wrapper's pre-flight write the warning once, as a debug
-// line (row "ssh-pass -v t"); the askpass run that answers the prompt adds no second one
+// line (row "nyckel -v t"); the askpass run that answers the prompt adds no second one
 #[test]
 fn sc148_with_v_the_askpass_run_adds_no_warning_to_the_one_preflight_debug_line() {
     let args = ["-v", "t"];
@@ -168,7 +165,7 @@ fn sc148_with_v_the_askpass_run_adds_no_warning_to_the_one_preflight_debug_line(
 
     assert_eq!(
         warning_lines(&sandbox, &output),
-        [format!("ssh-pass: debug: {WARNING}")]
+        [format!("nyckel: debug: {WARNING}")]
     );
     assert_password_delivered(&sandbox, &args);
 }

@@ -247,7 +247,7 @@ fn delegate_prompt(
     out: &mut File,
     log: Log<'_>,
 ) -> Result<(), Failure> {
-    let orig_askpass = std::env::var_os("SSH_PASS_ORIG_ASKPASS");
+    let orig_askpass = std::env::var_os("NYCKEL_ORIG_ASKPASS");
     let request = Request {
         prompt,
         hint,
@@ -334,7 +334,7 @@ fn decide(class: PromptClass, check: &HostCheck<'_>, entry: &OsStr) -> Decision 
 
 /// The stderr line of FR-145 or FR-146; a closed stderr changes nothing.
 fn write_notice(line: &str) {
-    drop(writeln!(io::stderr(), "ssh-pass: {line}"));
+    drop(writeln!(io::stderr(), "nyckel: {line}"));
 }
 
 fn prompt_line(class: PromptClass, prompt: &OsStr) -> String {
@@ -359,11 +359,11 @@ pub fn run(entry: &OsStr, prompt: &OsStr, backend: &dyn Backend) -> Result<(), F
     let records = RecordStore::from_env();
     // Every run, delegated or not (BR-10 d).
     records.purge_stale();
-    let debug = DebugLog::new(std::env::var_os("SSH_PASS_VERBOSE").is_some_and(|v| v == "1"));
+    let debug = DebugLog::new(std::env::var_os("NYCKEL_VERBOSE").is_some_and(|v| v == "1"));
     let log = |text: &str| debug.line(text);
     let class = classify(prompt, hint);
     log(&prompt_line(class, prompt));
-    let binding_data = std::env::var_os("SSH_PASS_BINDING");
+    let binding_data = std::env::var_os("NYCKEL_BINDING");
     let check = HostCheck {
         target: &Live,
         records: &records,

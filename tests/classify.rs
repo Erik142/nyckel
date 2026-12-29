@@ -113,7 +113,7 @@ fn answer_for(case: &Case) -> String {
         Some(hint) => format!("{}\t{hint}", case.prompt),
         None => case.prompt.clone(),
     };
-    let mut cmd = sandbox.ssh_pass(&["--pass", "router", "admin@10.0.0.1"]);
+    let mut cmd = sandbox.nyckel(&["--pass", "router", "admin@10.0.0.1"]);
     cmd.env("FAKE_SSH_PROMPTS", line)
         .env("SSH_ASKPASS", sandbox.bin_dir().join("orig-askpass"));
     sandbox.run(&mut cmd);

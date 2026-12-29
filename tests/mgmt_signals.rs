@@ -8,13 +8,13 @@ mod common;
 use std::process::Command;
 
 use common::pty::{Pty, WAIT};
-use common::{Sandbox, ssh_pass_exe};
+use common::{Sandbox, nyckel_exe};
 
 const CTRL_C: &str = "\x03";
 
-/// Starts `ssh-pass <verb> sw1` on a terminal with a prepared store, at its first prompt.
+/// Starts `nyckel <verb> sw1` on a terminal with a prepared store, at its first prompt.
 fn at_first_prompt(sandbox: &Sandbox, verb: &str) -> Pty {
-    at_first_prompt_of(sandbox, &mut sandbox.ssh_pass(&[verb, "sw1"]))
+    at_first_prompt_of(sandbox, &mut sandbox.nyckel(&[verb, "sw1"]))
 }
 
 fn at_first_prompt_of(sandbox: &Sandbox, cmd: &mut Command) -> Pty {
@@ -44,7 +44,7 @@ fn ctrl_c_at_the_first_prompt_exits_130_with_echo_restored() {
 
     let code = pty.wait_exit(WAIT).expect("process exits").code();
     assert_eq!(code, Some(130), "{:?}", pty.output());
-    assert!(pty.output().contains("ssh-pass: "), "{:?}", pty.output());
+    assert!(pty.output().contains("nyckel: "), "{:?}", pty.output());
     assert!(pty.echo_enabled(), "echo must be restored");
     assert_nothing_stored(&sandbox);
 }
@@ -74,33 +74,33 @@ fn signal_at_the_second_prompt(verb: &str, signal: i32, expected_code: i32, noti
 // SC-89
 #[test]
 fn sigterm_at_the_second_prompt_exits_143() {
-    signal_at_the_second_prompt("set", libc::SIGTERM, 143, "ssh-pass: terminated by SIGTERM");
+    signal_at_the_second_prompt("set", libc::SIGTERM, 143, "nyckel: terminated by SIGTERM");
 }
 
 // SC-89
 #[test]
 fn sighup_at_the_second_prompt_exits_129() {
-    signal_at_the_second_prompt("set", libc::SIGHUP, 129, "ssh-pass: terminated by SIGHUP");
+    signal_at_the_second_prompt("set", libc::SIGHUP, 129, "nyckel: terminated by SIGHUP");
 }
 
 // SC-89
 #[test]
 fn sigint_at_the_second_prompt_exits_130() {
-    signal_at_the_second_prompt("set", libc::SIGINT, 130, "ssh-pass: interrupted by SIGINT");
+    signal_at_the_second_prompt("set", libc::SIGINT, 130, "nyckel: interrupted by SIGINT");
 }
 
 // SC-89
 #[test]
 fn sigquit_at_the_second_prompt_exits_131() {
-    signal_at_the_second_prompt("set", libc::SIGQUIT, 131, "ssh-pass: terminated by SIGQUIT");
+    signal_at_the_second_prompt("set", libc::SIGQUIT, 131, "nyckel: terminated by SIGQUIT");
 }
 
 #[test]
 fn add_handles_a_signal_at_the_second_prompt_like_set() {
-    signal_at_the_second_prompt("add", libc::SIGTERM, 143, "ssh-pass: terminated by SIGTERM");
+    signal_at_the_second_prompt("add", libc::SIGTERM, 143, "nyckel: terminated by SIGTERM");
 }
 
-// SC-95: a shell that ignores SIGHUP before it execs `ssh-pass`, as `nohup` does. The ignored
+// SC-95: a shell that ignores SIGHUP before it execs `nyckel`, as `nohup` does. The ignored
 // disposition survives the exec; the harness resets inherited ones only before this shell.
 #[test]
 fn sighup_ignored_at_start_stays_ignored_and_the_secret_is_stored() {
@@ -109,7 +109,7 @@ fn sighup_ignored_at_start_stays_ignored_and_the_secret_is_stored() {
     cmd.args([
         "-c",
         "trap '' HUP; exec \"$0\" \"$@\"",
-        ssh_pass_exe(),
+        nyckel_exe(),
         "set",
         "sw1",
     ]);

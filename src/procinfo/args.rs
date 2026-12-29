@@ -21,7 +21,7 @@ pub(super) const MAX_ARGS_BYTES: usize = 4 * 1024 * 1024;
 pub enum ArgsError {
     /// The query failed or returned data that does not parse.
     Read(String),
-    /// After the read, the parent of ssh-pass is no longer the process that was read.
+    /// After the read, the parent of nyckel is no longer the process that was read.
     Gone,
 }
 
@@ -68,7 +68,7 @@ fn decode(raw: io::Result<Vec<u8>>, parse: Parser) -> Result<Vec<OsString>, Args
     parse(&bytes).map_err(|cause| ArgsError::Read(cause.to_owned()))
 }
 
-/// A parent that changed means R exited and ssh-pass was re-parented, so the data may be stale.
+/// A parent that changed means R exited and nyckel was re-parented, so the data may be stale.
 fn check_parent(pid: Pid, parent_after: Pid) -> Result<(), ArgsError> {
     if parent_after == pid {
         Ok(())

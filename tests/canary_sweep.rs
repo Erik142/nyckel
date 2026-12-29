@@ -3,11 +3,11 @@
 //!
 //! Every test that uses `tests/common` already runs the canary guard when its sandbox is
 //! dropped. This file adds the two things a per-test guard cannot say:
-//! - a table of scenarios over every way ssh-pass runs (release, abort, delegation, pre-flight
+//! - a table of scenarios over every way nyckel runs (release, abort, delegation, pre-flight
 //!   failures, every management command), checked for the canary on stdout and stderr and in
 //!   the files left behind, with a positive control that the release scenarios really carry it
 //!   on the askpass pipe;
-//! - a check that no test file runs ssh-pass outside the guard.
+//! - a check that no test file runs nyckel outside the guard.
 #![cfg(feature = "test-backend")]
 
 mod common;
@@ -37,10 +37,7 @@ struct Case {
 }
 
 fn managed(sandbox: &Sandbox, args: &[&str], stdin: &str) -> Vec<Output> {
-    vec![run_with_stdin(
-        &mut sandbox.ssh_pass(args),
-        stdin.as_bytes(),
-    )]
+    vec![run_with_stdin(&mut sandbox.nyckel(args), stdin.as_bytes())]
 }
 
 fn plain_release(sandbox: &Sandbox) -> Vec<Output> {
@@ -53,10 +50,10 @@ fn generic_release(sandbox: &Sandbox) -> Vec<Output> {
 }
 
 /// `-v` writes debug lines about every decision (BR-35, FR-163, FR-174): none may carry the
-/// secret (SC-66, `-v` row). The wrapper's `-v` reaches askpass as `SSH_PASS_VERBOSE=1`.
+/// secret (SC-66, `-v` row). The wrapper's `-v` reaches askpass as `NYCKEL_VERBOSE=1`.
 fn plain_release_verbose(sandbox: &Sandbox) -> Vec<Output> {
     let orig = install_orig_askpass(sandbox);
-    let mut cmd = sandbox.ssh_pass(&["-v", "--pass", "router", "admin@10.0.0.1"]);
+    let mut cmd = sandbox.nyckel(&["-v", "--pass", "router", "admin@10.0.0.1"]);
     cmd.env("FAKE_SSH_PROMPTS", PASSWORD_PROMPT)
         .env("SSH_ASKPASS", orig);
     vec![sandbox.run(&mut cmd)]
@@ -66,7 +63,7 @@ fn generic_release_verbose(sandbox: &Sandbox) -> Vec<Output> {
     let orig = install_orig_askpass(sandbox);
     sandbox.catch_all_config("router");
     let args = ["-v", "--pass", "router", "--", "scp", "a", "b"];
-    let mut cmd = sandbox.ssh_pass(&args);
+    let mut cmd = sandbox.nyckel(&args);
     cmd.env("FAKE_SSH_PROMPTS", PASSWORD_PROMPT)
         .env("SSH_ASKPASS", orig);
     vec![sandbox.run(&mut cmd)]
@@ -75,7 +72,7 @@ fn generic_release_verbose(sandbox: &Sandbox) -> Vec<Output> {
 fn second_prompt_abort_verbose(sandbox: &Sandbox) -> Vec<Output> {
     let prompts = format!("(admin@10.0.0.1) Password: \n{PASSWORD_PROMPT}");
     let mut cmd = self_bound(sandbox, "ssh", &prompts);
-    cmd.env("SSH_PASS_VERBOSE", "1");
+    cmd.env("NYCKEL_VERBOSE", "1");
     vec![sandbox.run(&mut cmd)]
 }
 
@@ -90,7 +87,7 @@ fn delegated_unbound_destination_verbose(sandbox: &Sandbox) -> Vec<Output> {
         "ssh-runner",
         "admin@10.0.0.1",
     ];
-    let mut cmd = sandbox.ssh_pass(&args);
+    let mut cmd = sandbox.nyckel(&args);
     cmd.env("FAKE_SSH_PROMPTS", PASSWORD_PROMPT)
         .env("SSH_ASKPASS", orig);
     vec![sandbox.run(&mut cmd)]
@@ -107,7 +104,7 @@ fn delegated_other_prompt(sandbox: &Sandbox) -> Vec<Output> {
 }
 
 fn unbound_requester(sandbox: &Sandbox) -> Vec<Output> {
-    let mut cmd = sandbox.ssh_pass(&[PASSWORD_PROMPT]);
+    let mut cmd = sandbox.nyckel(&[PASSWORD_PROMPT]);
     askpass_env(sandbox, &mut cmd, "");
     vec![sandbox.run(&mut cmd)]
 }
@@ -148,9 +145,37 @@ fn secret_given_as_an_argument(sandbox: &Sandbox) -> Vec<Output> {
     managed(sandbox, &["set", "sw1", CANARY], "")
 }
 
+/// The canary is every old secret: one that is copied, one whose read is denied, one that is too
+/// long, and with `--delete-old` one that is deleted, one that differs and one of two items.
+fn migrate_with_the_canary_in_the_old_entries(sandbox: &Sandbox) -> Vec<Output> {
+    let store = sandbox.fake_store();
+    let old = store.configure().without_router().old_entry("sw1", CANARY);
+    old.save();
+    let copied = managed(sandbox, &["migrate"], "").remove(0);
+    assert_eq!(store.secret_of("sw1").as_deref(), Some(CANARY));
+    let again = managed(sandbox, &["migrate"], "").remove(0);
+    let failing = store.configure().without_router();
+    failing
+        .old_entry("sw2", CANARY)
+        .old_entry("sw3", &CANARY.repeat(80))
+        .fault("old-read", "sw2", "denied")
+        .save();
+    let failed = managed(sandbox, &["migrate"], "").remove(0);
+    let deleting = store.configure().without_router().entry("sw2", "other");
+    deleting
+        .old_entry("sw1", CANARY)
+        .old_entry("sw2", CANARY)
+        .old_entry("sw3", CANARY)
+        .old_entry("sw3", CANARY)
+        .save();
+    let deleted = managed(sandbox, &["migrate", "--delete-old"], "").remove(0);
+    assert_eq!(store.old_entries().len(), 3, "only sw1 is deleted");
+    vec![copied, again, failed, deleted]
+}
+
 const ABORTED: i32 = -libc::SIGTERM;
 
-const CASES: [Case; 14] = [
+const CASES: [Case; 15] = [
     Case {
         name: "plain wrapper release",
         releases: true,
@@ -228,6 +253,12 @@ const CASES: [Case; 14] = [
         releases: false,
         ends: &[0, 7, 0, 0, 0],
         run: management_commands_with_the_canary_as_input,
+    },
+    Case {
+        name: "migrate with the canary in the old entries",
+        releases: false,
+        ends: &[0, 0, 1, 1],
+        run: migrate_with_the_canary_in_the_old_entries,
     },
     Case {
         name: "secret passed as an argument",
@@ -312,12 +343,12 @@ fn the_scan_sees_the_state_file_and_ignores_it() {
     assert_eq!(sandbox.canary_findings(), Vec::<String>::new());
 }
 
-/// Test files that run ssh-pass against the real OS store, not the fake one: there is no
-/// canary in them to leak, and they carry their own guard (`SSH_PASS_NATIVE_TESTS`).
+/// Test files that run nyckel against the real OS store, not the fake one: there is no
+/// canary in them to leak, and they carry their own guard (`NYCKEL_NATIVE_TESTS`).
 const NATIVE: [&str; 2] = ["native_keychain.rs", "native_secret_service.rs"];
 
 #[test]
-fn every_test_file_that_runs_ssh_pass_is_under_the_canary_guard() {
+fn every_test_file_that_runs_nyckel_is_under_the_canary_guard() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     let mut unguarded = Vec::new();
     for entry in fs::read_dir(&dir).expect("tests directory").flatten() {
@@ -326,7 +357,7 @@ fn every_test_file_that_runs_ssh_pass_is_under_the_canary_guard() {
             continue;
         }
         let source = fs::read_to_string(entry.path()).expect("read test source");
-        let runs_ssh_pass = ["ssh_pass_exe", "CARGO_BIN_EXE_ssh-pass", ".ssh_pass("]
+        let runs_nyckel = ["nyckel_exe", "CARGO_BIN_EXE_nyckel", ".nyckel("]
             .iter()
             .any(|way| source.contains(way));
         let code: String = source
@@ -335,7 +366,7 @@ fn every_test_file_that_runs_ssh_pass_is_under_the_canary_guard() {
             .collect::<Vec<_>>()
             .join("\n");
         let guarded = code.contains("Sandbox::new(") || code.contains("canary::assert_clean(");
-        if runs_ssh_pass && !guarded {
+        if runs_nyckel && !guarded {
             unguarded.push(name);
         }
     }

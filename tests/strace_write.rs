@@ -12,7 +12,7 @@ mod support;
 
 use std::fs;
 
-use common::{Sandbox, ssh_pass_exe};
+use common::{Sandbox, nyckel_exe};
 use support::{PASSWORD_PROMPT, install_orig_askpass};
 
 #[test]
@@ -31,7 +31,7 @@ fn secret_and_lf_are_one_write_of_1024_bytes() {
     let mut cmd = sandbox.command("strace");
     cmd.args(["-ff", "-qq", "-e", "trace=write", "-s", "0", "-o"])
         .arg(traces.path().join("strace"))
-        .arg(ssh_pass_exe())
+        .arg(nyckel_exe())
         .args(["--pass", "long", "admin@10.0.0.1"])
         .env("FAKE_SSH_PROMPTS", PASSWORD_PROMPT)
         .env("SSH_ASKPASS", orig);
@@ -49,7 +49,7 @@ fn secret_and_lf_are_one_write_of_1024_bytes() {
 
 /// True for a trace line `write(<fd>, <buffer>, 1024) = 1024`: the whole 1023-byte secret plus LF
 /// written to any descriptor in one call. strace pads the result to a column, and shows the buffer
-/// as an address when it may not read the memory of the process (ssh-pass forbids that).
+/// as an address when it may not read the memory of the process (nyckel forbids that).
 fn is_full_line_write(line: &str) -> bool {
     let words: Vec<&str> = line.split_whitespace().collect();
     let [call, _buffer, "1024)", "=", "1024"] = words[..] else {

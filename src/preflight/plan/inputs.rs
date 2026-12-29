@@ -4,6 +4,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+use crate::backend::{self, Backend};
 use crate::binding;
 use crate::config;
 use crate::destination::{self, Destination};
@@ -12,7 +13,7 @@ use crate::preflight::{SshCheck, check_ssh};
 use crate::procinfo::Pid;
 
 /// What the pre-flight reads from the process environment: `PATH` (BR-14 step 2) and the config
-/// file location (BR-25).
+/// file location (BR-25, BR-52).
 pub(super) struct Env {
     pub(super) path: Option<OsString>,
     pub(super) config_location: Option<PathBuf>,
@@ -27,8 +28,8 @@ impl Env {
     }
 }
 
-/// The two `ssh` runs of the pre-flight and its look at the process table (IO boundary: tests
-/// answer without spawning `ssh`).
+/// The two `ssh` runs of the pre-flight, its look at the process table and the old secret store
+/// (IO boundary: tests answer without spawning `ssh` or reaching a real store).
 pub(super) trait Probe {
     /// Step 2 of BR-14: finds `ssh` in `path_var` and checks its version.
     fn check_ssh(&self, path_var: Option<&OsStr>) -> Result<SshCheck, Failure>;
@@ -37,6 +38,8 @@ pub(super) trait Probe {
     fn resolve(&self, ssh: &Path, args: &[OsString]) -> Result<Option<Destination>, Failure>;
     /// BR-50: the wrapper that this process is a command of, if any.
     fn outer_wrapper(&self) -> Option<Pid>;
+    /// The store of the old service, asked only about a missing entry (FR-258).
+    fn old_store(&self) -> Box<dyn Backend>;
 }
 
 /// The real `ssh`.
@@ -53,5 +56,9 @@ impl Probe for Live {
 
     fn outer_wrapper(&self) -> Option<Pid> {
         binding::outer_wrapper()
+    }
+
+    fn old_store(&self) -> Box<dyn Backend> {
+        backend::open_old()
     }
 }

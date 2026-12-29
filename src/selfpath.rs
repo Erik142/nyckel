@@ -1,4 +1,4 @@
-//! Does a path value name the running ssh-pass executable (BR-17)? Used to refuse chaining to
+//! Does a path value name the running nyckel executable (BR-17)? Used to refuse chaining to
 //! ourselves as the original askpass (E-32).
 
 use std::ffi::OsStr;
@@ -113,7 +113,7 @@ mod tests {
     #[test]
     fn unresolvable_value_does_not_resolve_to_self() {
         let path_var = own_dir_as_path_var();
-        assert!(!resolves_to_self(OsStr::new("/nonexistent/ssh-pass-test")));
+        assert!(!resolves_to_self(OsStr::new("/nonexistent/nyckel-test")));
         assert!(!is_self(OsStr::new("no-such-program-xyz"), Some(&path_var)));
         assert!(!is_self(&own_name(), None));
     }

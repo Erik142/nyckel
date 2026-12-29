@@ -60,7 +60,7 @@ fn directory_prefers_an_absolute_xdg_runtime_dir() {
         Path::new("/tmp"),
     );
 
-    assert_eq!(dir, Path::new("/run/user/7/ssh-pass"));
+    assert_eq!(dir, Path::new("/run/user/7/nyckel"));
 }
 
 #[test]
@@ -75,10 +75,10 @@ fn directory_falls_back_to_tmpdir_then_the_system_temp_dir_with_the_uid() {
     let system = record_dir(None, Some(OsStr::new("rel")), 501, Path::new("/tmp"));
     let empty = record_dir(Some(OsStr::new("")), None, 501, Path::new("/tmp"));
 
-    assert_eq!(tmpdir, Path::new("/var/tmp/ssh-pass-501"));
-    assert_eq!(relative_xdg, Path::new("/var/tmp/ssh-pass-501"));
-    assert_eq!(system, Path::new("/tmp/ssh-pass-501"));
-    assert_eq!(empty, Path::new("/tmp/ssh-pass-501"));
+    assert_eq!(tmpdir, Path::new("/var/tmp/nyckel-501"));
+    assert_eq!(relative_xdg, Path::new("/var/tmp/nyckel-501"));
+    assert_eq!(system, Path::new("/tmp/nyckel-501"));
+    assert_eq!(empty, Path::new("/tmp/nyckel-501"));
 }
 
 #[test]
