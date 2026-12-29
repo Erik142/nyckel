@@ -12,9 +12,9 @@ The password comes from the macOS Keychain, the Linux Secret Service or 1Passwor
 [Getting started](https://github.com/Erik142/ssh-pass/blob/main/docs/getting-started.md) ·
 [Configuration](https://github.com/Erik142/ssh-pass/blob/main/docs/configuration.md) ·
 [Usage](https://github.com/Erik142/ssh-pass/blob/main/docs/usage.md) ·
-[All documentation](https://github.com/Erik142/ssh-pass/blob/main/docs/SUMMARY.md)
+[Documentation site](https://erik142.github.io/ssh-pass/)
 
-<img src="docs/images/demo.svg" width="820" alt="A terminal: ssh-pass add stores a password, ssh-pass explain shows which rule applies, and ssh logs in without a prompt">
+<img src="https://raw.githubusercontent.com/Erik142/ssh-pass/main/docs/images/demo.svg" width="820" alt="A terminal: ssh-pass add stores a password, ssh-pass explain shows which rule applies, and ssh logs in without a prompt">
 
 </div>
 
@@ -76,6 +76,8 @@ eval "$(ssh-pass --eval zsh)"      # zsh:  ~/.zshrc
 ```
 
 ## Documentation
+
+Read it at **[erik142.github.io/ssh-pass](https://erik142.github.io/ssh-pass/)**, with search, or page by page on GitHub:
 
 | Page | Contents |
 |---|---|
