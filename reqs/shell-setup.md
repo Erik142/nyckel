@@ -15,7 +15,7 @@ Mapping mode covers `ssh` only through a shell function that the operator writes
 - FR-250 [Must]: `--eval` shall be a reserved word (BR-12), so `ssh-pass --eval` is never read as a prompt.
 - FR-251 [Should]: The usage text (FR-04) shall name the form `ssh-pass --eval <fish|bash|zsh> [--no-git]`.
 - FR-252 [Must]: When a mapping-mode invocation (bare or proxy form) is a command of a wrapper (BR-50), ssh-pass shall pass through (BR-40).
-- FR-253 [Should]: The README shall contain a section "Shell setup" with the points of "README" below.
+- FR-253 [Should]: The user documentation (`docs/shell-setup.md`; the README until 2026-12-29) shall contain a page "Shell setup" with the points of "Documentation" below.
 
 BR-49: the shell code. Each output is exactly the block below, with a final LF. `--no-git` leaves out every line from `if ... GIT_SSH_COMMAND` to the end. No symlink and no wrapper script is made.
 
@@ -49,7 +49,7 @@ BR-50: command of a wrapper. A mapping-mode invocation is one when (a) `SSH_PASS
 
 Why BR-50: without it, `git` or `rsync` under `ssh-pass --pass X -- ...` starts `ssh-pass --ssh`, which selects an entry again. It then releases the `default` entry to any host without a rule, with no host check, or entry Y to a host that a rule gives to Y. Plain `ssh` there releases neither. With BR-50 the `ssh` stays under the outer binding, as before (E-70). An `ssh-pass --ssh` that another `ssh` starts (`ProxyCommand`) keeps its own entry.
 
-README (content, not exact text):
+Documentation (content, not exact text):
 1. The setup line for fish, bash and zsh, and `--no-git`.
 2. `GIT_SSH_COMMAND` overrides `core.sshCommand` of git config. To keep that setting, use `--no-git`.
 3. Variables that are already set are kept. An existing bash or zsh alias still wins when the name is typed. In fish the new function replaces it.
@@ -77,7 +77,7 @@ Tests are in `tests/shell_setup.rs` unless named. "Stub" means a recording progr
 - SC-230 `ssh_pass_started_by_ssh_still_selects_its_own_entry` (BR-50 c): Given plain, mapping and generic outer wrappers in turn, When fake-ssh starts `ssh-pass --ssh jump@j` as its proxy, Then the inner `ssh` gets the entry of the rule for `jump@j`.
 - SC-231 `stale_wrapper_variables_do_not_change_mapping_mode` (BR-50 b): Given wrapper variables that name a gone process, or another start time, When `ssh-pass --ssh h` runs, Then entry selection is as without them.
 - SC-232 `dry_run_and_explain_under_a_generic_wrapper_report_pass_through` (BR-50): Given `ssh-pass --pass router -- ssh-runner --exe <ssh-pass> --dry-run h`, and the same with `explain`, Then the report shows `rule: none (pass-through)` and no `ssh -G` runs.
-- SC-233 README (inspection, FR-253): points 1 to 5 are present.
+- SC-233 Documentation (`docs/shell-setup.md`; inspection, FR-253): points 1 to 5 are present.
 - SC-234 Completions (manual, recorded in the pull request): in interactive fish, bash and zsh with their usual completions, after the setup line, `ssh <Tab>`, `scp <host>:<Tab>` and `sftp <host><Tab>` offer what they offered before, and no password dialog appears.
 - SC-235 Real tools (manual, recorded in the pull request): after the setup line, `scp`, `sftp`, `rsync`, `git ls-remote` and `git` with a port in the URL reach a password host with no password typed.
 

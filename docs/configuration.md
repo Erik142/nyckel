@@ -1,0 +1,116 @@
+# Configuration
+
+ssh-pass reads one TOML file. It maps hosts to entry names and never holds a password.
+
+## Location
+
+`$XDG_CONFIG_HOME/ssh-pass/config.toml` if `XDG_CONFIG_HOME` is an absolute path, else
+`~/.config/ssh-pass/config.toml`. This is the same on macOS and Linux.
+
+Without a file, ssh-pass has no rules, and `ssh-pass user@host` behaves like `ssh user@host`.
+
+The file must be a regular file (a symbolic link to one is fine) that belongs to you or root, that
+group and others cannot write, and that is at most 64 KiB large. Otherwise ssh-pass stops with
+[exit status](command-line.md#exit-status) 10.
+
+## Example
+
+[config.example.toml](config.example.toml) is a complete file with comments. In short:
+
+```toml
+[[host]]
+match = "admin@core.switch.example.net"
+entry = "network/core-switch"
+
+[[host]]
+match = "admin@*.switch.example.net"
+entry = "network/switches"
+
+[[host]]
+match = "root@10.0.5.0/24"
+entry = "lab/boards"
+```
+
+## Keys
+
+| Key | Required | Meaning |
+|---|---|---|
+| `[[host]]` | no | One rule. At most 1000. |
+| `match` in `[[host]]` | yes | Which destinations the rule covers: a [pattern](#patterns) or an [address range](#address-ranges), 1 to 255 bytes |
+| `entry` in `[[host]]` | yes | The entry with the password: an [entry name](usage.md#store-passwords) or a [1Password reference](1password.md) |
+| `default` | no | The entry for hosts that no rule matches. See [below](#the-default-entry). |
+
+Any other key is an error, so a typing mistake cannot switch a rule off without notice.
+
+## Which rule applies
+
+ssh-pass compares `match` with the `user@hostname` that `ssh -G` prints for your arguments. That is the
+result **after** your OpenSSH configuration: with `HostName 192.0.2.10` in the `Host` block of `nas`,
+`ssh-pass nas` is compared as `192.0.2.10`, not as `nas`.
+
+The first rule that matches wins, from top to bottom. Put exact hosts above patterns.
+
+`ssh-pass explain <ssh arguments>` prints the destination, the rule with its line number, and the
+entry.
+
+## Patterns
+
+`match` is `<user>@<host>`, or only `<host>` for every user.
+
+- `*` stands for any number of characters, also none. `?` stands for exactly one.
+- The user is compared with letter case, the host without.
+- The pattern must cover the whole name.
+
+| `match` | Covers | Does not cover |
+|---|---|---|
+| `admin@switch1.example.net` | that user on that host | `root@switch1.example.net` |
+| `switch1.example.net` | every user on that host | |
+| `root@*.lab.example` | `root` on every host below `lab.example` | `lab.example` itself |
+| `*` | everything that no earlier rule matches | |
+
+> [!WARNING]
+> A `*` that no `.` follows also matches other domains: `10.0.0.*` matches `10.0.0.1.attacker.example`,
+> and `*corp.example` matches `evilcorp.example`. Write `*.corp.example`, and use an address range for
+> addresses. `explain` and `-v` print a warning for such a rule.
+
+## Address ranges
+
+A host part with a `/` is an address range: `root@10.0.5.0/24` or `2001:db8:5::/48`.
+
+- A range matches only numeric addresses that `ssh -G` prints, never a name.
+- The address must be the first of its range. `10.0.5.7/24` is an error; write `10.0.5.0/24`.
+- IPv4 numbers have no leading zeros, and IPv6 addresses have no brackets and no zone.
+- **A range that does not match is not a deny.** The destination goes on to the later rules, then to
+  `default`, then to plain `ssh`. Some forms look like addresses but count as names: an address with a
+  zone (`fe80::1%en0`) and one with a dot at the end (`10.0.5.7.`). Put a `*` rule after a range only
+  if you want it to apply to those too.
+- An IPv6 range also matches IPv6 forms that contain an IPv4 address. `::/0` and `::ffff:0:0/96` match
+  `::ffff:192.0.2.1`, which `ssh` can reach over IPv4. The NAT64 range `64:ff9b::/96` and 6to4 behave
+  the same way. An IPv4 range never matches these forms. Write IPv4 ranges for IPv4 devices.
+
+[Devices with changing addresses](changing-addresses.md) shows how to use a range safely.
+
+## The default entry
+
+```toml
+default = "lab/shared"
+```
+
+`default` must stand above the first `[[host]]`. Below it, TOML reads it as a key of that rule, and
+ssh-pass reports `unknown key`.
+
+> [!CAUTION]
+> With a `default`, ssh-pass answers the password prompt of **every** server that no rule matches, and
+> without the host check. With the [shell setup](shell-setup.md) this includes hosts that `git` takes
+> from a submodule URL. Leave it out unless you need it. Generic mode does not use it.
+
+## Errors
+
+A file with a mistake stops ssh-pass before it connects. The message has the file, the line and the
+reason; it has no line when ssh-pass refuses the whole file. Only `ssh-pass --pass <entry> user@host` does not read the file.
+
+```text
+ssh-pass: /home/you/.config/ssh-pass/config.toml:2: 'match' has host bits set beyond the prefix length
+```
+
+[Troubleshooting](troubleshooting.md#the-configuration-file) lists the reasons.

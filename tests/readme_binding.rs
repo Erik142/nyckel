@@ -1,5 +1,6 @@
-//! README check (SC-153, FR-165, BR-37): the README holds the two sections of BR-37 (2.1)
-//! word for word, and no longer holds the v0.1 section "trusted commands only".
+//! Documentation check (SC-153, FR-165, BR-37): `docs/usage.md` holds the two sections of BR-37
+//! (2.1) word for word, and neither it nor the README holds the v0.1 section "trusted commands
+//! only". The README links to the page.
 
 /// BR-37 of REQS.md, copied verbatim; change it only together with the spec.
 const BR_37_SECTION: &str = r#"## Mapping mode (`ssh-pass user@host`)
@@ -61,30 +62,41 @@ your user account: they can change the configuration or start `ssh` with ssh-pas
 
 const OLD_HEADING: &str = "Generic mode (`--`): trusted commands only";
 
-fn readme() -> String {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/README.md");
+fn document(name: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
     std::fs::read_to_string(path)
-        .expect("README.md is readable")
+        .unwrap_or_else(|e| panic!("{name}: {e}"))
         .replace("\r\n", "\n")
 }
 
+fn usage() -> String {
+    document("docs/usage.md")
+}
+
 #[test]
-fn readme_contains_the_br_37_section_exactly() {
-    let readme = readme();
+fn usage_page_contains_the_br_37_section_exactly() {
+    let usage = usage();
 
     assert!(
-        readme.contains(BR_37_SECTION),
-        "README.md does not contain the text of BR-37 verbatim"
+        usage.contains(BR_37_SECTION),
+        "docs/usage.md does not contain the text of BR-37 verbatim"
     );
 }
 
 #[test]
-fn br_37_section_is_a_whole_section_of_the_readme() {
-    let readme = readme();
+fn readme_links_to_the_page_with_the_br_37_section() {
+    let link = "](https://github.com/Erik142/ssh-pass/blob/main/docs/usage.md)";
 
-    let start = readme.find(BR_37_SECTION).expect("section present");
-    let before = &readme[..start];
-    let after = &readme[start + BR_37_SECTION.len()..];
+    assert!(document("README.md").contains(link));
+}
+
+#[test]
+fn br_37_section_is_a_whole_section_of_the_usage_page() {
+    let usage = usage();
+
+    let start = usage.find(BR_37_SECTION).expect("section present");
+    let before = &usage[..start];
+    let after = &usage[start + BR_37_SECTION.len()..];
 
     assert!(
         before.is_empty() || before.ends_with("\n\n"),
@@ -97,16 +109,21 @@ fn br_37_section_is_a_whole_section_of_the_readme() {
 }
 
 #[test]
-fn readme_has_no_trusted_commands_only_heading_and_no_v0_2_promise() {
-    let readme = readme();
+fn no_trusted_commands_only_heading_and_no_v0_2_promise() {
+    for name in ["README.md", "docs/usage.md"] {
+        let text = document(name);
 
-    assert!(
-        !readme
-            .lines()
-            .any(|l| l.starts_with('#') && l.contains(OLD_HEADING)),
-        "the v0.1 heading is still there"
-    );
-    assert!(!readme.contains("Binding the entry to a host is planned for v0.2"));
+        assert!(
+            !text
+                .lines()
+                .any(|l| l.starts_with('#') && l.contains(OLD_HEADING)),
+            "{name}: the v0.1 heading is still there"
+        );
+        assert!(
+            !text.contains("Binding the entry to a host is planned for v0.2"),
+            "{name}"
+        );
+    }
 }
 
 #[test]
