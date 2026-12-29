@@ -14,13 +14,15 @@ use std::fs;
 use std::time::{Duration, Instant};
 
 use common::{Sandbox, stderr_of};
-use op_support::{asking_once, assert_aborted, process_exists, read_end, read_pid};
+use op_support::{
+    asking_once, assert_aborted, assert_ended_in_time, process_exists, read_end, read_pid,
+};
 
 const INVALID: &str = "invalid secret from 1Password";
-/// The scaled read timeout: long enough that a loaded machine has started the fake op first.
-const SCALED_MS: u64 = 2500;
-/// Scaled timeout, the 2000 ms wait after SIGKILL (BR-46 e) and a margin.
-const PROMPT: Duration = Duration::from_millis(SCALED_MS + 2000 + 1500);
+/// The scaled read timeout. The fake op must have started and written its records within it, and
+/// the clock is in the product, so there is nothing to wait for: it is as wide as the 5 s that
+/// the product itself allows `op --version`.
+const SCALED_MS: u64 = 5000;
 
 /// Runs one read whose `op` writes `output` and returns the sandbox and the process output.
 fn read_outputting(output: &[u8], extra: &[(&str, &str)]) -> (Sandbox, std::process::Output) {
@@ -98,12 +100,11 @@ fn a_two_mebibyte_output_kills_op_and_aborts_quickly() {
     let sandbox = Sandbox::new();
     let mut cmd = asking_once(&sandbox);
     cmd.env("FAKE_OP_READ_BIG", "1");
-    let started = Instant::now();
 
     let result = sandbox.run(&mut cmd);
 
+    assert_ended_in_time(&sandbox, Duration::ZERO);
     assert_aborted(&sandbox, &result, INVALID);
-    assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(read_end(&sandbox), None);
     assert!(!process_exists(read_pid(&sandbox)));
     assert!(!stderr_of(&result).contains(&"a".repeat(16)));
@@ -116,13 +117,12 @@ fn an_over_limit_op_that_ignores_the_closed_pipe_is_killed_and_reaped() {
     let mut cmd = asking_once(&sandbox);
     cmd.env("FAKE_OP_READ_BIG", "1")
         .env("FAKE_OP_READ_LINGER", "1");
-    let started = Instant::now();
 
+    // The lingering op sleeps longer than the runner's 30 s limit: the run ends only by the kill.
     let result = sandbox.run(&mut cmd);
 
+    assert_ended_in_time(&sandbox, Duration::ZERO);
     assert_aborted(&sandbox, &result, INVALID);
-    // Under load the start of op is slow; the kill itself needs far less than the 2000 ms wait.
-    assert!(started.elapsed() < Duration::from_secs(4));
     assert!(!process_exists(read_pid(&sandbox)), "op was left running");
     assert_eq!(read_end(&sandbox), None);
 }
@@ -135,7 +135,9 @@ fn read_timing_out(knob: (&str, &str)) -> (Sandbox, std::process::Output, Durati
         .env(knob.0, knob.1);
     let started = Instant::now();
     let result = sandbox.run(&mut cmd);
-    (sandbox, result, started.elapsed())
+    let elapsed = started.elapsed();
+    assert_ended_in_time(&sandbox, Duration::from_millis(SCALED_MS));
+    (sandbox, result, elapsed)
 }
 
 // SC-184 row 1, FR-229, FR-230, E-77: the reason names 60 s, whatever the scaled wait was.
@@ -145,7 +147,6 @@ fn an_op_that_never_exits_is_killed_at_the_timeout() {
 
     assert_aborted(&sandbox, &result, "1Password read timed out after 60 s");
     assert!(elapsed >= Duration::from_millis(SCALED_MS), "{elapsed:?}");
-    assert!(elapsed < PROMPT, "{elapsed:?}");
     assert_eq!(read_end(&sandbox), None);
     assert_eq!(sandbox.op_invocations(), ["read"]);
     assert!(!process_exists(read_pid(&sandbox)));
@@ -175,7 +176,6 @@ fn a_process_that_holds_stdout_open_ends_the_read_at_the_timeout_and_is_left_alo
     );
     assert_aborted(&sandbox, &result, "1Password read timed out after 60 s");
     assert!(elapsed >= Duration::from_millis(SCALED_MS), "{elapsed:?}");
-    assert!(elapsed < PROMPT, "{elapsed:?}");
     assert_eq!(read_end(&sandbox), Some(b"done".to_vec()));
     assert!(!process_exists(read_pid(&sandbox)), "op was not reaped");
     assert!(process_exists(holder.0), "the holder was signalled");

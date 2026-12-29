@@ -261,7 +261,7 @@ fn unreachable_session_bus_is_unavailable() {
         );
         return;
     }
-    let status = Command::new(std::env::current_exe().unwrap())
+    let output = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "unreachable_session_bus_is_unavailable",
@@ -269,10 +269,14 @@ fn unreachable_session_bus_is_unavailable() {
         ])
         .env(NO_BUS_CHILD_VAR, "1")
         .env("DBUS_SESSION_BUS_ADDRESS", NO_BUS_ADDRESS)
-        .status()
+        .output()
         .unwrap();
+    // The count too: a filter that matches no test also exits with success.
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        status.success(),
-        "child with unreachable bus failed: {status}"
+        output.status.success() && stdout.contains("1 passed"),
+        "child with unreachable bus failed: {}\n{stdout}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
     );
 }

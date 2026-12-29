@@ -9,6 +9,12 @@ use std::fs;
 use common::executable::copy_executable;
 use common::{Sandbox, stderr_of};
 
+const BAD_NAME: &str = "invalid entry name: use 1 to 128 characters from A-Z a-z 0-9 . _ @ / + -, \
+                        not starting with '-'";
+const BAD_REFERENCE: &str = "invalid 1Password reference: use op://<vault>/<item>/<field> or \
+    op://<vault>/<item>/<section>/<field>, each part made of A-Z a-z 0-9 - _ . and single spaces \
+    between them, at most 512 bytes";
+
 /// Replaces the `ssh` of the sandbox by a script that logs every invocation, `-V` included,
 /// to `invocations` and answers `-V` with an accepted version. A missing log means that
 /// ssh-pass never ran `ssh` at all.
@@ -31,19 +37,8 @@ fn assert_nothing_started(sandbox: &Sandbox, context: &str) {
     );
 }
 
-fn assert_usage_error(args: &[&str]) {
-    let sandbox = Sandbox::new();
-    install_logging_ssh(&sandbox);
-
-    let output = sandbox.run(&mut sandbox.ssh_pass(args));
-
-    assert_eq!(output.status.code(), Some(2), "{args:?}");
-    assert!(stderr_of(&output).starts_with("ssh-pass: "), "{args:?}");
-    assert_nothing_started(&sandbox, &format!("{args:?}"));
-}
-
 /// Usage error with the exact BR-38 reason (SC-04, SC-111).
-fn assert_usage_reason(args: &[&str], reason: &str) {
+fn assert_usage_error(args: &[&str], reason: &str) {
     let sandbox = Sandbox::new();
     install_logging_ssh(&sandbox);
 
@@ -68,7 +63,7 @@ fn sc04_arguments_that_match_no_mode_are_usage_errors() {
         (&["--help", "extra"], "unrecognised arguments"),
     ];
     for (args, reason) in cases {
-        assert_usage_reason(args, reason);
+        assert_usage_error(args, reason);
     }
 }
 
@@ -100,15 +95,23 @@ fn sc111_argument_lists_that_are_usage_errors() {
         ),
     ];
     for (args, reason) in cases {
-        assert_usage_reason(args, reason);
+        assert_usage_error(args, reason);
     }
 }
 
 #[test]
 fn sc07_invalid_entry_names_are_rejected_before_anything_else() {
     let too_long = "a".repeat(129);
-    for bad in ["bad name", "-x", "op://vault/x", &too_long, "tab\there", ""] {
-        assert_usage_error(&["--pass", bad, "h"]);
+    let rows = [
+        ("bad name", BAD_NAME),
+        ("-x", BAD_NAME),
+        ("op://vault/x", BAD_REFERENCE),
+        (&too_long, BAD_NAME),
+        ("tab\there", BAD_NAME),
+        ("", BAD_NAME),
+    ];
+    for (bad, reason) in rows {
+        assert_usage_error(&["--pass", bad, "h"], reason);
     }
 }
 
@@ -126,12 +129,15 @@ fn sc07_longest_valid_entry_name_is_accepted() {
 
 #[test]
 fn sc18_missing_destination_is_a_usage_error() {
-    assert_usage_error(&["--pass", "router"]);
+    assert_usage_error(
+        &["--pass", "router"],
+        "no ssh arguments after the entry name",
+    );
 }
 
 #[test]
 fn sc19_missing_command_after_separator_is_a_usage_error() {
-    assert_usage_error(&["--pass", "router", "--"]);
+    assert_usage_error(&["--pass", "router", "--"], "no command after --");
 }
 
 #[test]

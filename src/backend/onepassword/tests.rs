@@ -11,12 +11,20 @@ use tempfile::TempDir;
 use super::*;
 use crate::process_guard::CHILD_PID_TEST_LOCK;
 
+// Writes the scripts in a child process; the file says why the test process must not.
+#[allow(
+    dead_code,
+    clippy::duplicate_mod,
+    reason = "only `write_script` is used here; `native_keychain` includes the file itself too"
+)]
+#[path = "../../../tests/common/executable.rs"]
+mod executable;
+
 pub(super) const SHORT: Duration = Duration::from_secs(10);
 const REFERENCE: &str = "op://a/b/c";
 
-// Scripts are written and executed in the same process that forks other children in parallel
-// tests; on Linux that can fail with "text file busy". One test at a time avoids it, and the
-// same lock guards the PID static that `spawn_watched` publishes (`process_guard::op_child`).
+// One test at a time: `spawn_watched` publishes the child's PID in one static
+// (`process_guard::op_child`), whose own tests take the same lock.
 
 pub(super) struct Fixture {
     pub(super) dir: TempDir,
@@ -44,8 +52,7 @@ impl Fixture {
     /// An executable `op` script with `body`.
     pub(super) fn op(&self, body: &str) -> PathBuf {
         let path = self.dir.path().join("op");
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        executable::write_script(&path, body);
         path
     }
 
@@ -121,10 +128,12 @@ fn more_than_1024_bytes_end_the_child_and_are_refused_without_waiting_for_it() {
     let f = fixture();
     let started = Instant::now();
 
-    let (result, secret) = f.read("printf 'a%.0s' $(seq 1 1025); /bin/sleep 30", SHORT);
+    let body = "printf 'a%.0s' $(seq 1 1025); exec /bin/sleep 120";
+
+    let (result, secret) = f.read(body, SHORT);
 
     assert_eq!(reason(result), "invalid secret from 1Password");
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(started.elapsed() < Duration::from_secs(30));
     assert_eq!(secret, b"", "nothing is kept");
 }
 
@@ -186,10 +195,12 @@ fn a_child_that_never_exits_is_killed_at_the_timeout() {
     let f = fixture();
     let started = Instant::now();
 
-    let (result, _) = f.read("/bin/sleep 30", Duration::from_millis(300));
+    // That the child is gone is asserted in `tests/op_read_limits.rs`: it may be killed here
+    // before it could record anything.
+    let (result, _) = f.read("exec /bin/sleep 120", Duration::from_millis(300));
 
     assert_eq!(reason(result), "1Password read timed out after 60 s");
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(started.elapsed() < Duration::from_secs(30));
 }
 
 #[test]
@@ -317,7 +328,7 @@ fn a_signal_and_a_timeout_are_logged_without_stderr_when_it_is_empty() {
     let f = fixture();
 
     let killed = logged(&f, "kill -9 $$", SHORT);
-    let timed_out = logged(&f, "sleep 5", Duration::from_millis(100));
+    let timed_out = logged(&f, "exec /bin/sleep 120", Duration::from_millis(100));
 
     assert!(
         killed[0].contains(": killed by signal 9 after "),

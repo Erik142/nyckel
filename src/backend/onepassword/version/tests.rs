@@ -1,6 +1,7 @@
 //! Tests of the `op --version` check (BR-45 b) against shell scripts; see `tests.rs` for how
 //! the scripts are started.
 
+use std::fs;
 use std::time::Instant;
 
 use super::*;
@@ -93,16 +94,30 @@ fn a_long_version_line_is_cut_at_200_bytes_and_a_flood_does_not_block() {
 #[test]
 fn a_version_check_that_does_not_end_is_killed_with_its_group() {
     let f = fixture();
-    let op = f.op("/bin/sleep 30");
-    let started = Instant::now();
+    let pid_file = f.dir.path().join("grandchild");
+    let op = f.op(&format!(
+        "/bin/sleep 120 & echo $! > '{}'; wait",
+        pid_file.display()
+    ));
 
-    let result = check_version_within(&op, Duration::from_millis(300));
+    // The script must have written the PID within the limit, hence the product's own 5 s.
+    let result = check_version_within(&op, VERSION_TIMEOUT);
 
     assert_eq!(
         result,
         Err(Unavailable("op --version timed out".to_owned()))
     );
-    assert!(started.elapsed() < Duration::from_secs(5));
+    let pid: libc::pid_t = fs::read_to_string(pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    // SAFETY: signal 0 only checks that the process exists.
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        assert!(Instant::now() < deadline, "grandchild {pid} still running");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]

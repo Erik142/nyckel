@@ -16,9 +16,9 @@ use common::executable::{copy_executable, write_executable};
 use common::{FAKE_OP_EXE, FAKE_SSH_EXE, Sandbox, stderr_of};
 use op_support::{REFERENCE, assert_unavailable, pass_reference, target_started};
 
-/// Scaled replacement of the 5 s limit (test-backend builds only). Only the row whose fake `op`
-/// sleeps 30 s uses it, so a slow machine cannot turn another row into a timeout.
-const SCALED_LIMIT_MS: &str = "2500";
+/// Set through the test knob (test-backend builds only) to the product's own 5 s: the fake `op`
+/// must have started and written its records within it, so a shorter limit is not safe.
+const VERSION_LIMIT_MS: &str = "5000";
 
 /// Runs the wrapper with the fake `op` knobs and checks the cause; `op --version` ran once.
 fn assert_cause(knobs: &[(&str, &str)], cause: &str) {
@@ -92,7 +92,7 @@ fn an_op_version_that_does_not_finish_is_killed_and_reaped() {
     let sandbox = Sandbox::new();
     let mut cmd = pass_reference(&sandbox);
     cmd.env("FAKE_OP_VERSION_SLEEP_MS", "30000")
-        .env("SSH_PASS_TEST_OP_VERSION_TIMEOUT_MS", SCALED_LIMIT_MS);
+        .env("SSH_PASS_TEST_OP_VERSION_TIMEOUT_MS", VERSION_LIMIT_MS);
 
     let output = sandbox.run(&mut cmd);
 

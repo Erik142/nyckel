@@ -1,4 +1,6 @@
 use std::cell::{Cell, RefCell};
+use std::io::Read;
+use std::os::fd::IntoRawFd;
 
 use super::*;
 
@@ -186,18 +188,13 @@ fn a_process_that_ends_between_check_and_sigkill_is_not_an_error() {
 #[test]
 fn closing_a_descriptor_gives_the_reader_end_of_file_and_no_bytes() {
     // BR-13 b: stdout is closed without a write.
-    let mut fds = [0 as libc::c_int; 2];
-    // SAFETY: `fds` has room for the two descriptors pipe(2) returns.
-    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-    let [read_end, write_end] = fds;
+    // Close-on-exec: a program that another test starts must not keep the write end open.
+    let (mut reader, writer) = io::pipe().unwrap();
 
-    close_fd(write_end);
+    close_fd(writer.into_raw_fd());
 
-    let mut byte = 0u8;
-    // SAFETY: one writable byte of `byte`; `read_end` is the open read end of the pipe.
-    let read = unsafe { libc::read(read_end, (&raw mut byte).cast(), 1) };
+    let read = reader.read(&mut [0u8]).unwrap();
     assert_eq!(read, 0, "end of file, not data");
-    close_fd(read_end);
 }
 
 #[test]

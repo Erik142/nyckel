@@ -8,9 +8,8 @@ mod support;
 
 use std::fs;
 use std::process::{Command, Output};
-use std::time::Duration;
 
-use common::pty::Pty;
+use common::pty::{Pty, WAIT};
 use common::{CANARY, Sandbox, ssh_pass_exe, stderr_of};
 use support::{askpass_env, install_orig_askpass, self_bound, text_record};
 
@@ -218,14 +217,11 @@ fn sc157_a_terminal_answer_never_appears_in_a_debug_line() {
         .args([ssh_pass_exe(), "-v", "--pass", "router", "admin@h"])
         .env("FAKE_SSH_PROMPT", "Enter passphrase for key '/k': ");
     let mut pty = Pty::spawn(&mut cmd);
-    assert!(pty.wait_for_output("Enter passphrase", Duration::from_secs(10)));
+    assert!(pty.wait_for_output("Enter passphrase", WAIT));
 
     pty.send("pp-5d2e\n");
 
-    let code = pty
-        .wait_exit(Duration::from_secs(10))
-        .expect("exits")
-        .code();
+    let code = pty.wait_exit(WAIT).expect("exits").code();
     assert_eq!(code, Some(0), "{:?}", pty.output());
     assert_eq!(sandbox.record("askpass_stdout"), b"pp-5d2e\n");
     let log = fs::read_to_string(&errors).unwrap();

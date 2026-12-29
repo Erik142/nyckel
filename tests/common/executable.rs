@@ -1,5 +1,5 @@
-//! Creating the files that tests execute. Linux (and macOS) refuse to execute a file that some
-//! process holds open for writing ("Text file busy"). Tests run in parallel threads that start
+//! Creating the files that tests execute. Linux refuses to execute a file that some process holds
+//! open for writing ("Text file busy"; macOS 27 does not). Tests run in parallel threads that start
 //! processes all the time, and a child forked by one thread holds every descriptor of the test
 //! process until its own exec. So the test process must never hold a write descriptor on a file
 //! that will be executed: a separate process does the writing, and it has exited when these
@@ -13,6 +13,9 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+
+/// The argument with which `run_once` starts a script; the script's guard line exits on it.
+const WARM_UP: &str = "--ssh-pass-test-warm-up";
 
 /// A system program with a cleared environment and a system-only `PATH`: no `op` can be found
 /// (NFR-20).
@@ -36,18 +39,22 @@ pub fn copy_executable(source: impl AsRef<Path>, dest: impl AsRef<Path>) {
     // Independent of the umask.
     let permissions = fs::metadata(source).expect("source metadata").permissions();
     fs::set_permissions(dest, permissions).expect("set permissions");
-    let timed = dest.file_name().is_some_and(|n| n == "ssh" || n == "op");
-    if cfg!(target_os = "macos") && timed {
-        run_once(dest);
+    if cfg!(target_os = "macos") && runs_under_a_time_limit(dest) {
+        run_once(dest, "-V");
     }
 }
 
+/// ssh-pass gives `ssh -V`, `ssh -G` and `op --version` 5 s.
+fn runs_under_a_time_limit(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| n == "ssh" || n == "op")
+}
+
 /// macOS checks a new executable file when it first runs, which can take seconds on a loaded
-/// machine. ssh-pass gives `ssh -V`, `ssh -G` and `op --version` 5 s, so that check has to be over
-/// before a test starts ssh-pass. Without their record directory the fakes record nothing.
-fn run_once(fake: &Path) {
+/// machine. That check has to be over before a test starts ssh-pass, which limits how long `ssh`
+/// and `op` may take. Without their record directory the fakes record nothing.
+fn run_once(fake: &Path, argument: &str) {
     Command::new(fake)
-        .arg("-V")
+        .arg(argument)
         .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -73,7 +80,19 @@ pub fn write_executable(path: impl AsRef<Path>, content: impl AsRef<[u8]>, mode:
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("set permissions");
 }
 
-/// An executable `/bin/sh` script at `path` with mode 0755.
+/// An executable `/bin/sh` script at `path` with mode 0755. A script named `ssh` or `op` gets a
+/// guard line before `body` and, on macOS, has run once when this returns (see `run_once`); the
+/// guard keeps `body` from running then.
 pub fn write_script(path: impl AsRef<Path>, body: &str) {
-    write_executable(path, format!("#!/bin/sh\n{body}\n"), 0o755);
+    let path = path.as_ref();
+    let timed = runs_under_a_time_limit(path);
+    let guard = if timed {
+        format!("if [ \"${{1-}}\" = {WARM_UP} ]; then exit 0; fi\n")
+    } else {
+        String::new()
+    };
+    write_executable(path, format!("#!/bin/sh\n{guard}{body}\n"), 0o755);
+    if cfg!(target_os = "macos") && timed {
+        run_once(path, WARM_UP);
+    }
 }

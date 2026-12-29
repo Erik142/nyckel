@@ -15,13 +15,14 @@ mod support;
 
 use std::fs;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use abort_support::assert_ended_by_signal;
 use common::executable::{copy_executable, write_executable};
 use common::{FAKE_OP_EXE, OP_CANARY, Sandbox, stderr_of};
 use op_support::{
-    REFERENCE, asking, asking_once, assert_aborted, process_exists, read_end, read_pid,
+    REFERENCE, asking, asking_once, assert_aborted, assert_ended_in_time, process_exists, read_end,
+    read_pid,
 };
 use support::{PASSWORD_PROMPT, record_names, wait_until};
 
@@ -99,7 +100,7 @@ fn an_empty_first_stderr_line_falls_back_to_the_exit_status() {
 fn the_timeout_knob_does_not_reach_the_op_child() {
     let sandbox = Sandbox::new();
     let mut cmd = asking_once(&sandbox);
-    cmd.env("SSH_PASS_TEST_OP_TIMEOUT_MS", "5000");
+    cmd.env("SSH_PASS_TEST_OP_TIMEOUT_MS", "60000");
 
     let output = sandbox.run(&mut cmd);
 
@@ -216,14 +217,14 @@ fn a_large_stderr_does_not_block_the_read() {
     let sandbox = Sandbox::new();
     let mut cmd = asking_once(&sandbox);
     cmd.env("FAKE_OP_READ_STDERR_BIG", "1");
-    let started = Instant::now();
 
+    // Undrained, op would block until the 60 s read timeout, past the runner's 30 s limit.
     let output = sandbox.run(&mut cmd);
+    assert_ended_in_time(&sandbox, Duration::ZERO);
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     assert_eq!(sandbox.record("answer"), OP_CANARY.as_bytes());
     assert_eq!(read_end(&sandbox), Some(b"done".to_vec()));
-    assert!(started.elapsed() < Duration::from_secs(5));
 }
 
 /// Waits for the read invocation, returns what the release records hold, and then lets `op`
@@ -237,7 +238,7 @@ fn observe_records_then_release(
         wait_until("the read invocation", || argv.exists());
         record_names(records)
             .into_iter()
-            .map(|name| fs::read(records.join(name)).unwrap_or_default())
+            .map(|name| fs::read(records.join(name)).expect("read the release record"))
             .collect()
     });
     fs::write(go, b"").unwrap();
@@ -260,10 +261,10 @@ fn the_release_record_exists_before_op_runs_and_holds_no_secret() {
 
     let contents = observer.join().unwrap().expect("observer failed");
     assert_eq!(contents.len(), 1, "release records seen while op waited");
-    assert!(
-        !String::from_utf8_lossy(&contents[0]).contains("op-canary"),
-        "the record holds the secret"
-    );
+    // A record that could not be read or is still empty would hold no secret either.
+    let record = String::from_utf8_lossy(&contents[0]);
+    assert!(record.ends_with(&format!("\n{REFERENCE}\n")), "{record:?}");
+    assert!(!record.contains("op-canary"), "the record holds the secret");
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     assert_eq!(sandbox.record("answer"), OP_CANARY.as_bytes());
     assert!(!process_exists(read_pid(&sandbox)));

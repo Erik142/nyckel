@@ -10,7 +10,6 @@ mod support;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
-use std::time::{Duration, Instant};
 
 use common::executable::copy_executable;
 use common::{FAKE_SSH_EXE, Sandbox, stderr_of};
@@ -160,7 +159,7 @@ const SC136_ROWS: [Undeterminable; 5] = [
         cause: "bad config",
     },
     Undeterminable {
-        knobs: &[("FAKE_SSH_G_SLEEP_MS", "30000")],
+        knobs: &[("FAKE_SSH_G_SLEEP_MS", "120000")],
         runner_args: &["admin@h"],
         cause: "timed out",
     },
@@ -185,14 +184,12 @@ fn sc136_an_undeterminable_destination_is_delegated_with_its_cause() {
         let prompt = "admin@h's password: ";
         let mut cmd = generic(&sandbox, CATCH_ALL, prompt, row.runner_args);
         cmd.envs(row.knobs.iter().copied());
-        let started = Instant::now();
 
+        // The slowest row's `ssh -G` sleeps 120 s, far beyond the runner's 30 s limit: that the
+        // run finishes at all, with "timed out", shows that the 5 s deadline ended it. No clock
+        // here, so a slow first start of the programs cannot fail the test.
         let output = run_ok(&sandbox, &mut cmd);
 
-        // The slowest row's `ssh -G` sleeps 30 s, so under 20 s means the 5 s deadline (not the
-        // child finishing) ended it; the wide bound keeps a loaded CI runner from flaking.
-        let elapsed = started.elapsed();
-        assert!(elapsed < Duration::from_secs(20), "{cause}: {elapsed:?}");
         assert_eq!(answer(&sandbox), "orig-answer", "{cause}");
         let stderr = stderr_of(&output);
         let line = "ssh-pass: cannot determine the destination of ssh process ";
@@ -235,15 +232,11 @@ fn sc137_ssh_g_runs_the_requesters_own_executable_arguments_and_directory() {
     assert_eq!(answer(&sandbox), CANARY_ANSWER);
 }
 
-/// Waits until the process the wrapper turned into (`ssh-runner --wait <go>`) exists.
+/// Waits until the wrapper has turned into `ssh-runner --wait <go>`: the runner itself writes
+/// the marker, so the wrapper has read its config by then.
 fn wait_for_runner(go: &Path) {
-    let pattern = format!("^ssh-runner --wait {}", go.display());
-    support::wait_until("the runner to wait", || {
-        Command::new("pgrep")
-            .args(["-f", &pattern])
-            .output()
-            .is_ok_and(|out| out.status.success())
-    });
+    let marker = go.with_extension("waiting");
+    support::wait_until("the runner to wait", || marker.exists());
 }
 
 // SC-138, E-64

@@ -12,8 +12,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::runner::kill_group;
+use super::runner::{TEST_TIMEOUT, kill_group};
 
+/// How long a test waits for something that must happen. It only runs out when the test fails, so
+/// it is as long as the runner's own limit: a slow machine must not fail a test.
+pub const WAIT: Duration = TEST_TIMEOUT;
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// How long `wait_exit` waits, after the exit, for the terminal to close. It only runs out when
 /// a process that the child left behind still holds the terminal open.
@@ -29,7 +32,9 @@ pub struct Pty {
     drained: Arc<AtomicBool>,
 }
 
-fn open_pair() -> (File, File) {
+/// A new terminal as `(master, slave)`. Neither end is inherited by a program that another
+/// thread starts: one that kept the slave open would delay the end of the output.
+pub fn open_pair() -> (File, File) {
     let (mut master, mut slave) = (0, 0);
     // SAFETY: both out-pointers are valid; the null name/termios/winsize arguments are allowed.
     let rc = unsafe {
@@ -42,6 +47,12 @@ fn open_pair() -> (File, File) {
         )
     };
     assert_eq!(rc, 0, "openpty: {}", std::io::Error::last_os_error());
+    // openpty cannot set the flag itself, so it is set before anything else happens.
+    for fd in [master, slave] {
+        // SAFETY: the descriptor is open; F_SETFD takes an integer, no memory is involved.
+        let rc = unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        assert_eq!(rc, 0, "fcntl: {}", std::io::Error::last_os_error());
+    }
     // SAFETY: openpty returned two fresh descriptors that nothing else owns.
     unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) }
 }

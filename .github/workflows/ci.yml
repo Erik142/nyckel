@@ -41,10 +41,14 @@ jobs:
         with:
           toolchain: stable
           components: clippy
+          targets: aarch64-apple-darwin
       - name: clippy (fake backend, all targets)
         run: cargo clippy --locked --all-targets --features test-backend -- -D warnings
       - name: clippy (release configuration, default features)
-        run: cargo clippy --locked -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
+      # Without this, no job lints the code that only macOS compiles.
+      - name: clippy (macOS code, fake backend, all targets)
+        run: cargo clippy --locked --all-targets --features test-backend --target aarch64-apple-darwin -- -D warnings
 
   test:
     name: test (${{ matrix.name }})
@@ -70,11 +74,12 @@ jobs:
       - name: build tests (network allowed)
         run: cargo test --locked --features test-backend --no-run
       # NFR-26: the real-shell tests of `ssh-pass --eval`. bash is part of the image.
-      - name: install fish and zsh (network allowed)
+      # The macOS job has no fish, so its fish tests are skipped there; the Linux jobs run them.
+      - name: install fish, zsh and strace (network allowed)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends fish zsh
+          sudo apt-get install -y --no-install-recommends fish zsh strace
 
       # NFR-04: the suite runs with no network, no native keychain / Secret Service and no sshd.
       # Native (#[ignore]) and E2E tests are separate targets (native.yml, e2e.yml).
@@ -88,8 +93,10 @@ jobs:
           SSH_PASS_REQUIRE_SHELLS: bash zsh fish
         run: |
           set -euo pipefail
-          # sudo drops the environment, so every variable the tests need is listed here.
-          off() { sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+          # sudo drops the environment, so every variable the tests need is listed here. The runner
+          # has a hard core limit of 0, with which the core dump tests (FR-48) could not fail, so
+          # root raises it; the soft limit stays 0.
+          off() { sudo unshare --net -- prlimit --core=0:unlimited setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
             env "PATH=$PATH" "HOME=$HOME" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
             "SSH_PASS_REQUIRE_SHELLS=$SSH_PASS_REQUIRE_SHELLS" "$@"; }
           # Sanity: the sandbox really has no route out.
@@ -97,6 +104,10 @@ jobs:
             echo "network is reachable inside the sandbox" >&2; exit 1
           fi
           off cargo test --locked --offline --no-fail-fast --features test-backend
+      # DN-05, DN-06: ignored by default, because they need strace.
+      - name: strace tests
+        if: runner.os == 'Linux'
+        run: cargo test --locked --features test-backend --test strace_pidfd --test strace_write -- --ignored
       - name: tests, network disabled (macOS sandbox-exec)
         if: runner.os == 'macOS'
         env:
@@ -124,7 +135,7 @@ jobs:
       - name: install build tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends build-essential curl ca-certificates git pkg-config
+          apt-get install -y --no-install-recommends build-essential curl ca-certificates git pkg-config zsh
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -133,10 +144,13 @@ jobs:
         run: |
           useradd --create-home ci
           chown -R ci "$PWD"
-          runuser -u ci -- env HOME=/home/ci sh -c "curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable"
+          runuser -u ci -- env HOME=/home/ci sh -c "curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/rustup-init.sh https://sh.rustup.rs && sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain stable"
       - name: glibc version
         run: ldd --version | head -1 | tee /dev/stderr | grep -q ' 2\.31$'
+      # No fish: Ubuntu 20.04 has 3.1, which does not know the option --no-config that the tests use.
       - name: build and test on glibc 2.31
+        env:
+          SSH_PASS_REQUIRE_SHELLS: bash zsh
         run: |
           as_ci() { runuser -u ci -- env HOME=/home/ci PATH="/home/ci/.cargo/bin:$PATH" "$@"; }
           as_ci cargo build --locked --release

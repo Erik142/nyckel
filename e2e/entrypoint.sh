@@ -1,5 +1,6 @@
 #!/bin/bash
-# Container entrypoint: generate per-server host keys, start the three sshd, signal readiness.
+# Container entrypoint: generate per-server host keys, start the three sshd, then create the ready
+# file: the host keys exist (run.sh waits for the servers themselves).
 # Logs go to /var/log/e2e/sshd-{pw,ki,jump}.log (bind-mounted to $E2E_LOG_DIR by run.sh).
 set -eu
 

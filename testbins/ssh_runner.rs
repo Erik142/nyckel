@@ -5,7 +5,8 @@
 //! `ssh-runner [--wait <file>] [--chdir <dir>] [--unset <VAR>] [--set <VAR>=<value>]
 //! [--exe <path>] <args> [--next <args>]...`
 //!
-//! - `--wait <file>`: before the first start, wait until `<file>` exists (at most 25 s).
+//! - `--wait <file>`: before the first start, create the marker `<file>.waiting`, then wait
+//!   until `<file>` exists (at most 25 s).
 //! - `--chdir <dir>`: working directory of the started processes.
 //! - `--unset <VAR>` / `--set <VAR>=<value>`: change their environment (both may repeat).
 //! - `--exe <path>`: start this executable instead of `ssh`.
@@ -17,6 +18,7 @@
 
 use std::env;
 use std::ffi::OsString;
+use std::fs;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -90,6 +92,10 @@ fn split_assignment(value: &OsString) -> Result<(String, OsString), String> {
 }
 
 fn wait_for(file: &Path) -> Result<(), String> {
+    // Tells a test that the runner is here: a wrapper has already turned into it.
+    let mut marker = file.as_os_str().to_owned();
+    marker.push(".waiting");
+    fs::write(&marker, "").map_err(|e| format!("cannot write the marker of {file:?}: {e}"))?;
     let deadline = Instant::now() + WAIT_LIMIT;
     while !file.exists() {
         if Instant::now() >= deadline {

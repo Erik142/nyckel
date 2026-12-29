@@ -3,6 +3,7 @@
 #![allow(dead_code, reason = "each op_read test crate uses a different subset")]
 
 use std::process::{Command, Output};
+use std::time::Duration;
 
 use crate::abort_support::{assert_ended_by_signal, assert_no_answer_recorded};
 use crate::common::{Sandbox, stderr_of};
@@ -57,6 +58,21 @@ pub fn read_pid(sandbox: &Sandbox) -> i32 {
         .trim()
         .parse()
         .expect("numeric pid")
+}
+
+/// How long the run may last after `op` started, on top of a timeout the test waits for. The
+/// product needs well under a second; the rest is for a loaded machine.
+const MARGIN: Duration = Duration::from_secs(8);
+
+/// Call right after the run: it ended within `timeout` plus a margin of the start of `op`. Not
+/// measured from the start of the run, because starting the programs takes long on a loaded
+/// machine and says nothing about ssh-pass.
+pub fn assert_ended_in_time(sandbox: &Sandbox, timeout: Duration) {
+    let started = std::fs::metadata(sandbox.op_records_dir().join("pid_read"))
+        .and_then(|record| record.modified())
+        .expect("op recorded its PID");
+    let elapsed = started.elapsed().expect("the record is in the past");
+    assert!(elapsed < timeout + MARGIN, "ended {elapsed:?} after op");
 }
 
 /// The fake op's `read_end` record, or `None` when it never got there.

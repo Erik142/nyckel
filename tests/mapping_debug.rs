@@ -2,8 +2,13 @@
 #![cfg(feature = "test-backend")]
 
 mod common;
+#[path = "release/support.rs"]
+mod support;
+
+use std::process::Stdio;
 
 use common::Sandbox;
+use support::finish_bounded;
 
 const ROUTER_RULE: &str = "[[host]]\nmatch = \"admin@h\"\nentry = \"router\"\n";
 const PREFIX: &str = "ssh-pass: debug: ";
@@ -120,9 +125,16 @@ fn a_closed_stderr_does_not_change_the_outcome() {
     let sandbox = Sandbox::new();
     sandbox.write_config(ROUTER_RULE);
     let mut cmd = sandbox.ssh_pass(&["-v", "admin@h"]);
-    cmd.stderr(std::process::Stdio::null());
+    // A pipe without a reader, so that every write fails.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    cmd.stdout(Stdio::null()).stderr(writer);
 
-    let status = common::guarded(&mut cmd).status().unwrap();
+    let status = finish_bounded(&mut cmd).status;
 
     assert_eq!(status.code(), Some(0));
+    assert_eq!(
+        sandbox.record_list("argv"),
+        ["-o", "NumberOfPasswordPrompts=1", "admin@h"]
+    );
 }

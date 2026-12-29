@@ -5,12 +5,10 @@
 mod common;
 
 use std::os::unix::process::CommandExt;
-use std::time::Duration;
 
 use common::Sandbox;
-use common::pty::Pty;
+use common::pty::{Pty, WAIT};
 
-const WAIT: Duration = Duration::from_secs(10);
 /// The soft limit SC-101 requires at least, in bytes.
 const MEMLOCK_SOFT_LIMIT: libc::rlim_t = 64 * 1024;
 

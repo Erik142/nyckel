@@ -5,11 +5,11 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::common::{ORIG_ASKPASS_EXE, Sandbox, ssh_pass_exe};
+use crate::common::{ORIG_ASKPASS_EXE, Sandbox, guarded, ssh_pass_exe};
 
 pub const PASSWORD_PROMPT: &str = "admin@10.0.0.1's password: ";
 pub const ORIG_ANSWER: &[u8] = b"orig-answer\n";
@@ -112,6 +112,21 @@ pub fn record_names(dir: &Path) -> Vec<String> {
         .unwrap_or_default();
     names.sort();
     names
+}
+
+/// Waits for a child that the test started itself, because `Sandbox::run` would replace the
+/// streams under test. For runs that write little: a piped output is read after the exit.
+pub fn finish_bounded(cmd: &mut Command) -> Output {
+    let mut child = guarded(cmd).spawn().expect("start the process");
+    let deadline = Instant::now() + PATIENCE;
+    while child.try_wait().expect("wait for the process").is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!("the process did not end");
+        }
+        thread::sleep(POLL);
+    }
+    child.wait_with_output().expect("collect the output")
 }
 
 /// Polls `condition` until it holds; fails the test after 20 s.

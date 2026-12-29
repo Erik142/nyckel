@@ -1,99 +1,14 @@
-//! Runner, sandbox environment, canary guard and fake-backend configuration.
+//! Sandbox environment, canary guard and fake-backend configuration.
 
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
 
-use crate::common::pty::poll_until;
-use crate::common::runner::{TimedOut, run_for, run_with_stdin};
-use crate::common::{CANARY, FAKE_SSH_EXE, Sandbox, StoreMode};
+use crate::common::pty::{WAIT, poll_until};
+use crate::common::{CANARY, Sandbox, StoreMode};
 use crate::text;
-
-const WAIT: Duration = Duration::from_secs(10);
-
-// --- runner ---
-
-#[test]
-fn runner_kills_the_whole_process_group_on_timeout_and_reports_it() {
-    let pid_file = tempfile::NamedTempFile::new().unwrap();
-    let script = format!("sleep 60 & echo $! > '{}'; wait", pid_file.path().display());
-    let mut cmd = Command::new("/bin/sh");
-    cmd.args(["-c", &script]);
-
-    let result = run_for(&mut cmd, b"", Duration::from_secs(1));
-
-    let timed_out = result.expect_err("a 60 s sleep must hit the 1 s timeout");
-    assert_eq!(timed_out.after, Duration::from_secs(1));
-    let sleeper: i32 = fs::read_to_string(pid_file.path())
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    let gone = poll_until(WAIT, || {
-        // SAFETY: signal 0 only checks that the process exists.
-        unsafe { libc::kill(sleeper, 0) != 0 }
-    });
-    assert!(gone, "grandchild {sleeper} survived the group kill");
-    assert_eq!(
-        TimedOut {
-            pid: timed_out.pid,
-            after: timed_out.after
-        },
-        timed_out
-    );
-}
-
-#[test]
-fn runner_collects_output_and_feeds_stdin() {
-    let mut cmd = Command::new("/bin/cat");
-
-    let output = run_with_stdin(&mut cmd, b"hello");
-
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout, b"hello");
-}
-
-#[test]
-fn runner_does_not_hang_on_a_child_that_never_reads_a_large_stdin() {
-    let mut cmd = Command::new("/usr/bin/true");
-
-    let result = run_for(&mut cmd, &vec![b'x'; 4 << 20], Duration::from_secs(10));
-
-    assert_eq!(result.expect("must finish").status.code(), Some(0));
-}
-
-// Linux refuses to execute a file that any process holds open for writing ("Text file busy"),
-// and a process forked by another thread holds every descriptor of this one until its own exec.
-// Each thread here installs an executable and starts it at once, while the others keep forking.
-#[test]
-fn a_freshly_installed_executable_can_be_started_while_other_threads_start_processes() {
-    thread::scope(|scope| {
-        for _ in 0..8 {
-            scope.spawn(install_and_start_repeatedly);
-        }
-    });
-}
-
-fn install_and_start_repeatedly() {
-    let sandbox = Sandbox::new();
-    for round in 0..40 {
-        let (script, copy) = (format!("script{round}"), format!("copy{round}"));
-        sandbox.install_script(&script, "exit 0");
-        sandbox.install(&copy, FAKE_SSH_EXE);
-        start(&sandbox, &script);
-        start(&sandbox, &copy);
-    }
-}
-
-/// Starts `bin/<name>` with `-V`, which a script ignores and fake-ssh answers with status 0.
-fn start(sandbox: &Sandbox, name: &str) {
-    let mut cmd = sandbox.command(sandbox.bin_dir().join(name));
-    cmd.arg("-V");
-    assert_eq!(sandbox.run(&mut cmd).status.code(), Some(0), "{name}");
-}
 
 // --- sandbox environment ---
 
@@ -345,6 +260,13 @@ fn blocked_read_waits_for_the_go_file_and_then_releases() {
             poll_until(WAIT, || store.count("read", "router") == 1),
             "read never started"
         );
+        // The waiting read loads the secret after the go file exists; a read that did not wait
+        // has loaded the old one by now.
+        store
+            .configure()
+            .without_router()
+            .entry("router", "after-release")
+            .save();
         released.store(true, Ordering::SeqCst);
         store.release_read();
 
@@ -352,7 +274,7 @@ fn blocked_read_waits_for_the_go_file_and_then_releases() {
         assert!(was_released, "read returned before the go file existed");
         assert_eq!(output.status.code(), Some(0));
     });
-    assert_eq!(answer(&sandbox.records_dir()), CANARY.as_bytes());
+    assert_eq!(answer(&sandbox.records_dir()), b"after-release");
 }
 
 // --- config file helpers ---

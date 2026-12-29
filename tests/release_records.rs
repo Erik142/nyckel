@@ -181,8 +181,9 @@ fn assert_replaced_by_a_fresh_record(sandbox: &Sandbox, boot: &str) {
 }
 
 #[test]
-fn record_with_another_start_time_for_the_same_pid_does_not_block_a_release() {
-    // SC-76 row 1, E-34: the PID was reused, so the record belongs to an earlier process.
+fn record_of_an_earlier_process_with_the_same_pid_is_removed_and_does_not_block() {
+    // SC-76 row 1, E-34: the PID was reused. A record is named after PID and start time, so the
+    // old one is another file; it must not count and is cleaned up as stale.
     let boot = current_boot_id();
     let planted_boot = boot.clone();
 

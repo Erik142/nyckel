@@ -35,22 +35,16 @@ fn a_signal_during_the_abort_does_not_stop_sigkill_from_reaching_ssh() {
     let sandbox = Sandbox::new();
     let prompts = format!("{PASSWORD_PROMPT}\n{PASSWORD_PROMPT}");
     let mut cmd = wrapper(&sandbox, "router", &prompts);
-    cmd.env("FAKE_SSH_SIGTERM", "catch");
+    // fake-ssh signals askpass from its SIGTERM handler, well inside the 2 s before SIGKILL.
+    cmd.env("FAKE_SSH_SIGTERM", "catch")
+        .env("FAKE_SSH_SIGTERM_HUP_ASKPASS", "1");
     default_dispositions(&mut cmd);
-    let arrival = sandbox.records_dir().join("sigterm_arrival");
-    let records = sandbox.records_dir();
-    // The record file exists from the start; it holds a line once SIGTERM has arrived.
-    let watcher = std::thread::spawn(move || {
-        wait_until("SIGTERM at ssh", || {
-            std::fs::metadata(&arrival).is_ok_and(|m| m.len() > 0)
-        });
-        signal_askpass(&records, libc::SIGHUP)
-    });
 
     let output = sandbox.run(&mut cmd);
 
-    assert_eq!(watcher.join().unwrap(), 0, "SIGHUP was delivered");
     assert_ended_by_signal(&output, libc::SIGKILL);
+    let sent = sandbox.record("sigterm_hup");
+    assert_eq!(sent, b"delivered\n", "SIGHUP was delivered");
 }
 
 #[test]

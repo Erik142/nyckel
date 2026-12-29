@@ -1,3 +1,4 @@
+use std::os::unix::process::ExitStatusExt;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -15,11 +16,9 @@ fn a_running_child_is_killed_and_reaped() {
         .unwrap_or_else(|e| e.into_inner());
     let (child, _watch) = spawn_watched(Command::new("/bin/sleep").arg("60")).unwrap();
     let pid = child.id() as libc::pid_t;
-    let started = Instant::now();
 
-    kill_and_wait();
+    assert!(kill_and_wait(), "no SIGKILL was sent");
 
-    assert!(started.elapsed() < Duration::from_millis(1500));
     // Reaped by the wait: not even a zombie is left.
     assert!(!exists(pid));
 }
@@ -32,10 +31,11 @@ fn a_child_that_was_already_reaped_is_not_signalled() {
     let (mut child, watch) = spawn_watched(&mut Command::new("/usr/bin/true")).unwrap();
     child.wait().unwrap();
 
-    let started = Instant::now();
-    kill_and_wait();
+    // Still published, so it is the reaped state alone that stops the signal.
+    assert_eq!(CHILD_PID.load(Ordering::SeqCst), child.id() as libc::pid_t);
 
-    assert!(started.elapsed() < Duration::from_millis(500));
+    assert!(!kill_and_wait(), "a SIGKILL was sent");
+
     drop(watch);
     assert_eq!(CHILD_PID.load(Ordering::SeqCst), 0);
 }
@@ -46,11 +46,11 @@ fn the_child_does_not_inherit_the_blocked_signals() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
 
-    let (mut child, _watch) = spawn_watched(Command::new("/bin/sleep").arg("30")).unwrap();
+    let (mut child, _watch) = spawn_watched(Command::new("/bin/sleep").arg("120")).unwrap();
     let pid = child.id() as libc::pid_t;
     // SAFETY: SIGTERM to our own child.
     unsafe { libc::kill(pid, libc::SIGTERM) };
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break Some(status);
@@ -64,7 +64,8 @@ fn the_child_does_not_inherit_the_blocked_signals() {
         let _ = child.kill();
         let _ = child.wait();
     }
-    assert!(status.is_some(), "SIGTERM did not reach the child");
+    let signal = status.and_then(|status| status.signal());
+    assert_eq!(signal, Some(libc::SIGTERM), "{status:?}");
 }
 
 /// What a test handler saw: the published PID when the signal was delivered.

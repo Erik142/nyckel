@@ -5,14 +5,15 @@
 #![cfg(feature = "test-backend")]
 
 mod common;
+#[path = "release/support.rs"]
+mod support;
 
 use std::ffi::OsStr;
-use std::fs::File;
-use std::io::{Read, Write};
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::io::{PipeReader, PipeWriter, Read, Write};
 use std::process::Stdio;
 
 use common::{Sandbox, invocations, stderr_of};
+use support::finish_bounded;
 
 const ROUTER_RULE: &str = "[[host]]\nmatch = \"admin@h\"\nentry = \"router\"\n";
 
@@ -69,6 +70,7 @@ fn sc110_without_v_no_stderr_line_is_a_debug_line() {
 
     let output = sandbox.run(&mut sandbox.ssh_pass(&["admin@h"]));
 
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     assert!(
         !stderr_of(&output)
             .lines()
@@ -165,18 +167,10 @@ fn an_old_ssh_stops_mapping_mode_before_the_config_file_is_read() {
     assert_eq!(invocations(&sandbox), ["V"]);
 }
 
-/// A pipe that holds `bytes` and whose read end the test keeps a handle on (SC-109).
-fn pipe_holding(bytes: &[u8]) -> (File, File) {
-    let mut fds = [0; 2];
-    // SAFETY: `fds` has room for the two descriptors that pipe(2) writes.
-    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-    // SAFETY: both descriptors are fresh from pipe(2) and owned by nobody else.
-    let (read, mut write) = unsafe {
-        (
-            File::from(OwnedFd::from_raw_fd(fds[0])),
-            File::from(OwnedFd::from_raw_fd(fds[1])),
-        )
-    };
+/// A pipe that holds `bytes` and whose ends the test keeps a handle on (SC-109). std creates
+/// it close-on-exec: a child of a parallel test must not hold the write end open.
+fn pipe_holding(bytes: &[u8]) -> (PipeReader, PipeWriter) {
+    let (read, mut write) = std::io::pipe().unwrap();
     write.write_all(bytes).unwrap();
     (read, write)
 }
@@ -189,9 +183,11 @@ fn sc109_management_commands_without_an_entry_name_read_no_input() {
         let (mut read_end, write_end) = pipe_holding(b"pw\n");
         drop(write_end);
         let mut cmd = sandbox.ssh_pass(&[command]);
-        cmd.stdin(Stdio::from(read_end.try_clone().unwrap()));
+        cmd.stdin(read_end.try_clone().unwrap())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
 
-        let output = sandbox.run(&mut cmd);
+        let output = finish_bounded(&mut cmd);
 
         assert_eq!(output.status.code(), Some(2), "{command}");
         assert!(output.stdout.is_empty(), "{command}");

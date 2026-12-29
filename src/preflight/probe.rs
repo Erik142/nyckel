@@ -76,10 +76,10 @@ pub(crate) fn kill_group(pid: u32) {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::time::Instant;
 
     use super::*;
+    use crate::test_support::report_pid;
 
     fn shell(script: &str) -> Command {
         let mut command = Command::new("/bin/sh");
@@ -101,14 +101,6 @@ mod tests {
         condition()
     }
 
-    fn read_pid(file: &Path) -> libc::pid_t {
-        std::fs::read_to_string(file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap()
-    }
-
     #[test]
     fn probe_returns_stdout_and_stderr_combined() {
         let text = probe(shell("echo out; echo err >&2"), Duration::from_secs(10)).unwrap();
@@ -117,18 +109,17 @@ mod tests {
     }
 
     #[test]
-    fn probe_kills_a_command_that_outlives_the_timeout() {
-        let dir = tempfile::tempdir().unwrap();
-        let pid_file = dir.path().join("pid");
-        let script = format!("echo $$ > '{}'; sleep 30", pid_file.display());
+    fn probe_kills_the_process_group_of_a_command_that_outlives_the_timeout() {
+        let mut command = shell("sleep 120 & wait");
+        let child_pid = report_pid(&mut command);
 
-        let result = probe(shell(&script), Duration::from_secs(1));
+        let result = probe(command, Duration::from_secs(1));
 
         assert!(matches!(result, Err(ProbeError::TimedOut)), "{result:?}");
-        let pid = read_pid(&pid_file);
+        let pid = child_pid();
         assert!(
-            eventually(Duration::from_secs(10), || !process_exists(pid)),
-            "probe process {pid} is still running after the timeout"
+            eventually(Duration::from_secs(10), || !process_exists(-pid)),
+            "process group {pid} is still there after the timeout"
         );
     }
 

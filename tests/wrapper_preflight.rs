@@ -94,9 +94,10 @@ fn sc20_unrecognised_client_is_exit_6_quoting_its_output() {
     assert_refused_before_backend(&sandbox, &output, &["dropbear"]);
 }
 
-/// Waits up to 3 s for `pid` to be gone or a zombie (an orphan waits for init to reap it).
+/// Waits up to 20 s for `pid` to be gone or a zombie (an orphan waits for init to reap it).
 fn is_dead_soon(pid: i32) -> bool {
-    for _ in 0..30 {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
         let state = std::process::Command::new("ps")
             .args(["-o", "stat=", "-p", &pid.to_string()])
             .output()
@@ -115,21 +116,18 @@ fn sc20_version_probe_that_hangs_is_killed_after_five_seconds() {
     let sandbox = Sandbox::new();
     sandbox.install_script(
         "ssh",
-        r#"sleep 30 & echo $! > "$FAKE_SSH_RECORD_DIR/grandchild_pid"
+        r#"sleep 120 & echo $! > "$FAKE_SSH_RECORD_DIR/grandchild_pid"
 echo $$ > "$FAKE_SSH_RECORD_DIR/probe_pid"; wait"#,
     );
     let started = Instant::now();
 
     let output = run_wrapper(&sandbox, &["--pass", "router", "h"], None);
 
-    // The probe waited out its 5 s timeout, and was neither left to run its 30 s sleep nor
-    // killed early; the upper bound only leaves room for a slow machine.
+    // The probe waited out its 5 s timeout. That it was killed, with the 120 s sleep it started,
+    // is checked by PID below.
     let elapsed = started.elapsed();
-    assert!(
-        (Duration::from_secs(5)..Duration::from_secs(10)).contains(&elapsed),
-        "{elapsed:?}"
-    );
-    assert_refused_before_backend(&sandbox, &output, &["timed out"]);
+    assert!(elapsed >= Duration::from_secs(5), "{elapsed:?}");
+    assert_refused_before_backend(&sandbox, &output, &["-V timed out after 5 s"]);
     for record in ["probe_pid", "grandchild_pid"] {
         let pid: i32 = String::from_utf8(sandbox.record(record))
             .unwrap()
@@ -195,7 +193,7 @@ fn sc23_cancelled_unlock_is_exit_4_and_starts_nothing() {
     let output = run_wrapper(&sandbox, &["--pass", "router", "h"], None);
 
     assert_eq!(output.status.code(), Some(4), "{}", stderr_of(&output));
-    assert!(stderr_of(&output).starts_with("ssh-pass: "));
+    assert_eq!(stderr_of(&output), "ssh-pass: access denied\n");
     assert_eq!(sandbox.fake_store().count("unlock", "router"), 1);
     assert!(!target_started(&sandbox));
 }

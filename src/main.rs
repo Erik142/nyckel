@@ -22,6 +22,8 @@ mod report;
 mod secret;
 mod selfpath;
 mod shell_init;
+#[cfg(test)]
+mod test_support;
 mod tty;
 mod wrapper;
 

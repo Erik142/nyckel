@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::common::canary::{ScanTargets, findings};
-use crate::common::{CANARY, Sandbox};
+use crate::common::{CANARY, OP_CANARY, Sandbox};
 
 // --- canary guard ---
 
@@ -37,6 +37,13 @@ fn canary_guard_finds_the_canary_in_home_tmp_xdg_and_recorded_argv_and_env() {
     assert_found_at(&sandbox, "records/argv", CANARY.as_bytes());
     assert_found_at(&sandbox, "records/env", CANARY.as_bytes());
     assert_found_at(&sandbox, "records/scp/argv", CANARY.as_bytes());
+}
+
+#[test]
+fn canary_guard_finds_the_secret_of_the_fake_op_too() {
+    let sandbox = Sandbox::new();
+
+    assert_found_at(&sandbox, "home/op-leak", OP_CANARY.as_bytes());
 }
 
 #[test]

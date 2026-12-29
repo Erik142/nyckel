@@ -173,17 +173,15 @@ fn directory_open_to_group_or_other_is_refused() {
 
 #[test]
 fn read_only_directory_cannot_take_a_record() {
+    // SAFETY: geteuid cannot fail and takes no arguments.
+    assert_ne!(unsafe { libc::geteuid() }, 0, "needs a non-root user");
     let tmp = TempDir::new().unwrap();
     let store = store_with_dir(&tmp);
     fs::set_permissions(&store.dir, fs::Permissions::from_mode(0o500)).unwrap();
 
     let result = store.create(own_pid(), &own_start(), &router());
 
-    // The superuser writes anywhere, so there is nothing to refuse for it.
-    // SAFETY: geteuid cannot fail and takes no arguments.
-    if unsafe { libc::geteuid() } != 0 {
-        assert_unusable(result, "cannot create the release record");
-    }
+    assert_unusable(result, "cannot create the release record");
 }
 
 #[test]

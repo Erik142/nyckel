@@ -200,8 +200,11 @@ fn sigint_during_op_version_ends_ssh_pass_and_leaves_the_child() {
 fn signal_during_op_version(signal: libc::c_int) {
     let sandbox = Sandbox::new();
     let mut cmd = pass_reference(&sandbox);
-    // A wide window: a loaded host must still deliver the signal while `op --version` runs.
-    cmd.env("FAKE_OP_VERSION_SLEEP_MS", "8000")
+    // `op --version` waits for the test, so the signal arrives while it runs. The product's own
+    // limit is 5 s, too short for a loaded host, so it is raised.
+    let go = sandbox.home_dir().join("go");
+    cmd.env("FAKE_OP_VERSION_WAIT", &go)
+        .env("SSH_PASS_TEST_OP_VERSION_TIMEOUT_MS", "60000")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -232,7 +235,9 @@ fn signal_during_op_version(signal: libc::c_int) {
     );
     assert_eq!(status.signal(), Some(signal), "signal {signal}: {status:?}");
     assert_eq!(sandbox.op_invocations(), ["version"], "signal {signal}");
-    // The child ends by itself: its record shows that the output was written.
+    // The child has outlived ssh-pass; now it ends by itself and records that it wrote.
+    assert!(!records.join("version_end").exists(), "signal {signal}");
+    std::fs::write(&go, "").expect("let the op --version child go on");
     wait_until("the op --version child to end by itself", || {
         records.join("version_end").exists()
     });

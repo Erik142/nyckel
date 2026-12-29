@@ -91,9 +91,7 @@ fn a_directory_that_fails_br10b_aborts_with_cannot_record_attempt() {
 #[test]
 fn permission_denied_aborts_with_cannot_record_attempt() {
     // SAFETY: geteuid cannot fail and takes no arguments.
-    if unsafe { libc::geteuid() } == 0 {
-        return; // a superuser is never denied
-    }
+    assert_ne!(unsafe { libc::geteuid() }, 0, "root is never denied");
     let world = world();
     fs::create_dir(&world.dir).unwrap();
     fs::set_permissions(&world.dir, Permissions::from_mode(0o000)).unwrap();

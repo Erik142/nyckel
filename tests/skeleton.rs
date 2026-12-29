@@ -243,17 +243,29 @@ fn release_build_has_only_ssh_pass_and_ignores_the_test_backend() {
         );
     }
 
-    let state = target.path().join("state");
-    fs::write(&state, "release-probe\tstate-file-secret\n").unwrap();
-    let mut release = Command::new(release_dir.join("ssh-pass"));
-    release.arg("Password:");
-    common::op_guard::clear_env(&mut release)
-        .env("SSH_PASS_ENTRY", "release-probe")
-        .env("SSH_PASS_TEST_BACKEND", &state);
-    let output = run(&mut release);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(
-        output.stdout.is_empty(),
-        "release build answered from the state file"
+    assert_delegates_an_unbound_request(&release_dir.join("ssh-pass"));
+}
+
+/// The release build with a filled state file and `SSH_PASS_TEST_BACKEND` set. It gets an
+/// original askpass: without one it asks on the terminal of whoever runs the tests, and is
+/// stopped there as a background process. No wrapper binds the request, so it is delegated and
+/// no password store (native in this build) is asked. That the fake backend is absent is shown by
+/// the search of the binary above, and on Linux by the `release-checks` job.
+fn assert_delegates_an_unbound_request(release: &Path) {
+    let sandbox = Sandbox::new();
+    fs::write(sandbox.state_file(), "release-probe\tstate-file-secret\n").unwrap();
+    sandbox.install("orig-askpass", common::ORIG_ASKPASS_EXE);
+    let mut cmd = Command::new(release);
+    cmd.arg("Password:");
+    sandbox.apply_env(&mut cmd);
+    cmd.env("SSH_PASS_ENTRY", "release-probe").env(
+        "SSH_PASS_ORIG_ASKPASS",
+        sandbox.bin_dir().join("orig-askpass"),
     );
+
+    let output = run(&mut cmd);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    assert_eq!(output.stdout, b"orig-answer\n");
+    assert!(!contains(&output.stderr, "state-file-secret"));
 }

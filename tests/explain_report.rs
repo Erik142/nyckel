@@ -3,11 +3,14 @@
 #![cfg(feature = "test-backend")]
 
 mod common;
+#[path = "release/support.rs"]
+mod support;
 
 use std::os::unix::process::CommandExt;
 use std::process::{Output, Stdio};
 
 use common::{Sandbox, StoreMode, stderr_of, stdout_of};
+use support::finish_bounded;
 
 const WARNING_TAIL: &str = "' has a '*' that is not followed by '.', so it also matches \
 hostnames in other domains; prefer an exact hostname or a suffix pattern that starts with \
@@ -215,7 +218,8 @@ fn close_stderr(cmd: &mut std::process::Command) {
     }
 }
 
-// SC-131
+// SC-131. A closed descriptor 2 does not reach ssh-pass's own code: the Rust runtime reopens
+// it as the null device at start. The row still shows that such a start changes nothing.
 #[test]
 fn sc131_a_closed_or_broken_stderr_does_not_change_stdout_or_the_exit_status() {
     let sandbox = Sandbox::new();
@@ -227,20 +231,18 @@ fn sc131_a_closed_or_broken_stderr_does_not_change_stdout_or_the_exit_status() {
     close_stderr(&mut closed);
     let closed = sandbox.run(&mut closed);
 
-    let mut fds = [0; 2];
-    // SAFETY: `fds` has room for the two descriptors that pipe(2) writes.
-    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-    // SAFETY: `fds[0]` is the fresh read end from pipe(2); nobody else owns it.
-    unsafe { libc::close(fds[0]) };
-    // SAFETY: `fds[1]` is the fresh write end from pipe(2) and is handed to `Stdio` once.
-    let broken_pipe =
-        unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fds[1]) };
+    // `Sandbox::run` would replace stderr, so the broken pipe row starts ssh-pass itself.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
     let mut broken = sandbox.ssh_pass(&["-v", "explain", "admin@h"]);
-    broken.stderr(Stdio::from(broken_pipe));
-    let broken = sandbox.run(&mut broken);
+    broken
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(writer);
+    let broken = finish_bounded(&mut broken);
 
     assert_eq!(reference.status.code(), Some(0));
-    for (name, output) in [("closed", closed), ("broken pipe", broken)] {
+    for (name, output) in [("closed at start", closed), ("broken pipe", broken)] {
         assert_eq!(output.status.code(), Some(0), "{name}");
         assert_eq!(output.stdout, reference.stdout, "{name}");
     }

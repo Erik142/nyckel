@@ -47,5 +47,12 @@ pub fn has_children(parent: u32) -> bool {
         .args(["-P", &parent.to_string()])
         .output()
         .expect("run pgrep");
+    // 1 is "no process matched"; anything else says nothing about the children.
+    assert!(
+        matches!(out.status.code(), Some(0 | 1)),
+        "pgrep: {} {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     !out.stdout.is_empty()
 }

@@ -5,14 +5,11 @@
 
 mod common;
 
-use std::time::Duration;
-
 use std::process::Command;
 
-use common::pty::Pty;
+use common::pty::{Pty, WAIT};
 use common::{Sandbox, ssh_pass_exe};
 
-const WAIT: Duration = Duration::from_secs(10);
 const CTRL_C: &str = "\x03";
 
 /// Starts `ssh-pass <verb> sw1` on a terminal with a prepared store, at its first prompt.

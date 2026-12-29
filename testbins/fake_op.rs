@@ -24,13 +24,14 @@
 //!
 //! Knobs of the `read` kind only (all optional; checked in this order):
 //! - `FAKE_OP_READ_WAIT`: path of a file; waits (polling) until it exists, before anything else.
+//!   This and the other waits for a file fail after 60 s, so a failed test leaves no orphan.
 //! - `FAKE_OP_READ_STDERR_BIG=1`: writes 1 MiB to stderr first (more than any pipe holds).
 //! - `FAKE_OP_READ_STDERR`: text written to stderr first, verbatim.
 //! - `FAKE_OP_READ_SLEEP_MS`: sleeps this long before the output.
 //! - `FAKE_OP_READ_KILL=1`: kills itself with SIGKILL, without output.
 //! - `FAKE_OP_READ_EXIT=<n>`: exits with status `n`, without output.
 //! - `FAKE_OP_READ_BIG=1`: writes 2 MiB of `a` instead of the value.
-//! - `FAKE_OP_READ_LINGER=1`: with `FAKE_OP_READ_BIG`, ignores a closed pipe and then sleeps 30 s,
+//! - `FAKE_OP_READ_LINGER=1`: with `FAKE_OP_READ_BIG`, ignores a closed pipe and then sleeps 120 s,
 //!   so only a SIGKILL from the reader ends it.
 //! - `FAKE_OP_READ_RAW_FILE`: path of a file whose bytes replace the value, verbatim.
 //! - `FAKE_OP_READ_HOLD=1`: after the output, starts a `sleep` that inherits stdout (and nothing
@@ -44,6 +45,7 @@
 //!
 //! Knobs of the `version` kind only (all optional; the same order as the `read` knobs):
 //! - `FAKE_OP_VERSION_NO_LF=1`: no LF after `FAKE_OP_VERSION` (an output with no first line end).
+//! - `FAKE_OP_VERSION_WAIT`: path of a file; waits (polling) until it exists, before anything else.
 //! - `FAKE_OP_VERSION_STDERR`: text written to stderr first, verbatim.
 //! - `FAKE_OP_VERSION_SLEEP_MS`: sleeps this long before the output.
 //! - `FAKE_OP_VERSION_KILL=1`: kills itself with SIGKILL, without output.
@@ -60,7 +62,7 @@
 mod support;
 
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -170,6 +172,20 @@ fn lookup(reference: &OsString) -> Result<Option<Vec<u8>>, String> {
 const BIG_STDERR: usize = 1 << 20;
 const BIG_STDOUT: usize = 2 << 20;
 const POLL_MS: u64 = 5;
+/// Longer than the test runner's 30 s limit, so it only ends a fake that a failed test left.
+const GO_PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Waits until the file `go` exists.
+fn wait_for_go(go: &OsStr) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + GO_PATIENCE;
+    while !Path::new(go).exists() {
+        if std::time::Instant::now() >= deadline {
+            return Err("the go file did not appear".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(POLL_MS));
+    }
+    Ok(())
+}
 
 /// The bytes `read` writes to stdout: the knob's file, 2 MiB, or the table value.
 fn read_output(reference: &OsString) -> Result<Vec<u8>, String> {
@@ -195,9 +211,7 @@ fn read_output(reference: &OsString) -> Result<Vec<u8>, String> {
 /// What happens before any output: waiting, stderr text, sleeping, dying.
 fn read_prelude() -> Result<(), String> {
     if let Some(go) = env::var_os("FAKE_OP_READ_WAIT") {
-        while !Path::new(&go).exists() {
-            std::thread::sleep(std::time::Duration::from_millis(POLL_MS));
-        }
+        wait_for_go(&go)?;
     }
     let mut stderr = std::io::stderr();
     if env_flag("FAKE_OP_READ_STDERR_BIG") {
@@ -285,10 +299,7 @@ fn hold_midway(dir: &Path, value: &[u8]) -> Result<(), String> {
         .map_err(failed("write the value"))?;
     wait_until_drained()?;
     support::write_record(dir, "read_partial", "1").map_err(failed("record the hold"))?;
-    while !Path::new(&go).exists() {
-        std::thread::sleep(std::time::Duration::from_millis(POLL_MS));
-    }
-    Ok(())
+    wait_for_go(&go)
 }
 
 fn read(dir: &Path, reference: &OsString) -> Result<(), String> {
@@ -300,7 +311,7 @@ fn read(dir: &Path, reference: &OsString) -> Result<(), String> {
     // goes on regardless (Rust ignores SIGPIPE), so only a SIGKILL can end it.
     let written = stdout.write_all(&value).and_then(|()| stdout.flush());
     if env_flag("FAKE_OP_READ_LINGER") {
-        std::thread::sleep(std::time::Duration::from_secs(30));
+        std::thread::sleep(std::time::Duration::from_secs(120));
     }
     written.map_err(failed("write the value"))?;
     if env_flag("FAKE_OP_READ_HOLD") {
@@ -309,8 +320,11 @@ fn read(dir: &Path, reference: &OsString) -> Result<(), String> {
     support::write_record(dir, "read_end", "done").map_err(failed("record the end"))
 }
 
-/// What happens before the version output: stderr text, sleeping, dying.
-fn version_prelude() {
+/// What happens before the version output: waiting, stderr text, sleeping, dying.
+fn version_prelude() -> Result<(), String> {
+    if let Some(go) = env::var_os("FAKE_OP_VERSION_WAIT") {
+        wait_for_go(&go)?;
+    }
     if let Some(text) = env::var_os("FAKE_OP_VERSION_STDERR") {
         let _ = std::io::stderr().write_all(text.as_bytes());
     }
@@ -330,10 +344,11 @@ fn version_prelude() {
     {
         std::process::exit(code);
     }
+    Ok(())
 }
 
 fn version(dir: &Path) -> Result<(), String> {
-    version_prelude();
+    version_prelude()?;
     let mut text = env::var("FAKE_OP_VERSION").unwrap_or_else(|_| DEFAULT_VERSION.into());
     if !env_flag("FAKE_OP_VERSION_NO_LF") {
         text.push('\n');

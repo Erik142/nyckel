@@ -94,9 +94,7 @@ fn a_directory_that_grants_group_permission_fails_the_lookup() {
 fn a_directory_that_cannot_be_searched_fails_the_lookup() {
     // A superuser can search any directory, so the failure cannot be provoked there.
     // SAFETY: geteuid cannot fail and takes no arguments.
-    if unsafe { libc::geteuid() } == 0 {
-        return;
-    }
+    assert_ne!(unsafe { libc::geteuid() }, 0, "needs a non-root user");
     let tmp = TempDir::new().unwrap();
     let store = store_at(tmp.path().join("records"));
     store.ensure_dir().unwrap();
