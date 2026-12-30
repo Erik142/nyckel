@@ -6,6 +6,7 @@ use std::os::unix::ffi::OsStrExt;
 
 use crate::backend::{EntryName, onepassword};
 use crate::error::{Failure, code};
+use crate::fill::{self, PaneId};
 use crate::shell_init::Shell;
 
 pub const USAGE: &str = "\
@@ -23,6 +24,7 @@ Usage:
   nyckel rm <entry>                             delete an entry
   nyckel ls                                     list entries
   nyckel migrate [--delete-old]                 copy the entries stored by ssh-pass
+  nyckel fill --pane <pane_id> [--no-enter]     type a password into a tmux pane
   nyckel --eval <fish|bash|zsh> [--no-git]      print shell setup code
   nyckel --help | --version
 
@@ -34,7 +36,7 @@ Usage:
 const RESERVED_WORDS: [&str; 7] = ["ls", "-h", "--help", "-V", "--version", "--ssh", "--eval"];
 
 /// Words that no nyckel option may precede (BR-26 a) and that are never destinations.
-const STANDALONE_WORDS: [&str; 9] = [
+const STANDALONE_WORDS: [&str; 10] = [
     "-h",
     "--help",
     "-V",
@@ -44,6 +46,7 @@ const STANDALONE_WORDS: [&str; 9] = [
     "rm",
     "ls",
     "migrate",
+    "fill",
 ];
 
 /// A nyckel option in the leading position (BR-26).
@@ -126,6 +129,8 @@ pub enum Mode {
     Migrate {
         delete_old: bool,
     },
+    /// `fill --pane <pane_id> [--no-enter]`: type a chosen secret into a tmux pane (FR-270).
+    Fill(fill::Request),
     /// `--eval <shell> [--no-git]`: print the shell setup code (FR-247).
     Eval {
         shell: Shell,
@@ -273,13 +278,43 @@ fn migrate_mode(args: &[OsString]) -> Result<Mode, Failure> {
     Ok(Mode::Migrate { delete_old })
 }
 
-/// The forms without nyckel options (BR-26 a): help, version, management and migration.
+/// `--pane <pane_id>` once and `--no-enter` at most once, in any order (BR-57, E-93).
+fn fill_mode(args: &[OsString]) -> Result<Mode, Failure> {
+    let (mut pane, mut no_enter) = (None, false);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let given_before = match arg.to_str() {
+            Some("--pane") => {
+                let id = args.next().and_then(|raw| PaneId::parse(raw));
+                let needs_id = || usage_error("--pane needs a tmux pane ID such as %3");
+                pane.replace(id.ok_or_else(needs_id)?).is_some()
+            }
+            Some("--no-enter") => std::mem::replace(&mut no_enter, true),
+            _ => {
+                let reason = "fill takes only --pane <pane_id> and --no-enter";
+                return Err(usage_error(reason));
+            }
+        };
+        if given_before {
+            let option = arg.to_string_lossy();
+            return Err(usage_error(&format!("option {option} given twice")));
+        }
+    }
+    let pane = pane.ok_or_else(|| usage_error("fill needs --pane <pane_id>"))?;
+    Ok(Mode::Fill(fill::Request {
+        pane,
+        enter: !no_enter,
+    }))
+}
+
+/// The forms without nyckel options (BR-26 a): help, version, management, migration and fill.
 fn standalone_mode(verb: &str, rest: &[OsString]) -> Result<Mode, Failure> {
     match (verb, rest) {
         ("--help" | "-h", []) => Ok(Mode::Help),
         ("--version" | "-V", []) => Ok(Mode::Version),
         ("--help" | "-h" | "--version" | "-V", _) => Err(usage_error("unrecognised arguments")),
         ("migrate", _) => migrate_mode(rest),
+        ("fill", _) => fill_mode(rest),
         _ => management_mode(verb, rest),
     }
 }

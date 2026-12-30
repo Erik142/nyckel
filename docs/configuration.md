@@ -1,6 +1,6 @@
 # Configuration
 
-nyckel reads one TOML file. It maps hosts to entry names and never holds a password.
+nyckel reads one TOML file. It maps hosts to entry names, can describe entries, and never holds a password.
 
 ## Location
 
@@ -44,6 +44,9 @@ entry = "lab/boards"
 | `match` in `[[host]]` | yes | Which destinations the rule covers: a [pattern](#patterns) or an [address range](#address-ranges), 1 to 255 bytes |
 | `entry` in `[[host]]` | yes | The entry with the password: an [entry name](usage.md#store-passwords) or a [1Password reference](1password.md) |
 | `default` | no | The entry for hosts that no rule matches. See [below](#the-default-entry). |
+| `[[entry]]` | no | [Describes an entry](#descriptions-for-the-picker) for `nyckel fill`. At most 1000. |
+| `name` in `[[entry]]` | yes | An [entry name](usage.md#store-passwords) or a [1Password reference](1password.md), in only one table |
+| `description` in `[[entry]]` | no | 1 to 255 bytes of text |
 
 Any other key is an error, so a typing mistake cannot switch a rule off without notice.
 
@@ -108,6 +111,29 @@ nyckel reports `unknown key`.
 > With a `default`, nyckel answers the password prompt of **every** server that no rule matches, and
 > without the host check. With the [shell setup](shell-setup.md) this includes hosts that `git` takes
 > from a submodule URL. Leave it out unless you need it. Generic mode does not use it.
+
+## Descriptions for the picker
+
+[`nyckel fill`](usage.md#fill-a-password-into-a-tmux-pane) shows the description next to the name and
+searches both.
+
+```toml
+[[entry]]
+name = "lab/boards"
+description = "Lab boards, root on serial"
+
+[[entry]]
+name = "op://Infra/nas/password"
+```
+
+An `[[entry]]` table binds nothing: it does not give a host this password and changes no other mode. A
+`name` that the password store does not have is not offered. A 1Password reference is offered, with or
+without a description.
+
+Descriptions are **not secret**: do not put a password in one. The picker shows control characters in a
+visible form.
+
+nyckel 0.4.0 and older refuse a file with an `[[entry]]` table.
 
 ## Errors
 

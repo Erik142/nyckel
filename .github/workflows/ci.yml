@@ -75,11 +75,38 @@ jobs:
         run: cargo test --locked --features test-backend --no-run
       # NFR-26: the real-shell tests of `nyckel --eval`. bash is part of the image.
       # The macOS job has no fish, so its fish tests are skipped there; the Linux jobs run them.
-      - name: install fish, zsh and strace (network allowed)
+      - name: install fish, zsh, strace, tmux and fzf (network allowed)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends fish zsh strace
+          sudo apt-get install -y --no-install-recommends fish zsh strace tmux fzf
+      # SC-318: the tests of `nyckel fill` need tmux 3.2 or later and fzf.
+      # Homebrew has no bottles of them for Intel Macs and would build them from source, so an
+      # Intel runner takes the pinned upstream binaries.
+      - name: install tmux and fzf (network allowed)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          set -euo pipefail
+          if [ "$(uname -m)" = arm64 ]; then
+            brew install tmux fzf
+            exit 0
+          fi
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          fetch() { # url sha256
+            curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/tool.tar.gz" "$1"
+            echo "$2  $RUNNER_TEMP/tool.tar.gz" | shasum -a 256 -c -
+            tar -xzf "$RUNNER_TEMP/tool.tar.gz" -C "$bin"
+          }
+          fetch https://github.com/tmux/tmux-builds/releases/download/v3.8a/tmux-3.8a-macos-x86_64.tar.gz \
+            d672f75b75151c27554ba0bd2ed18077db3d4117546381ec38ae5e669b2a2aba
+          fetch https://github.com/junegunn/fzf/releases/download/v0.77.0/fzf-0.77.0-darwin_amd64.tar.gz \
+            92b032c369b1170cb11bb6794b22587c5b5f9526b199d61c03f64738cf393a46
+          "$bin/tmux" -V
+          "$bin/fzf" --version
+          echo "$bin" >>"$GITHUB_PATH"
 
       # NFR-04: the suite runs with no network, no native keychain / Secret Service and no sshd.
       # Native (#[ignore]) and E2E tests are separate targets (native.yml, e2e.yml).
@@ -91,6 +118,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           NYCKEL_REQUIRE_SHELLS: bash zsh fish
+          NYCKEL_REQUIRE_TMUX: "1"
         run: |
           set -euo pipefail
           # sudo drops the environment, so every variable the tests need is listed here. The runner
@@ -98,7 +126,7 @@ jobs:
           # root raises it; the soft limit stays 0.
           off() { sudo unshare --net -- prlimit --core=0:unlimited setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
             env "PATH=$PATH" "HOME=$HOME" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
-            "NYCKEL_REQUIRE_SHELLS=$NYCKEL_REQUIRE_SHELLS" "$@"; }
+            "NYCKEL_REQUIRE_SHELLS=$NYCKEL_REQUIRE_SHELLS" "NYCKEL_REQUIRE_TMUX=$NYCKEL_REQUIRE_TMUX" "$@"; }
           # Sanity: the sandbox really has no route out.
           if off bash -c 'exec 3<>/dev/tcp/1.1.1.1/53' 2>/dev/null; then
             echo "network is reachable inside the sandbox" >&2; exit 1
@@ -112,6 +140,7 @@ jobs:
         if: runner.os == 'macOS'
         env:
           NYCKEL_REQUIRE_SHELLS: bash zsh
+          NYCKEL_REQUIRE_TMUX: "1"
         run: |
           set -euo pipefail
           # A sandbox does not run setuid programs; one test needs ps, so ps runs outside it.
@@ -155,6 +184,51 @@ jobs:
           as_ci() { runuser -u ci -- env HOME=/home/ci PATH="/home/ci/.cargo/bin:$PATH" "$@"; }
           as_ci cargo build --locked --release
           as_ci cargo test --locked --no-fail-fast --features test-backend
+
+  tmux-32:
+    # SC-318: `nyckel fill` supports tmux 3.2 or later; Ubuntu 22.04 has 3.2a.
+    name: test (tmux 3.2)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: ubuntu:22.04
+      # An init process that reaps orphans; the tests check that killed processes are gone.
+      options: --init
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    # A container job runs its steps with sh, which has no pipefail here.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: install build tools, tmux and fzf
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential curl ca-certificates git pkg-config tmux fzf
+      - name: tmux version
+        run: |
+          set -euo pipefail
+          version="$(tmux -V)"
+          echo "$version"
+          case "$version" in
+            "tmux 3.2" | "tmux 3.2a") ;;
+            *) echo "expected tmux 3.2 or 3.2a" >&2; exit 1 ;;
+          esac
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The suite checks file permissions, which root ignores, so it runs as a normal user.
+      - name: install Rust (rustup) for a non-root user
+        run: |
+          useradd --create-home ci
+          chown -R ci "$PWD"
+          runuser -u ci -- env HOME=/home/ci sh -c "curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/rustup-init.sh https://sh.rustup.rs && sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain stable"
+      - name: fill tests on tmux 3.2
+        env:
+          NYCKEL_REQUIRE_TMUX: "1"
+        run: |
+          runuser -u ci -- env HOME=/home/ci PATH="/home/ci/.cargo/bin:$PATH" NYCKEL_REQUIRE_TMUX="$NYCKEL_REQUIRE_TMUX" \
+            cargo test --locked --no-fail-fast --features test-backend --test 'fill*'
 
   msrv:
     # NFR-09: minimum supported Rust version 1.87 (rust-version in Cargo.toml).

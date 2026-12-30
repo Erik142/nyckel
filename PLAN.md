@@ -1375,3 +1375,166 @@ started: 2026-12-29 | finished: 2026-12-29 (ready for merge decision) | size: fe
 dispatches: 15 (requirements-engineer:opus/high x1, requirements-auditor:sonnet/high x1, task-planner:sonnet/high x1, implementer:opus/high x4, implementer:sonnet/medium x2, docs-writer:sonnet/medium x1, qa-verifier:sonnet/high x3, code-reviewer:opus/high x1, security-auditor:opus/high x1) | self-implemented tasks: 0
 gate reds: 1 (T-05, newer clippy) | escalations: none | review findings: 0 blockers, 0 majors, minors/lows only
 spec rounds: 2 | tokens: over 2.3M subagent tokens reported
+
+## Plan: Type a stored password into a tmux pane (`nyckel fill`)          spec: reqs/fill.md (v3.5, approved)   planned: 2026-12-29   status: planned
+D3. Branch `feat/fill`. Sequential, `implementer` unless named: T-01 to T-07. The planner committed nothing.
+
+### Assumptions / open risks
+- **A-1 (tmux 3.2)** is unverified. T-02 retires it early. If a 3.2 behaviour differs, stop and raise the minimum with the owner (SC-306, E-95, docs, spec).
+- **Signal cleanup is the design risk (T-06).** `on_signal` calls `_exit` and runs no destructors. FIFO, directory, own pipe, `cat`, `fzf` and tmux children must still go (FR-289), also while waiting for the reader. A `cat` blocked on opening an unlinked FIFO never ends by itself. A blocking secret read cannot be left to a polled flag.
+- **SC-311**: a reader that closes after 1 byte need not make a write fail (the FIFO buffers 1024 bytes). The shim keeps the pipe command alive after closing, so that `pane_pipe` stays 1.
+- The spec names no minimum `fzf` version. Use only old, stable options (Ubuntu 22.04 has 0.29).
+- SC-318 speaks of tmux only. Tests with the real `fzf` (SC-298) follow the same skip rule, and `NYCKEL_REQUIRE_TMUX` requires `fzf` too.
+- tmux under a C locale can replace non-ASCII text: pass `-u` to tmux calls.
+- A pipe made between the BR-60 check and the opening stays (`if-shell -F`); cleanup closes a pipe only while `@nyckel_fill` names the run.
+- `reqs/fill.md` must be tracked with the first commit (SC-236 reads tracked files). No new text holds the old project name.
+- The secret in a test pane's record trips the canary guard: record files are named `answer-*` (`tests/common/canary.rs`).
+
+### Test shims (built in T-01, used by all later tasks)
+- `tests/common/tmux.rs`: finds the real `tmux`/`fzf` in the test process's `PATH`; starts a private server (`-u -S <sandbox>/s -f /dev/null`, sandbox environment) and kills only that one on drop. Every harness call passes `-S`; `TMUX` is never inherited. Helper `require_tmux()` skips when tmux is missing or older than 3.2, and fails instead when `NYCKEL_REQUIRE_TMUX` is set.
+- Never put `/opt/homebrew/bin` or another system tool directory on the sandbox `PATH` (the real `op` is there; `op_guard` panics).
+- `bin/tmux`: `sh` script that logs its arguments and runs the real tmux by absolute path. A control file selects a fault: drop `pipe-pane` (SC-310), replace its command (SC-311), delay the second BR-60 call 3 s (SC-321), hang the first (SC-312).
+- `bin/fzf`: `sh` script that records arguments, environment and stdin, then returns input line N, exits with a status, or blocks. SC-298 links the real `fzf` instead.
+- `testbins/fake_pane.rs` (`test-backend` only): sets `ICANON`/`ECHO` as asked, records raw bytes (CR not translated; CR ends a canonical line). Copies named `ssh`, `picocom`, `screen`, ... give `pane_current_command` (SC-292); keep them out of the sandbox `bin/` that holds fake `ssh`.
+
+### Definition of Done (all tasks)
+- Gate **G**: `cargo fmt --all --check && cargo clippy --locked --all-targets --features test-backend -- -D warnings && cargo clippy --locked --all-targets -- -D warnings && cargo clippy --locked -- -D warnings && NYCKEL_REQUIRE_TMUX=1 cargo test --locked --features test-backend` (tmux 3.8, fzf 0.74 local)
+- Gate **GL** (Linux compile): `cargo clippy --locked --all-targets --features test-backend --target x86_64-unknown-linux-gnu -- -D warnings`
+- Gate **T32** (tmux 3.2a, Docker; verified 2026-12-29): the steps of job `tmux-32` in `.github/workflows/ci.yml`, run in `docker run --rm --init -v "$PWD":/src:ro -w /src ubuntu:22.04`.
+- MSRV: `cargo +1.87.0 check --locked --all-targets --features test-backend` if that toolchain is installed.
+- One test per SC, named as in the spec, written first and seen failing; no skipped or weakened tests; no new crate (NFR-29); no new warnings; no secret in code, logs or commits.
+- Never on this machine: the user's tmux server, `cargo test -- --ignored`, `NYCKEL_NATIVE_TESTS`, `scripts/bench.sh`, or a hand-started build without `test-backend`.
+- Commits are `feat:` or lower, without `!` or `BREAKING CHANGE:`. No push without the owner's order.
+- Closing gate: besides the final `qa-verifier` and `code-reviewer` pass, `security-auditor` reviews the whole diff (argv/env/log/buffer leaks, wrong-pane typing, FIFO permissions and escaping, signal cleanup).
+
+### Execution order
+Walking skeleton: T-01. Parallel group G1 {T-02, T-03} (`.github/**` and `src/**`, `tests/**` are disjoint). Critical path: T-01 -> T-03 -> T-04 -> T-05 -> T-06 -> T-07. T-02 must be resolved (A-1) before T-05.
+
+### Tasks
+#### T-01 — Walking skeleton: binding, popup, picker, `pipe-pane` delivery on a private tmux server          [x] done
+- Type: skeleton
+- Requirements: FR-270, FR-271, FR-272, FR-287 (order of hardening), BR-57, BR-59 (native names), BR-63
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — secret delivery through tmux, path escaping, a new test harness
+- Depends on: none
+- Files owned: `src/fill.rs`, `src/fill/**`, `src/main.rs`, `src/cli.rs`, `src/cli/tests.rs`, `src/error.rs` (status 12), `tests/fill.rs`, `tests/fill_args.rs`, `tests/fill_binding.rs`, `tests/common/**`, `testbins/fake_pane.rs`, `Cargo.toml`, `docs/usage.md` (binding block only)    Must not touch: `.github/**`, `REQS.md`, `src/askpass*`
+- Context: proves D-1 and A-2 end to end with the fake backend before the safety work. Reuse `Backend`, `Secret`, `ProtectedLine`, `mgmt::protect`; `tmux`/`fzf` are looked up in absolute `PATH` elements only. One BR-60 format call exists from the start (`pane is gone` and an existing pipe, exit 12) so that SC-317 has a failure to show.
+- Acceptance: SC-278 `fill_types_the_chosen_secret_and_enter`, SC-279 `no_enter_types_only_the_secret`, SC-283 `a_temporary_path_with_special_characters_works`, SC-317 `the_documented_binding_fills_the_pane_it_was_pressed_in`, SC-301 `fill_usage_errors_touch_nothing`, SC-302 `a_host_named_fill_is_reached_with_ssh_or_a_user`, SC-303 `fill_under_an_entry_variable_is_a_prompt`, SC-304 `help_names_the_fill_form`
+- Verification: `NYCKEL_REQUIRE_TMUX=1 cargo test --locked --features test-backend --test fill --test fill_args --test fill_binding`; G; GL
+- Gate: host    Risk/notes: tmux expands `#` and `%` in the pipe command; attach needs `TERM` in the cleared environment; keep the socket path short (104 bytes on macOS). Not usable as a feature until T-03.
+
+#### T-02 — CI: run the tmux tests, with one job on tmux 3.2          [x] done, CI run pending a push
+- Type: enabling (retires A-1)
+- Requirements: SC-318, A-1, D-9
+- Agent: ci-pipeline-engineer    Priority: P0    Size: S    Parallel group: G1
+- Difficulty: D2 — known workflow, one new job
+- Depends on: T-01
+- Files owned: `.github/workflows/ci.yml`, gate T32 line of this section    Must not touch: `src/**`, `tests/**`
+- Context: spec SC-318. Failures of the 3.2 run that need product or test changes go back to `implementer` (after T-03).
+- Acceptance criteria:
+  - [ ] Linux and macOS test jobs install `tmux` and `fzf` while the network is up and set `NYCKEL_REQUIRE_TMUX`; on Linux it is also in the `env` list of the `off()` function, which drops all other variables
+  - [ ] A further job (for example `ubuntu:22.04`, tmux 3.2a) prints `tmux -V`, fails unless it is 3.2 or 3.2a, and runs the fill tests with `NYCKEL_REQUIRE_TMUX`
+  - [ ] `glibc-231` (tmux 3.0a) and `msrv` still pass: fill tests skip there
+  - [ ] Actions stay pinned by commit SHA, `permissions` unchanged
+- Verification: gate T32 locally (run SC-278, SC-283, SC-317 green on 3.2a); `actionlint` if installed; green `ci` run after the owner allows a push (report as not run until then)
+- Gate: host (+ Docker), CI
+
+#### T-03 — Pane refusals, second check, echo state and confirmation          [x] done
+- Type: slice
+- Requirements: FR-273, FR-282, FR-283, FR-284, BR-60, BR-61, BR-62, D-2, D-3, D-5, D-6, E-94 to E-98
+- Agent: implementer    Priority: P0    Size: M    Parallel group: G1
+- Difficulty: D3 — terminal state and ordering decide whether a password is shown or misdirected
+- Depends on: T-01
+- Files owned: `src/fill.rs`, `src/fill/**`, `src/tty.rs`, `tests/fill_refusals.rs`, `tests/fill.rs`, `tests/fill_args.rs`, `tests/common/**`, `testbins/fake_pane.rs`    Must not touch: `.github/**`, `src/askpass*`
+- Context: spec "Safety", BR-60 to BR-62. BR-61 is a pure function of (command, terminal flags) with unit tests; `#{pane_tty}` is opened with `O_NOCTTY`.
+- Acceptance: SC-280 `leaving_the_picker_types_nothing`, SC-285 `a_pane_that_cannot_take_the_secret_is_refused_before_the_picker`, SC-286 `the_pane_is_checked_again_before_typing`, SC-287 `a_changed_program_is_refused`, SC-288 `an_echo_state_that_changes_after_the_choice_is_refused`, SC-289 `a_pane_that_shows_input_needs_a_confirmation`, SC-290 `an_unreadable_terminal_needs_a_confirmation`, SC-291 `a_password_prompt_needs_no_confirmation`, SC-292 `a_relay_is_reported_as_not_checkable`, SC-305 `missing_programs_and_tmux_are_reported`, SC-306 `tmux_versions_before_3_2_are_refused`
+- Verification: `NYCKEL_REQUIRE_TMUX=1 cargo test --locked --features test-backend --test fill --test fill_refusals --test fill_args`; G; GL
+- Gate: host    Risk/notes: the confirmation tests run nyckel on a pseudo-terminal (`tests/common/pty.rs`). Read the secret only after the confirmation; assert read count 0 on every refusal and "no".
+
+#### T-04 — Picker: references, `[[entry]]` descriptions, pane context, 1Password read          [x] done
+- Type: slice
+- Requirements: FR-270, FR-274 to FR-281, FR-285, FR-291, BR-58, BR-59, D-7, D-8, E-99, E-100
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — untrusted pane text and file text shown to the operator; selection integrity; environment of `fzf`
+- Depends on: T-03
+- Files owned: `src/config.rs`, `src/config/schema.rs`, `src/config/tests.rs`, `src/fill.rs`, `src/fill/**`, `src/display.rs`, `src/backend/onepassword.rs`, `tests/fill_picker.rs`, `tests/fill.rs`, `tests/config_file.rs`, `tests/common/**`    Must not touch: `src/askpass*`, `src/preflight*`
+- Context: spec "Configuration" and "Picker". Select by line position, never by text; strip every `FZF_*` variable; reuse `display_one_line` and the `op` read of BR-46.
+- Acceptance: SC-284 `fill_types_a_1password_secret`, SC-293 `the_picker_lists_native_entries_and_every_reference`, SC-294 `the_picker_shows_the_pane_context`, SC-295 `shown_text_has_no_control_characters`, SC-296 `fzf_gets_texts_on_stdin_only`, SC-297 `equal_looking_lines_select_the_right_entry`, SC-298 `the_real_fzf_searches_name_and_description`, SC-299 `references_are_offered_when_the_store_cannot_be_listed`, SC-300 `nothing_to_offer_is_an_error`, SC-307 `entry_tables_are_checked`, SC-308 `entry_tables_do_not_affect_other_modes`
+- Verification: `NYCKEL_REQUIRE_TMUX=1 cargo test --locked --features test-backend --test fill_picker --test fill --test config_file`; `cargo test --locked --features test-backend --bin nyckel config`; G; GL
+- Gate: host
+
+#### T-05 — Secret bytes, failed reads, time limits and incomplete writes          [x] done
+- Type: slice
+- Requirements: FR-285, FR-289, BR-63, BR-64, BR-65, NFR-28, D-4, E-96, E-101 to E-105
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — deadlines around a FIFO with no reader and a partial secret in a pane
+- Depends on: T-04, T-02
+- Files owned: `src/fill.rs`, `src/fill/**`, `tests/fill.rs`, `tests/fill_failures.rs`, `tests/common/**`, `testbins/fake_pane.rs`    Must not touch: `src/askpass*`, `src/process_guard*`
+- Context: spec BR-63, BR-64, error cases. Open the FIFO non-blocking against the NFR-28 deadline and write through that one opening.
+- Acceptance: SC-281 `fill_types_long_and_non_ascii_secrets_unchanged`, SC-282 `a_secret_that_cannot_be_typed_is_refused`, SC-309 `a_failed_read_types_nothing`, SC-310 `a_pipe_without_a_reader_ends_in_time`, SC-311 `an_interrupted_write_is_reported_as_incomplete`, SC-312 `a_tmux_call_that_hangs_is_ended`, SC-321 `a_slow_second_check_types_nothing`
+- Verification: `NYCKEL_REQUIRE_TMUX=1 cargo test --locked --features test-backend --test fill --test fill_failures`; G; GL; T32
+- Gate: host (+ Docker)    Risk/notes: canonical terminals cut lines at 1024 bytes (SC-281 uses raw mode and `y`).
+
+#### T-06 — Signals, hardening failures and the secrecy sweep          [x] done
+- Type: security
+- Requirements: FR-286 to FR-289, BR-66, E-106, E-107
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — async-signal-safe cleanup of files, a tmux pipe, children and secret buffers
+- Depends on: T-05
+- Files owned: `src/process_guard.rs`, `src/process_guard/**`, `src/fill.rs`, `src/fill/**`, `tests/fill_failures.rs`, `tests/canary_sweep.rs`, `tests/common/**`    Must not touch: `src/askpass*` (askpass behaviour and SC-185, SC-206, SC-212 stay unchanged)
+- Context: spec FR-286 to FR-289 and the risk above. Settle the cleanup design first and state it in the report.
+- Acceptance: SC-313 `a_signal_during_fill_leaves_nothing_behind` (SIGINT, SIGTERM, SIGHUP in the picker, at the confirmation, in a blocked read, waiting for the reader), SC-314 `a_signal_while_typing_zeroes_the_secret`, SC-315 `failed_hardening_or_handler_setup_ends_fill_before_any_store_access`, SC-316 `the_secret_appears_only_in_the_pane`
+- Verification: `NYCKEL_REQUIRE_TMUX=1 cargo test --locked --features test-backend --test fill_failures --test canary_sweep`; `cargo test --locked --features test-backend --bin nyckel fill`; `cargo test --locked --features test-backend --bin nyckel process_guard`; G; GL; T32
+- Gate: host (+ Docker)    Risk/notes: SC-316 has a positive control (the target pane got the secret) and also checks `list-buffers`, `show-messages` and process arguments and environment.
+
+#### T-07 — Documentation and `REQS.md` revision 3.5          [x] done
+- Type: docs
+- Requirements: FR-290, NFR-29, spec "Documentation" 1 to 6 and "Contract changes"
+- Agent: docs-writer    Priority: P1    Size: S    Parallel group: -
+- Difficulty: D2 — security wording that must not promise more than the code does
+- Depends on: T-06
+- Files owned: `README.md`, `docs/usage.md`, `docs/command-line.md`, `docs/configuration.md`, `docs/config.example.toml`, `docs/security-model.md`, `docs/security-inspection.md`, `REQS.md`, `reqs/index.md`    Must not touch: `src/**`, `tests/**`, `reqs/fill.md`
+- Context: edit `REQS.md` by search, never read it whole. SC-317 reads the binding from `docs/usage.md`: keep that line exact.
+- Acceptance criteria:
+  - [ ] SC-320: every point of "Documentation" 1 to 6 is present, including no host binding, the echo risk and the `screen` confirmation; the `[[entry]]` block passes `tests/docs.rs`; A-3 (`pwfeedback`) is noted
+  - [ ] `docs/command-line.md` has the form, exit status 12, the wider meaning of 1, 3, 5 and 8, `TMUX`, and `fill` among the names that need `--ssh` (BR-57)
+  - [ ] `REQS.md` is version 3.5 with a revision line, and carries the contract changes: FR-121, BR-26 a, BR-38 (`fill` is a command word); BR-28 f (`[[entry]]`); additions to BR-09, BR-22, FR-42, FR-47, FR-70, FR-180, FR-181 per BR-65, BR-66, FR-287, FR-288
+- Verification: `cargo test --locked --features test-backend --test docs --test config_reference --test readme_binding --test old_name`; `NYCKEL_REQUIRE_TMUX=1 cargo test --locked --features test-backend --test fill_binding`; `mdbook build` if installed
+- Gate: host
+
+### Manual check (owner, release-blocking)
+- SC-319: on macOS and Linux with the real store, a local `sudo`, a `sudo` over SSH and a serial-console login with the documented binding. Record tmux and `fzf` versions, the state shown for each, and the keychain and 1Password dialogs (A-4) in the pull request.
+
+### Traceability
+| Requirement | Tasks | Verified by |
+|---|---|---|
+| FR-270 to FR-272, BR-57, BR-63 | T-01, T-04, T-05 | SC-278, SC-279, SC-283, SC-301 to SC-304, SC-317 |
+| FR-273, D-5 | T-03 | SC-280, SC-289 |
+| FR-274, FR-275, BR-58, D-7 | T-04 | SC-307, SC-308 |
+| FR-276 to FR-281, FR-291, BR-59, D-8 | T-04 | SC-293 to SC-300 |
+| FR-282 to FR-284, BR-60 to BR-62, D-2, D-3 | T-03 | SC-285 to SC-292 |
+| FR-285 | T-04, T-05 | SC-284, SC-309 |
+| FR-286 to FR-289, BR-66, D-1 | T-06 (order from T-01) | SC-313 to SC-316 |
+| BR-64, BR-65, D-4, D-6 | T-05 | SC-281, SC-282 |
+| NFR-28 | T-05 | SC-310, SC-321 |
+| NFR-29, FR-290 | all, T-07 | inspection, SC-304, SC-320 |
+| D-9, A-1, E-95 | T-02, T-03 | SC-306, SC-318 |
+| E-93, E-94 | T-01, T-03 | SC-301, SC-305 |
+| E-96 to E-98 | T-03, T-05 | SC-285 to SC-288, SC-312, SC-321 |
+| E-99 to E-105 | T-04, T-05 | SC-282, SC-299, SC-300, SC-309 to SC-311 |
+| E-106, E-107 | T-06 | SC-313, SC-315 |
+| SC-319 | manual | owner |
+
+### Task status log   (orchestrator updates checkboxes; never delete history)
+- 2026-12-29: planned (7 tasks; G1 = T-02, T-03).
+
+### Metrics
+started: 2026-12-29T18:35 | finished: 2026-12-29T21:51 | size: feature | difficulty: D3
+dispatches: 18 (requirements-engineer:opus/high x1, requirements-auditor:sonnet/high x1, task-planner:sonnet/high x1, implementer:opus/high x5, ci-pipeline-engineer:sonnet/medium x1, docs-writer:sonnet/medium x1, qa-verifier:sonnet/high x6, code-reviewer:opus/high x1, security-auditor:opus/high x1) | self-implemented tasks: 0
+gate reds: 1 (racy fill_binding test, fixed by orchestrator) | escalations: none | review findings: 0 blockers / 0 majors / minors open (see Open items)
+spec rounds: 2 | tokens: n/a
+
+### Open items after final review (2026-12-29, not fixed)
+- Security lows: echo state not re-read right before the write; FIFO reopen without O_NOFOLLOW/fstat; CI image and rustup not pinned; security-model.md "two exceptions" wording.
+- Test/code hygiene: tmux-32 job does not run canary_sweep; DN-10 and an askpass cross-thread signal test; third copy of the check-and-copy secret code; files over 400 lines.
+- SC-319 manual check (release-blocking); CI run needs a push.

@@ -32,3 +32,9 @@ entry = "lab/boards"
 [[host]]
 match = "backup@nas.example.net"
 entry = "op://Infra/nas/password"
+
+# Optional: what "nyckel fill" shows next to an entry. It binds nothing to a host, and the text is
+# not secret. nyckel 0.4.0 and older refuse a file with this table.
+[[entry]]
+name = "lab/boards"
+description = "Lab boards, root on serial"

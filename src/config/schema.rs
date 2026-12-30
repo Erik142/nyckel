@@ -1,13 +1,13 @@
 //! Content checks of the config file with line numbers (BR-28 d to g). Line numbers come from
 //! the byte spans of `toml_edit` (see `docs/decisions/toml-parser.md`). No reason text holds a
-//! value or a key name from the file other than the four schema keys.
+//! value or a key name from the file other than the schema keys.
 
 use std::ffi::OsStr;
 
 use toml_edit::{ImDocument, Item, Table};
 
 use super::pattern::{self, PatternProblem};
-use super::{MAX_MATCH_LEN, MAX_RULES, Rule};
+use super::{Entry, MAX_DESCRIPTION_LEN, MAX_ENTRY_TABLES, MAX_MATCH_LEN, MAX_RULES, Rule};
 use crate::backend::{EntryName, InvalidEntryName, Source};
 
 /// What a valid file holds.
@@ -16,6 +16,7 @@ pub(super) struct Parsed {
     pub rules: Vec<Rule>,
     /// Line of each rule's `[[host]]` header, parallel to `rules` (BR-36).
     pub rule_lines: Vec<usize>,
+    pub entries: Vec<Entry>,
 }
 
 /// A failed check: the reason of BR-28 g and, where there is one, its line.
@@ -70,16 +71,25 @@ fn check_schema(root: &Table, text: &str) -> Result<Parsed, SchemaError> {
         default: None,
         rules: Vec::new(),
         rule_lines: Vec::new(),
+        entries: Vec::new(),
     };
     for (name, item) in root {
         let line = key_line(root, name, 1, text);
         match name {
             "default" => parsed.default = Some(entry_name(item, "default", line)?),
             "host" => (parsed.rules, parsed.rule_lines) = check_hosts(item, line, text)?,
+            "entry" => parsed.entries = check_entries(item, line, text)?,
             _ => return Err(SchemaError::at(line, "unknown key")),
         }
     }
     Ok(parsed)
+}
+
+/// Line of the header of `table`; `fallback` if the parser recorded no span.
+fn header_line(table: &Table, fallback: usize, text: &str) -> usize {
+    table
+        .span()
+        .map_or(fallback, |span| line_at(text.as_bytes(), span.start))
 }
 
 type Hosts = (Vec<Rule>, Vec<usize>);
@@ -90,9 +100,7 @@ fn check_hosts(item: &Item, key_line: usize, text: &str) -> Result<Hosts, Schema
         .ok_or_else(|| SchemaError::wrong_type(key_line, "host"))?;
     let (mut rules, mut lines) = (Vec::new(), Vec::new());
     for (index, table) in tables.iter().enumerate() {
-        let header_line = table
-            .span()
-            .map_or(key_line, |span| line_at(text.as_bytes(), span.start));
+        let header_line = header_line(table, key_line, text);
         if index >= MAX_RULES {
             return Err(SchemaError::at(
                 header_line,
@@ -121,6 +129,61 @@ fn check_rule(table: &Table, header_line: usize, text: &str) -> Result<Rule, Sch
         pattern: pattern.ok_or_else(|| missing("match"))?,
         entry: entry.ok_or_else(|| missing("entry"))?,
     })
+}
+
+/// BR-58.
+fn check_entries(item: &Item, key_line: usize, text: &str) -> Result<Vec<Entry>, SchemaError> {
+    let tables = item
+        .as_array_of_tables()
+        .ok_or_else(|| SchemaError::wrong_type(key_line, "entry"))?;
+    let mut entries: Vec<Entry> = Vec::new();
+    for table in tables {
+        let header_line = header_line(table, key_line, text);
+        if entries.len() >= MAX_ENTRY_TABLES {
+            let reason = format!("more than {MAX_ENTRY_TABLES} [[entry]] tables");
+            return Err(SchemaError::at(header_line, reason));
+        }
+        let entry = check_entry(table, header_line, text)?;
+        if entries.iter().any(|earlier| earlier.name == entry.name) {
+            let line = self::key_line(table, "name", header_line, text);
+            let reason = "'name' is the same as in an earlier [[entry]]";
+            return Err(SchemaError::at(line, reason));
+        }
+        entries.push(entry);
+    }
+    Ok(entries)
+}
+
+fn check_entry(table: &Table, header_line: usize, text: &str) -> Result<Entry, SchemaError> {
+    let (mut entry, mut description) = (None, None);
+    for (name, item) in table {
+        let line = key_line(table, name, header_line, text);
+        match name {
+            "name" => entry = Some(entry_name(item, "name", line)?),
+            "description" => description = Some(description_text(item, line)?),
+            _ => return Err(SchemaError::at(line, "unknown key")),
+        }
+    }
+    let missing = || SchemaError::at(header_line, "[[entry]] without 'name'");
+    Ok(Entry {
+        name: entry.ok_or_else(missing)?,
+        description,
+    })
+}
+
+/// Control characters are allowed: the text is made safe where it is shown (FR-278).
+fn description_text(item: &Item, line: usize) -> Result<String, SchemaError> {
+    let value = item
+        .as_str()
+        .ok_or_else(|| SchemaError::wrong_type(line, "description"))?;
+    match value.len() {
+        0 => Err(SchemaError::at(line, "'description' is empty")),
+        1..=MAX_DESCRIPTION_LEN => Ok(value.to_owned()),
+        _ => {
+            let reason = format!("'description' is longer than {MAX_DESCRIPTION_LEN} bytes");
+            Err(SchemaError::at(line, reason))
+        }
+    }
 }
 
 fn match_pattern(item: &Item, line: usize) -> Result<String, SchemaError> {

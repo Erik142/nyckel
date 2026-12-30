@@ -1,20 +1,25 @@
 //! The `op read` child in the release state (FR-234, DN-17): its PID is published to the signal
 //! handler, which ends the child after zeroing the buffers and before it signals R (FR-246), so
-//! that no `op` outlives nyckel.
+//! that no `op` outlives nyckel. `fill` watches its `tmux` and `fzf` children in the same way
+//! (FR-289); there is never more than one child at a time.
 //! Only `op read` is published; the `op --version` child is left to end by itself (A-77).
 
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use super::{POLL_STEP, REAP_WAIT, SIGNALS};
 
 /// The shared reap limits (`reap.rs`) in the units of the handler's system calls.
 const REAP_WAIT_MS: i64 = REAP_WAIT.as_millis() as i64;
 const POLL_STEP_NS: libc::c_long = POLL_STEP.subsec_nanos() as libc::c_long;
-/// PID of the running `op read` child; 0 when none.
+/// How long a child that uses the terminal may take after SIGTERM to put it back.
+const TERMINAL_WAIT_MS: i64 = 500;
+/// PID of the running watched child; 0 when none.
 static CHILD_PID: AtomicI32 = AtomicI32::new(0);
+/// The child has changed the terminal and puts it back on SIGTERM.
+static CHILD_USES_TERMINAL: AtomicBool = AtomicBool::new(false);
 /// Every test that starts a watched child holds this, here and in `backend::onepassword`: they
 /// all share `CHILD_PID`.
 #[cfg(test)]
@@ -41,6 +46,14 @@ pub(super) fn watch_pid(pid: libc::pid_t) -> ChildWatch {
 /// the start until the PID is published, so a signal in between waits and then finds the child.
 /// The child gets the caller's signal mask back before `exec`: std would pass on the blocked one.
 pub fn spawn_watched(command: &mut Command) -> io::Result<(Child, ChildWatch)> {
+    CHILD_USES_TERMINAL.store(false, Ordering::SeqCst);
+    spawn_then(command, || {})
+}
+
+/// `spawn_watched` for a full-screen program: the handler asks it to end with SIGTERM first, so
+/// that it restores the terminal (E-107).
+pub fn spawn_watched_on_terminal(command: &mut Command) -> io::Result<(Child, ChildWatch)> {
+    CHILD_USES_TERMINAL.store(true, Ordering::SeqCst);
     spawn_then(command, || {})
 }
 
@@ -71,7 +84,7 @@ fn spawn_then(
 }
 
 /// Blocks the handled signals in this thread and returns the mask from before.
-fn block_handled_signals() -> libc::sigset_t {
+pub(super) fn block_handled_signals() -> libc::sigset_t {
     // SAFETY: an all-zero sigset_t is valid input for sigemptyset; the pointers are valid.
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
@@ -86,8 +99,8 @@ fn block_handled_signals() -> libc::sigset_t {
 }
 
 /// Async-signal-safe: `waitpid`, `kill`, `clock_gettime` and `nanosleep` are system calls.
-/// SIGKILL goes to the `op` process only, never its group (A-78). The wait is at most 2000 ms;
-/// a child that has not ended by then is left (BR-46 e). True when a SIGKILL was sent.
+/// SIGKILL goes to the child process only, never its group (A-78). The wait is at most 2000 ms;
+/// a child that has not ended by then is left (BR-46 e). True when a signal was sent.
 pub(super) fn kill_and_wait() -> bool {
     let pid = CHILD_PID.load(Ordering::SeqCst);
     // `waitpid` first: the PID of a child that was reaped may belong to someone else now. The
@@ -95,10 +108,25 @@ pub(super) fn kill_and_wait() -> bool {
     if pid <= 0 || !is_running(pid) {
         return false;
     }
+    if CHILD_USES_TERMINAL.load(Ordering::SeqCst)
+        && ends_after(pid, libc::SIGTERM, TERMINAL_WAIT_MS)
+    {
+        return true;
+    }
+    ends_after(pid, libc::SIGKILL, REAP_WAIT_MS);
+    true
+}
+
+/// Sends `signal` to the running child `pid`; true once it has ended and is reaped, false when
+/// that takes longer than `wait_ms`.
+fn ends_after(pid: libc::pid_t, signal: libc::c_int, wait_ms: i64) -> bool {
     // SAFETY: kill takes a PID and a signal number; no memory is involved.
-    unsafe { libc::kill(pid, libc::SIGKILL) };
+    unsafe { libc::kill(pid, signal) };
     let start = monotonic_ms();
-    while is_running(pid) && monotonic_ms() - start < REAP_WAIT_MS {
+    while is_running(pid) {
+        if monotonic_ms() - start >= wait_ms {
+            return false;
+        }
         let step = libc::timespec {
             tv_sec: 0,
             tv_nsec: POLL_STEP_NS,
