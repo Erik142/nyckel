@@ -81,11 +81,32 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends fish zsh strace tmux fzf
       # SC-318: the tests of `nyckel fill` need tmux 3.2 or later and fzf.
+      # Homebrew has no bottles of them for Intel Macs and would build them from source, so an
+      # Intel runner takes the pinned upstream binaries.
       - name: install tmux and fzf (network allowed)
         if: runner.os == 'macOS'
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: brew install tmux fzf
+        run: |
+          set -euo pipefail
+          if [ "$(uname -m)" = arm64 ]; then
+            brew install tmux fzf
+            exit 0
+          fi
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          fetch() { # url sha256
+            curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/tool.tar.gz" "$1"
+            echo "$2  $RUNNER_TEMP/tool.tar.gz" | shasum -a 256 -c -
+            tar -xzf "$RUNNER_TEMP/tool.tar.gz" -C "$bin"
+          }
+          fetch https://github.com/tmux/tmux-builds/releases/download/v3.8a/tmux-3.8a-macos-x86_64.tar.gz \
+            d672f75b75151c27554ba0bd2ed18077db3d4117546381ec38ae5e669b2a2aba
+          fetch https://github.com/junegunn/fzf/releases/download/v0.77.0/fzf-0.77.0-darwin_amd64.tar.gz \
+            92b032c369b1170cb11bb6794b22587c5b5f9526b199d61c03f64738cf393a46
+          "$bin/tmux" -V
+          "$bin/fzf" --version
+          echo "$bin" >>"$GITHUB_PATH"
 
       # NFR-04: the suite runs with no network, no native keychain / Secret Service and no sshd.
       # Native (#[ignore]) and E2E tests are separate targets (native.yml, e2e.yml).
