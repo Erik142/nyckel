@@ -175,6 +175,10 @@ jobs:
       options: --init
     env:
       DEBIAN_FRONTEND: noninteractive
+    # A container job runs its steps with sh, which has no pipefail here.
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: install build tools, tmux and fzf
         run: |
