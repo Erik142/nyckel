@@ -6,6 +6,7 @@
 | [`nyckel --pass <entry> user@host`](#one-ssh-run-with-an-entry-that-you-name) | `ssh` with an entry that you name, without a rule |
 | [`nyckel --pass <entry> -- <command>`](#generic-mode----bound-to-hosts) | any command that starts `ssh`, such as `scp` or a script |
 | [`nyckel explain user@host`](#check-without-connecting) | see which entry applies |
+| [`nyckel fill --pane <pane_id>`](#fill-a-password-into-a-tmux-pane) | type a password into a tmux pane, for `sudo` or a serial console |
 | [`nyckel add`, `set`, `rm`, `ls`](#store-passwords) | manage the stored passwords |
 
 With the [shell setup](shell-setup.md) you type `ssh`, `scp`, `sftp`, `rsync` and `git` as before.
@@ -111,6 +112,75 @@ nyckel --pass lab/boards -- ./deploy.sh
 ```
 
 This is generic mode, so a rule must bind the entry to each host.
+
+## Fill a password into a tmux pane
+
+`nyckel fill --pane <pane_id> [--no-enter]` lets you pick an entry in `fzf` and types its password into
+that pane, for prompts that do not reach `ssh`: `sudo` or a login on a serial console, on this machine,
+over SSH or over a serial line. It starts only when you run it, and it has **no host binding**: check that
+the pane shows the right prompt of the right machine. Read [what this means](security-model.md#nyckel-fill).
+
+It needs tmux 3.2 or later, `fzf`, and a tmux client: without `TMUX` in the environment it stops.
+
+Add this line to `~/.tmux.conf`. The key then opens a popup that types a stored password into the
+pane where you pressed it:
+
+```tmux
+bind-key F run-shell -C "display-popup -EE 'nyckel fill --pane #{pane_id}'"
+```
+
+Keep the `run-shell -C`: a direct `bind-key F display-popup ...` does not expand `#{pane_id}`. The popup
+closes when `fill` succeeds or you leave it, and stays open to show an error. If the tmux server does not
+find `nyckel`, write its full path. `fill` looks for `tmux`, `fzf` and `op` in the absolute directories of
+its `PATH`.
+
+### Pick an entry
+
+The list holds the entries of the password store and every [1Password reference](1password.md) in
+`config.toml`. An [`[[entry]]` table](configuration.md#descriptions-for-the-picker) adds a description,
+and you can search names and descriptions. If the store cannot be listed, the references are still offered
+and the picker says why. nyckel starts `fzf` without your `FZF_*` variables.
+
+Above the list the picker shows the pane ID, the program in the pane, the last line on its screen and
+whether input there is hidden. Leaving the picker types nothing.
+
+After the password nyckel presses Enter. With `--no-enter` it does not; add it to the command in the
+binding.
+
+### The confirmation
+
+Before it reads the password, nyckel asks `[y/N]` when the pane may show what is typed. Only `y` or `Y`
+types. The pane counts as a relay when its program is `ssh`, `mosh-client`, `telnet`, `picocom`, `minicom`,
+`tio` or `cu`.
+
+| The picker shows | When | Question |
+|---|---|---|
+| `hidden` | another program, at a password prompt (line input on, echo off) | no |
+| `cannot be checked over <program>` | a relay, unless its terminal has line input and echo on | no |
+| `NOT hidden` | a relay with line input and echo on, or another program not at a password prompt, such as a shell | yes |
+| `unknown` | the terminal of the pane cannot be read | yes |
+
+A connected `picocom`, `tio`, `minicom` or `cu` therefore does not ask. `screen` as a serial console asks
+once in each `fill`, because nyckel cannot tell it from a local GNU screen. `sudo` that shows asterisks
+(`pwfeedback`) may ask too.
+
+### When nothing is typed
+
+nyckel types only into the pane that it was given. It refuses, with exit status 12, a pane that is gone,
+whose program has ended, that is in copy mode or another tmux mode, has `synchronize-panes` on or input
+disabled, or already has a `pipe-pane`. It checks this before the picker and again before typing. At the
+second check it also refuses when the program in the pane has changed, or when no question was asked and the
+pane now needs one.
+
+A password that is longer than 1023 bytes or holds a control character, such as a TAB, is not typed (exit
+status 8).
+
+### Known limits
+
+- A pane that closes right after the typing, for example because its program exits when the password is
+  right, makes nyckel report `the password may be incomplete in the pane`, although it arrived.
+- A signal that arrives while nyckel types, for example because you close the popup, can take a few seconds
+  to act.
 
 ## Check without connecting
 

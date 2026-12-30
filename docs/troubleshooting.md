@@ -81,6 +81,11 @@ The message has the form `<file>:<line>: <reason>`, or `<file>: <reason>` when n
 | `'match' has host bits set beyond the prefix length` | Write the first address of the range: `10.0.5.0/24`, not `10.0.5.7/24` |
 | `'entry' is not a valid entry name` | See [Store passwords](usage.md#store-passwords) |
 | `'entry' is not a valid 1Password reference` | See [Write a reference](1password.md#write-a-reference) |
+| `'name' is not a valid entry name`, `'name' is not a valid 1Password reference` | The same for `name` in [`[[entry]]`](configuration.md#descriptions-for-the-picker) |
+| `[[entry]] without 'name'` | Every `[[entry]]` table needs a `name` |
+| `'name' is the same as in an earlier [[entry]]` | Keep one table for each entry |
+| `'description' is empty`, `'description' is longer than 255 bytes` | Use 1 to 255 bytes, or leave the key out |
+| `more than 1000 [[entry]] tables` | Remove tables |
 | `not valid TOML` | Check quotes and brackets on that line |
 
 ## Report a problem

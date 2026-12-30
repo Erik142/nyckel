@@ -17,6 +17,7 @@ pub mod op_audit;
 pub mod op_guard;
 pub mod pty;
 pub mod runner;
+pub mod tmux;
 
 use std::cell::RefCell;
 use std::ffi::OsStr;

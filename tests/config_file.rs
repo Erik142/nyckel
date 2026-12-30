@@ -555,3 +555,31 @@ fn debug_lines_and_errors_name_the_old_config_file_when_it_was_read() {
     let error = format!("nyckel: entry 'router' is bound to no host in {shown}\n");
     assert!(stderr.ends_with(&error), "{stderr}");
 }
+
+// SC-308
+#[test]
+fn entry_tables_do_not_affect_other_modes() {
+    let tables = "[[entry]]\nname = \"router\"\ndescription = \"myhost\"\n\
+                  [[entry]]\nname = \"op://Infra/router/password\"\n";
+    let sandbox = Sandbox::new();
+    sandbox.write_config(tables);
+
+    let output = sandbox.run(&mut sandbox.nyckel(&["myhost"]));
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    assert_eq!(stderr_of(&output), "");
+    assert_eq!(invocations(&sandbox), ["V", "connect"]);
+    assert_eq!(sandbox.record_list("argv"), ["myhost"]);
+    assert!(!entry_recorded(&sandbox));
+
+    for entry in ["router", "op://Infra/router/password"] {
+        let sandbox = Sandbox::new();
+        sandbox.write_config(tables);
+
+        let output = sandbox.run(&mut sandbox.nyckel(&["--pass", entry, "--", "scp"]));
+
+        assert_eq!(output.status.code(), Some(9), "{}", stderr_of(&output));
+        assert_eq!(sandbox.fake_store().count("read", entry), 0, "{entry}");
+        assert!(!sandbox.op_invocations().contains(&"read".to_owned()));
+    }
+}

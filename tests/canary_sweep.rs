@@ -8,6 +8,9 @@
 //!   the files left behind, with a positive control that the release scenarios really carry it
 //!   on the askpass pipe;
 //! - a check that no test file runs nyckel outside the guard.
+//!
+//! `fill` types the secret into a tmux pane, so it has a sweep of its own (SC-316), which also
+//! looks at the running processes and at what the tmux server keeps.
 #![cfg(feature = "test-backend")]
 
 mod common;
@@ -15,10 +18,13 @@ mod common;
 mod support;
 
 use std::fs;
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::Output;
+use std::process::{Child, Command, Output, Stdio};
 
+use common::pty::{WAIT, poll_until};
+use common::runner::kill_group;
+use common::tmux::{Pick, READS_ONE_BYTE, Tmux, TmuxFault};
 use common::{CANARY, Sandbox, StoreMode, run_with_stdin, stderr_of};
 use support::{PASSWORD_PROMPT, askpass_env, generic, install_orig_askpass, self_bound, wrapper};
 
@@ -341,6 +347,88 @@ fn the_scan_sees_the_state_file_and_ignores_it() {
     let state = fs::read(sandbox.state_file()).expect("state file");
     assert!(contains_canary(&state));
     assert_eq!(sandbox.canary_findings(), Vec::<String>::new());
+}
+
+/// Arguments and environment of `child` and of every process that names a path of `sandbox`.
+fn processes_of(sandbox: &Sandbox, child: &Child) -> String {
+    let mut ps = sandbox.command("/bin/ps");
+    let output = common::run(ps.args(["axeww", "-o", "pid=,command="]));
+    let home = sandbox.home_dir();
+    let root = home.parent().unwrap().to_string_lossy();
+    let is_child = |line: &str| line.trim_start().starts_with(&format!("{} ", child.id()));
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| is_child(line) || line.contains(&*root))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+/// Runs `fill` and looks at its processes and files until it ends. Returns its output, the
+/// processes seen and the files with the canary.
+fn watch_fill(sandbox: &Sandbox, cmd: &mut Command) -> (Output, String, Vec<String>) {
+    let mut child = common::guarded(cmd)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (mut processes, mut leaks) = (String::new(), Vec::new());
+    let ended = poll_until(WAIT, || {
+        processes += &processes_of(sandbox, &child);
+        leaks.extend(sandbox.canary_findings());
+        child.try_wait().unwrap().is_some()
+    });
+    if !ended {
+        kill_group(child.id());
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(ended, "still running: {}", stderr_of(&output));
+    leaks.extend(sandbox.canary_findings());
+    (output, processes, leaks)
+}
+
+// SC-316: FR-286
+#[test]
+fn the_secret_appears_only_in_the_pane() {
+    let typed = format!("{CANARY}\r");
+    let runs = [
+        ("exec /bin/cat", 0, typed.as_str()),
+        // Ends with E-105, and the next one with E-104.
+        (READS_ONE_BYTE, 1, &CANARY[..1]),
+        ("sleep 3; exec /bin/cat", 1, ""),
+    ];
+    for (reader, status, in_pane) in runs {
+        let sandbox = Sandbox::new();
+        let Some(tmux) = Tmux::start(&sandbox) else {
+            return;
+        };
+        let store = sandbox.fake_store();
+        let config = store.configure().without_router();
+        config.entry("lab", CANARY).save();
+        tmux.inject(&TmuxFault::ReplaceReader(reader));
+        tmux.pick(Pick::Line(1));
+        let target = tmux.password_prompt("target");
+
+        let (output, processes, leaks) = watch_fill(&sandbox, &mut tmux.fill(&target, &[]));
+
+        let stderr = stderr_of(&output);
+        assert_eq!(output.status.code(), Some(status), "{reader}: {stderr}");
+        assert_eq!(output.stdout, b"", "{reader}");
+        assert!(!stderr.contains(CANARY), "{reader}: stderr");
+        assert_eq!(leaks, Vec::<String>::new(), "{reader}");
+        assert!(!processes.contains(CANARY), "{reader}: a process");
+        let (buffers, messages) = tmux.buffers_and_messages();
+        assert_eq!(buffers, "", "{reader}");
+        assert!(!messages.contains(CANARY), "{reader}: the message log");
+        // Controls: the pane has the secret, the log has the calls, and `ps` showed nyckel and,
+        // where one waits, the reader with its FIFO.
+        assert_eq!(tmux.typed_into(&target), in_pane, "{reader}");
+        assert!(messages.contains("pipe-pane"), "{reader}: {messages}");
+        assert!(processes.contains("fill --pane"), "{reader}: {processes}");
+        let waited = processes.contains("nyckel-fill-");
+        assert!(waited || status == 0, "{reader}: {processes}");
+    }
 }
 
 /// Test files that run nyckel against the real OS store, not the fake one: there is no

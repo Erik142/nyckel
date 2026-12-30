@@ -425,3 +425,116 @@ fn the_warning_text_is_only_for_a_rule_whose_host_pattern_needs_it() {
     );
     assert_eq!(config.warning_text(&quiet), None);
 }
+
+// SC-307
+#[test]
+fn entry_tables_are_checked() {
+    let long = format!(
+        "[[entry]]\nname = \"a\"\ndescription = \"{}\"\n",
+        "x".repeat(256)
+    );
+    let cases = [
+        ("entry = 1\n", "1: 'entry' has the wrong type"),
+        ("[entry]\nname = \"a\"\n", "1: 'entry' has the wrong type"),
+        ("[[entry]]\nname = \"a\"\nhost = \"b\"\n", "3: unknown key"),
+        ("[[entry]]\nname = 1\n", "2: 'name' has the wrong type"),
+        (
+            "[[entry]]\nname = \"hunter two\"\n",
+            "2: 'name' is not a valid entry name",
+        ),
+        (
+            "[[entry]]\nname = \"op://hunter\"\n",
+            "2: 'name' is not a valid 1Password reference",
+        ),
+        (
+            "\n[[entry]]\ndescription = \"hunter\"\n",
+            "2: [[entry]] without 'name'",
+        ),
+        (
+            "[[entry]]\nname = \"a\"\ndescription = [\"hunter\"]\n",
+            "3: 'description' has the wrong type",
+        ),
+        (
+            "[[entry]]\nname = \"a\"\ndescription = \"\"\n",
+            "3: 'description' is empty",
+        ),
+        (&long, "3: 'description' is longer than 255 bytes"),
+        (
+            "[[entry]]\nname = \"hunter\"\n[[entry]]\ndescription = \"x\"\nname = \"hunter\"\n",
+            "5: 'name' is the same as in an earlier [[entry]]",
+        ),
+    ];
+    for (text, expected) in cases {
+        let message = rejected(text);
+        assert_eq!(message, format!("{PATH}:{expected}"), "{text:?}");
+        assert!(!message.contains("hunter"), "{message}");
+    }
+}
+
+// SC-307
+#[test]
+fn valid_entry_tables_keep_their_descriptions() {
+    // 255 bytes, not characters.
+    let longest = format!("{}x", "\u{e9}".repeat(127));
+    let text = format!(
+        "[[entry]]\nname = \"a\"\ndescription = \"{longest}\"\n\
+         [[entry]]\nname = \"b\"\n\
+         [[entry]]\nname = \"op://V/i/f\"\ndescription = \"x\\u001b\\ty\"\n"
+    );
+
+    let config = parse_text(&text).unwrap();
+
+    let description = |name: &str| {
+        let entry = EntryName::parse(OsStr::new(name)).unwrap();
+        config.description(&entry).map(str::to_owned)
+    };
+    assert_eq!(description("a"), Some(longest));
+    assert_eq!(description("b"), None);
+    assert_eq!(description("op://V/i/f"), Some("x\u{1b}\ty".to_owned()));
+    assert_eq!(description("unknown"), None);
+    assert!(config.selects_nothing(), "FR-275");
+}
+
+// SC-307
+#[test]
+fn the_1001st_entry_table_names_the_line_of_its_header() {
+    let tables = |count| -> String {
+        (1..=count)
+            .map(|n| format!("[[entry]]\nname = \"e{n}\"\n"))
+            .collect()
+    };
+
+    assert!(parse_text(&tables(1000)).is_ok());
+    assert_eq!(
+        rejected(&tables(1001)),
+        format!("{PATH}:2001: more than 1000 [[entry]] tables")
+    );
+}
+
+// BR-59
+#[test]
+fn the_references_of_every_table_are_given_once_in_byte_order() {
+    let config = parse_text(
+        "default = \"op://V/b/f\"\n\
+         [[host]]\nmatch = \"h\"\nentry = \"op://V/c/f\"\n\
+         [[host]]\nmatch = \"g\"\nentry = \"native\"\n\
+         [[host]]\nmatch = \"i\"\nentry = \"op://V/a/f\"\n\
+         [[entry]]\nname = \"op://V/B/f\"\n\
+         [[entry]]\nname = \"op://V/c/f\"\n\
+         [[entry]]\nname = \"other\"\n",
+    )
+    .unwrap();
+
+    let references: Vec<&str> = config.references().iter().map(|r| r.as_str()).collect();
+
+    assert_eq!(
+        references,
+        ["op://V/B/f", "op://V/a/f", "op://V/b/f", "op://V/c/f"]
+    );
+    assert!(
+        parse_text("default = \"a\"\n")
+            .unwrap()
+            .references()
+            .is_empty()
+    );
+}

@@ -1,16 +1,13 @@
 use std::cell::RefCell;
 use std::ffi::OsStr;
-use std::io::Write;
-use std::os::fd::{AsRawFd, IntoRawFd};
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use super::entries::Problem;
 use super::*;
 use crate::backend::{BackendError, EntryName, WriteRequest};
 use crate::secret::Secret;
+use crate::test_support::{ZEROED, report_zeroing};
 
 const SECRET: &[u8] = b"old-secret";
 
@@ -117,52 +114,11 @@ fn only_errors_of_the_whole_store_end_the_run() {
 }
 
 const CHILD_VAR: &str = "NYCKEL_TEST_MIGRATE_SIGNAL_CHILD";
-const ZEROED: &str = "the buffer is zeroed";
 
-/// Makes the next write to stderr block, and returns the read end that unblocks it. The signal
-/// handler writes its notice after it has zeroed the buffers, so it stops there.
-fn block_stderr() -> io::PipeReader {
-    let (reader, writer) = io::pipe().expect("pipe");
-    let fd = writer.into_raw_fd();
-    let chunk = [0u8; 512];
-    // SAFETY: `fd` is an open pipe end that is never closed; `chunk` is valid for its length.
-    unsafe {
-        libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK);
-        while libc::write(fd, chunk.as_ptr().cast(), chunk.len()) > 0 {}
-        while libc::write(fd, chunk.as_ptr().cast(), 1) > 0 {}
-        libc::fcntl(fd, libc::F_SETFL, 0);
-        assert!(libc::dup2(fd, libc::STDERR_FILENO) >= 0);
-    }
-    reader
-}
-
-/// A store write that gets a SIGTERM while it runs. A second thread watches the buffer of the
-/// secret, tells on stdout when it is zero and lets the handler go on.
+/// A store write that gets a SIGTERM while it runs.
 fn write_interrupted_by_sigterm(secret: &[u8]) {
     assert_eq!(secret, SECRET);
-    let (address, len) = (secret.as_ptr() as usize, secret.len());
-    let stderr = block_stderr();
-    thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        // SAFETY: the writing thread is stopped in the signal handler, so the buffer stays alive;
-        // the handler changes it with volatile writes.
-        let zeroed =
-            || unsafe { (0..len).all(|i| (address as *const u8).add(i).read_volatile() == 0) };
-        while !zeroed() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
-        }
-        let text = if zeroed() {
-            ZEROED
-        } else {
-            "the secret is still there"
-        };
-        // Not `println!`, which the test harness may capture. The LF flushes the line before the
-        // handler ends the process.
-        writeln!(io::stdout(), "{text}").expect("write to stdout");
-        let mut sink = [0u8; 4096];
-        // SAFETY: `sink` is valid for its length and the read end is open.
-        while unsafe { libc::read(stderr.as_raw_fd(), sink.as_mut_ptr().cast(), sink.len()) } > 0 {}
-    });
+    report_zeroing(secret);
     // SAFETY: raising a signal that the guard handles.
     unsafe { libc::raise(libc::SIGTERM) };
 }

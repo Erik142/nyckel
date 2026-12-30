@@ -114,6 +114,16 @@ impl Pty {
             .expect("write EOF to pty");
     }
 
+    /// Gives the terminal a size; a new one has none, and the real `fzf` shows nothing then.
+    pub fn resize(&self, rows: u16, cols: u16) {
+        // SAFETY: winsize is a plain C struct; all-zero is valid.
+        let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+        (size.ws_row, size.ws_col) = (rows, cols);
+        // SAFETY: the descriptor is open and `size` is a valid in-pointer.
+        let rc = unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ as _, &size) };
+        assert_eq!(rc, 0, "ioctl: {}", std::io::Error::last_os_error());
+    }
+
     pub fn pid(&self) -> u32 {
         self.child.id()
     }

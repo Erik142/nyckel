@@ -1,4 +1,4 @@
-# Security inspection notes (v0.1, v0.2, v0.3 and revisions 3.1 and 3.4)
+# Security inspection notes (v0.1, v0.2, v0.3 and revisions 3.1, 3.4 and 3.5)
 
 Result of reading every path through which nyckel writes output, starts a process, writes a
 file, holds a secret or opens a connection. It backs the requirements that tests can only
@@ -7,7 +7,7 @@ sample: no secret in arguments (FR-43), environment (FR-44), files (FR-45) or st
 backend interface (NFR-06); no IP sockets (NFR-10). For the 1Password backend (v0.3): the buffer
 path of the secret (FR-225), its zeroing on every abort path (FR-233, FR-234), the order of the
 signal handler (DN-10, DN-17), the environment of `op` (BR-47) and no secret in arguments,
-environment or logs. The v0.3 rows start at "FR-225, A-18" below; the v0.1 and v0.2 rows are
+environment or logs. For `nyckel fill` (revision 3.5) see "FR-270 to FR-289" below. The v0.3 rows start at "FR-225, A-18" below; the v0.1 and v0.2 rows are
 amended where v0.3 changed them. For `nyckel migrate` (revision 3.4) see "FR-259 to FR-269" below.
 
 Line numbers refer to the tree this document was committed with (`src/`); re-run the commands
@@ -17,7 +17,7 @@ the canary sweep (`tests/canary_sweep.rs`, SC-66) checks the same properties by 
 
 ## Where a secret exists
 
-Four kinds of process touch a stored secret:
+Five kinds of process touch a stored secret:
 
 | Process | Secret read | Where it lives |
 |---|---|---|
@@ -25,6 +25,7 @@ Four kinds of process touch a stored secret:
 | askpass for the bound ssh process, entry `op://...` (v0.3) | `onepassword::read_into` (`backend/onepassword.rs:183-193`, `run_read` `:195-224`) | One `ProtectedLine` (`read_reference`, `askpass.rs:110-129`): `op read` stdout is read by `Sink::read_stdout` (`backend/onepassword/child.rs:181-185`) straight into `line.spare()` (`askpass.rs:125`). No `Secret` is created and no second buffer exists (A-18 does not apply, FR-225). The LF is added in place (`finish_with_lf`, `askpass.rs:127`) and the same buffer is written once (`Release::run`, `askpass.rs:69`) |
 | `add`, `set` | `mgmt/input.rs:37-87` (`read_secret`; terminal or pipe) | two `ProtectedLine`s (`from_terminal`, `mgmt/input.rs:50-64`) or one (`from_pipe`, `:75-87`); `secret_from` (`:99-116`) moves the first into an `Answer`, which wraps that `ProtectedLine`; no `Secret` is created. `Answer::as_bytes` is passed to `backend.write` (`mgmt.rs:56-64`, `store`) |
 | `migrate` (revision 3.4) | `migrate/entries.rs:97` (`copy`: the old entry), with `--delete-old` also `:123` (the old entry, unless this run copied it) and `:125` (the new entry, `delete_compared`) | The old secret: a `Secret`, copied to a `ProtectedLine` (`protected`, `:152-163`), whose bytes go to `backend.write` (`:98-103`). The new secret: a `Secret` that lives only for the comparison (`:125`) |
+| `fill` (revision 3.5) | `fill.rs:132` (`read_typed_bytes`) | A native `Secret`, or `op read` straight into a `ProtectedLine`; then one `ProtectedLine` written to a FIFO. See "FR-270 to FR-289" below |
 
 Wrapper mode never reads the secret: pre-flight calls `exists` only (`preflight.rs:79-88` (`check_entry_exists`),
 `preflight/plan.rs:377` (`confirmed`); SC-22 asserts read count 0); for a missing entry it also asks the old service
@@ -58,6 +59,8 @@ reject a secret given as an argument and do not echo it (`cli.rs:261-262`, `mana
 `tests/skeleton.rs:181`, `usage_errors_exit_2_with_prefixed_diagnostic_and_start_nothing`).
 
 Result: pass.
+
+The `tmux` and `fzf` sites of `fill` are in "FR-270 to FR-289" below; `tmux` in turn starts `/bin/cat`.
 
 ## FR-44: no secret in the environment
 
@@ -593,6 +596,52 @@ Tests: `src/migrate/tests.rs` (`failed_hardening_or_handler_setup_ends_migrate_b
 Linux), `tests/migrate_delete_old.rs`, and the `migrate` row of `tests/canary_sweep.rs`.
 
 Result: pass by inspection and tests; the zeroing of the `Secret` in item 5 is not covered on a signal.
+
+## FR-270 to FR-289: `fill` (revision 3.5)
+
+Order (`fill::run`, `fill.rs:38`): `TMUX`, `tmux` and `fzf`; server version; configuration; pane check;
+`protect_then` (`:77`: core dumps off, on Linux also non-dumpable, then the signal handlers, then
+`Backend::list`); picker; echo state and confirmation; read; byte check; pane check and echo state again;
+typing.
+
+**From the read to the FIFO.**
+
+1. `read_typed_bytes` (`fill.rs:132`) reads only the chosen entry. Native: `Backend::read` returns a
+   `Secret`, which `typed_bytes` copies into a `ProtectedLine` and which is zeroed when dropped. As in A-18,
+   the `Secret` is not signal-registered, so a signal before the drop does not zero it. 1Password:
+   `onepassword::read_into` writes into a `ProtectedLine` (`read_reference`, `:161`), which `typed_bytes`
+   copies into a second one.
+2. `typed_bytes` (`:180`) refuses an empty secret, more than 1023 bytes and any ASCII control byte, and
+   appends the CR inside the registered buffer.
+3. `delivery::type_into` (`fill/delivery.rs:41`) holds the handled signals back, makes a directory of mode
+   0700 (`mkdtemp`) with a FIFO of mode 0600 (`Fifo::create`), and has tmux open
+   `pipe-pane -I`, through `if-shell -F` so that only a pane without a pipe gets one, with
+   `exec /bin/cat '<fifo>'` (`reader_command`; quotes, `#` and `%` escaped for the shell, `quoted` for tmux).
+4. `write_all` writes the buffer through one opening of the FIFO and closes it; nyckel then waits
+   until `pane_pipe` is 0. On a failure it closes the pipe of the pane if the pane option
+   `@nyckel_fill` still names this run. Dropping `Fifo` opens both ends,
+   so that no reader stays blocked, and removes the FIFO and the directory.
+
+**Processes** (arguments and environment hold no secret):
+
+| Program | Arguments | Standard input |
+|---|---|---|
+| `tmux` (`fill/tmux.rs`, `call`) | `-u` and `display-message`, `capture-pane` or `if-shell` with the pane ID, a format or the `cat` command | `/dev/null` |
+| `fzf` (`fill/picker.rs:45`, `command`) | delimiter, shown fields and header lines; no `FZF_*` variable | names, descriptions, pane ID, program, last line of the screen, echo state, list error; never a secret |
+| `/bin/cat` | started by the tmux server on the FIFO | the secret, read from the FIFO |
+
+nyckel writes the secret to the FIFO only: not to stdout or stderr, a tmux buffer or a regular file. It
+passes through the memory of `cat` and the tmux server, which nyckel cannot clear.
+
+**Signals** (`process_guard.rs`, `process_guard/op_child.rs`, `process_guard/defer.rs`). `on_signal` passes
+a signal that arrives on another thread to the thread that installed the handlers. It zeroes the registered
+buffers, then ends the watched child (`tmux` or `fzf`; `fzf` gets SIGTERM first, to restore the terminal).
+While `type_into` runs, the signals are blocked: its waits look for a pending one, it cleans up, and the
+handler then runs. A tmux call in progress is not interrupted, so this can take a few seconds.
+
+**Tests:** `the_secret_appears_only_in_the_pane` (`tests/canary_sweep.rs`),
+`a_signal_during_fill_leaves_nothing_behind` (`tests/fill_failures.rs`),
+`failed_hardening_or_handler_setup_ends_fill_before_any_store_access` (`fill.rs`).
 
 ## Findings of the v0.3 inspection
 

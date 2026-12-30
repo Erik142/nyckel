@@ -4,15 +4,18 @@
 
 **The password stays out of view.** It is never in the arguments or the environment of a process, in a file,
 in a log or in a message. nyckel reads it only when `ssh` asks, writes it to `ssh` once, and overwrites its
-own copies. Core dumps are off in the nyckel processes that hold it; nyckel does not change this for `ssh`.
-nyckel itself opens no network connection.
+own copies. There are two exceptions, `migrate` and `fill`. Core dumps are off in the nyckel processes that
+hold it; nyckel does not change this for `ssh`. nyckel itself opens no
+network connection.
 
-The one exception is [`nyckel migrate`](upgrading.md#what-migrate-does), which reads passwords without `ssh`.
+The first exception is [`nyckel migrate`](upgrading.md#what-migrate-does), which reads passwords without `ssh`.
 It reads each entry of the old name that nyckel does not have yet and writes it back to the same store. With
 `--delete-old` it also reads the entries of both names to compare them before it deletes the old one. It gives
 the passwords to no other program and does not show them.
 
-**Only the right process gets it.** nyckel answers a password prompt only if
+The second exception is [`nyckel fill`](#nyckel-fill), which types a password into a tmux pane.
+
+**Only the right process gets it.** For `ssh`, nyckel answers a password prompt only if
 
 - the process that asks is an executable named `ssh`,
 - this process comes from the nyckel that you started, without another `ssh` in between, and
@@ -30,6 +33,23 @@ password cannot be read, nyckel also ends the connection and does not send an em
 
 - `nyckel --pass <entry> user@host`: you named the entry and the host yourself.
 - The [`default`](configuration.md#the-default-entry) entry: any server that no rule matches gets it.
+- [`nyckel fill`](#nyckel-fill): whatever reads the input of the pane gets it.
+
+## `nyckel fill`
+
+- **No host binding.** You alone decide that the pane shows the right prompt of the right machine. nyckel
+  cannot know which machine reads the input, and a remote machine can imitate a prompt.
+- **The wrong moment.** A password that is sent at the wrong moment can be echoed, stay in the scrollback,
+  or run as a command and enter the shell history.
+- **The echo check covers local programs only.** For SSH, serial lines and the other
+  [relays](usage.md#the-confirmation) nyckel sees only the terminal on this side. It asks when that one
+  shows input, but it cannot check the far end.
+- **The pane can change.** nyckel checks the pane again before it types, but a program can still change
+  between that check and the typing. A second program with the same name, such as a new `ssh`, is not
+  noticed. If you answered the question with yes, the echo state is not judged a second time.
+- **Other hands.** The password passes through a FIFO, which stores nothing on disk, `/bin/cat` and the
+  tmux server. nyckel cannot clear their memory, and the program in the pane receives the password as typed
+  input. Other programs that run as you stay out of scope.
 
 ## What it relies on
 

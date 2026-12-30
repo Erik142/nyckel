@@ -57,6 +57,11 @@ path = "testbins/fake_op.rs"
 required-features = ["test-backend"]
 
 [[bin]]
+name = "fake-pane"
+path = "testbins/fake_pane.rs"
+required-features = ["test-backend"]
+
+[[bin]]
 name = "chain"
 path = "testbins/chain.rs"
 required-features = ["test-backend"]

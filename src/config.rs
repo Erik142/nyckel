@@ -18,7 +18,7 @@ use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use crate::backend::EntryName;
+use crate::backend::{self, EntryName};
 use crate::destination::Destination;
 use crate::display;
 use crate::error::{Failure, code};
@@ -29,6 +29,8 @@ const OLD_DIR: &str = "ssh-pass";
 const FILE: &str = "config.toml";
 const MAX_RULES: usize = 1000;
 const MAX_MATCH_LEN: usize = 255;
+const MAX_ENTRY_TABLES: usize = 1000;
+const MAX_DESCRIPTION_LEN: usize = 255;
 
 /// One `[[host]]` table.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +55,14 @@ impl Rule {
     }
 }
 
+/// One `[[entry]]` table (BR-58): what the picker of `fill` shows. It binds nothing (FR-275).
+#[derive(Debug, PartialEq, Eq)]
+struct Entry {
+    name: EntryName,
+    /// As written in the file, control characters included.
+    description: Option<String>,
+}
+
 /// What is known about the file after loading it.
 #[derive(Debug, PartialEq, Eq)]
 enum Source {
@@ -68,6 +78,7 @@ pub struct Config {
     rules: Vec<Rule>,
     /// Line of each rule's `[[host]]` header, parallel to `rules`.
     rule_lines: Vec<usize>,
+    entries: Vec<Entry>,
 }
 
 /// The outcome of BR-29.
@@ -162,6 +173,7 @@ pub fn parse(bytes: &[u8], path: &Path) -> Result<Config, Failure> {
         default: parsed.default,
         rules: parsed.rules,
         rule_lines: parsed.rule_lines,
+        entries: parsed.entries,
     })
 }
 
@@ -172,7 +184,27 @@ impl Config {
             default: None,
             rules: Vec::new(),
             rule_lines: Vec::new(),
+            entries: Vec::new(),
         }
+    }
+
+    /// The description that an `[[entry]]` table gives `entry`; not safe to show as it is.
+    pub fn description(&self, entry: &EntryName) -> Option<&str> {
+        let table = self.entries.iter().find(|table| table.name == *entry)?;
+        table.description.as_deref()
+    }
+
+    /// Every 1Password reference in the file, in ascending byte order and each once (BR-59).
+    pub fn references(&self) -> Vec<&EntryName> {
+        let of_rules = self.rules.iter().map(|rule| &rule.entry);
+        let of_tables = self.entries.iter().map(|table| &table.name);
+        let all = of_rules.chain(&self.default).chain(of_tables);
+        let mut references: Vec<&EntryName> = all
+            .filter(|entry| entry.source() == backend::Source::OnePassword)
+            .collect();
+        references.sort_unstable_by_key(|entry| entry.as_str());
+        references.dedup();
+        references
     }
 
     /// BR-29: the first matching rule, else the default entry, else nothing.

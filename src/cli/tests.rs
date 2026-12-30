@@ -168,6 +168,21 @@ fn migrate_takes_the_delete_old_flag() {
 }
 
 #[test]
+fn fill_takes_a_pane_and_no_enter_in_any_order() {
+    let cases: [(&[&str], bool); 3] = [
+        (&["fill", "--pane", "%3"], true),
+        (&["fill", "--pane", "%3", "--no-enter"], false),
+        (&["fill", "--no-enter", "--pane", "%3"], false),
+    ];
+    for (list, enter) in cases {
+        let pane = PaneId::parse(OsStr::new("%3")).unwrap();
+        let expected = Mode::Fill(fill::Request { pane, enter });
+
+        assert_eq!(parse_with(list, None).unwrap(), expected, "{list:?}");
+    }
+}
+
+#[test]
 fn management_commands_without_an_entry_name_are_e49() {
     for verb in ["add", "set", "rm"] {
         let failure = parse_with(&[verb], None).unwrap_err();

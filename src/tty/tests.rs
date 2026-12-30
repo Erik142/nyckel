@@ -220,3 +220,32 @@ fn with_end_reports_end_of_input_without_lf() {
     assert_eq!(end, LineEnd::EndOfInput);
     assert_eq!(line.as_bytes(), b"pw\r");
 }
+
+#[test]
+fn the_input_flags_of_another_terminal_are_read() {
+    let (_master, slave) = open_pty();
+    // SAFETY: ttyname returns a static buffer or null; it is copied before any other call.
+    let name = unsafe {
+        let name = libc::ttyname(slave.as_raw_fd());
+        assert!(!name.is_null());
+        std::ffi::CStr::from_ptr(name).to_str().unwrap().to_owned()
+    };
+    for (canonical, echo) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut termios = get_attributes(slave.as_raw_fd()).unwrap();
+        termios.c_lflag &= !(libc::ICANON | libc::ECHO);
+        termios.c_lflag |= if canonical { libc::ICANON } else { 0 };
+        termios.c_lflag |= if echo { libc::ECHO } else { 0 };
+        set_attributes(slave.as_raw_fd(), &termios).unwrap();
+
+        let flags = input_flags(Path::new(&name)).unwrap();
+
+        assert_eq!(flags, InputFlags { canonical, echo });
+    }
+}
+
+#[test]
+fn a_path_that_is_no_terminal_has_no_input_flags() {
+    for path in ["/dev/null", "/nonexistent", ""] {
+        assert!(input_flags(Path::new(path)).is_err(), "{path:?}");
+    }
+}

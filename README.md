@@ -27,10 +27,12 @@ password to OpenSSH through `SSH_ASKPASS`, the interface that OpenSSH has for th
   password.
 - **Works with your tools.** One line in the start file of fish, bash or zsh covers `ssh`, `scp`, `sftp`,
   `rsync` and `git`.
+- **Passwords for other prompts.** [`nyckel fill`](https://github.com/Erik142/nyckel/blob/main/docs/usage.md#fill-a-password-into-a-tmux-pane)
+  types a password that you pick into a tmux pane, for `sudo` and serial console logins, without a host check.
 - **Other hosts stay as they are.** Without a rule and without a `default` entry, a host gets plain `ssh`, with
   your keys, your agent and its own prompt.
 - **The password is bound to the host.** nyckel checks where the `ssh` process connects to before it
-  answers. The exceptions are `nyckel --pass <entry> user@host` and the `default` entry.
+  answers. The exceptions are `nyckel --pass <entry> user@host`, the `default` entry and `nyckel fill`.
 - **One attempt.** A wrong password ends the connection and is not sent again.
 - **The password stays out of view.** It is never in an argument, the environment, a file or a log.
 

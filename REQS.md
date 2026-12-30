@@ -1,7 +1,7 @@
 ## Feature: Supply SSH passwords from the OS secret store or 1Password, selected and bound by host (nyckel v0.1 MVP + v0.2 host mapping + v0.3 1Password backend)
 status:            ready
 priority:          must
-version:           3.4
+version:           3.5
 quality-pillars:   5,5,4,4,4,5,5,5
 quality-reviewed:  2026-12-13
 
@@ -28,6 +28,8 @@ Revision 3.2 (2026-12-28; decided by owner) changes only the minimum supported R
 Revision 3.3 (2026-12-28; approved by the owner at Gate A on 2026-12-28) adds `nyckel --eval <fish|bash|zsh> [--no-git]`, which prints shell code that makes `ssh`, `scp`, `sftp`, `rsync` and `git` use nyckel. It also makes mapping mode pass through when a generic-mode command starts it (BR-50). Its requirements (FR-247 to FR-253, BR-49, BR-50, E-82, SC-215 to SC-235, NFR-26) are in `reqs/shell-setup.md`; its open questions Q1 to Q4 are listed there.
 
 Revision 3.4 (2026-12-29) renames the project to nyckel; the contract changes are in `reqs/rename-nyckel.md`. Until revision 3.3 the project was called ssh-pass.
+
+Revision 3.5 (2026-12-29; approved by the owner at Gate A) adds `nyckel fill --pane <pane_id> [--no-enter]`, which types a chosen secret into a tmux pane, and the optional config table `[[entry]]`. Its requirements, business rules (BR-57 to BR-66), error cases (E-93 to E-107) and criteria are in `reqs/fill.md`. It changes FR-42, FR-47, FR-70, FR-121, FR-180, FR-181, BR-09, BR-22, BR-26, BR-28, BR-38 and E-50.
 
 Revision 3.1 (2026-12-13; approved by owner at Gate A 2026-12-13; source: the owner's Gate C input of 2026-12-13 on the Low findings F1 to F3 of the v0.3 security inspection, `docs/security-inspection.md`, section "Findings of the v0.3 inspection"): F1: in the release state the signal handler zeroes the registered secret buffers before it ends the `op read` child, so an `op` that does not die no longer delays the zeroing by up to 2000 ms; `op` is still ended and reaped before R receives SIGTERM (FR-246, FR-234, DN-10, DN-17, E-79, A-79). F2: the display form also makes the Unicode format characters (general category Cf, Unicode 17.0) and the line and paragraph separators U+2028 and U+2029 visible, so bidi controls and zero-width characters in a server prompt, an entry name or `op`'s stderr cannot reorder or hide text (BR-21 f, i, j; DN-18; A-80). F3: the lookup of `op` searches only absolute `PATH` elements, so the working directory never decides which `op` runs (BR-45 a, BR-46 a; A-81). F4 (the wrapper pre-flight and askpass mode resolve `op` separately, so the checked `op` and the started `op` can differ) is accepted by the owner and unchanged (A-81). No ID is renumbered or retired; new IDs continue the numbering: FR-246, SC-206 to SC-214, A-79 to A-81, DN-18. Requirements changed in place are marked "(changed in 3.1)". The owner answered Q48 and Q49 at Gate A on 2026-12-13, accepting both proposed defaults (A-80).
 
@@ -130,7 +132,7 @@ Source: the 1Password developer documentation (www.1password.dev), read by the o
 - A-15: The abort timing (2000 ms before SIGKILL, 50 ms polling; BR-13) is an engineering default within decision A-04.
 - A-16 (accepted residual risk): BR-13 leaves a window between the identity check and the signal. In that window R could be killed by another process and its PID reused, so the signal would reach an unrelated process of the same user. macOS offers no PID-stable process handle, so the window stays open there. Linux kernels before 5.3 have no pidfd either: there nyckel signals R with `kill(pid)` after the identity check, and the same window stays open. On Linux 5.3 or later the design closes it (DN-05).
 - A-17 (accepted): If a Secret Service provider on a headless Linux session waits for an unavailable prompter instead of dismissing the unlock prompt, nyckel waits (A-12) until the operator interrupts it. The CI test SC-87 keeps its fallback (its own prompter cancels the prompt; it expects exit 4).
-- A-18 (accepted residual risk, FR-70): in askpass mode, one transient copy of a secret is held in a buffer that the signal handler of FR-70 does not zero: the buffer returned by the backend read, from the moment the read returns until its content has been copied into the signal-registered release buffer and the buffer has been zeroed. A handled signal (BR-20) in this window still ends the process per FR-72, FR-80 and FR-81, but leaves that copy unzeroed. Mitigation: core dumps are disabled (FR-48), on Linux the process memory is closed to non-root processes of the same user (FR-75), and the handler ends the process with `_exit`, so the copy does not reach a core dump. FR-76 does not cover this buffer, so its memory page can be written to swap and can remain in the swap area after the process has ended. On the success path and every error path the copy is zeroed (FR-47). Documented limitation of v0.1. (Former part (b), closed in 1.5, is under Retired IDs.)
+- A-18 (accepted residual risk, FR-70): in askpass mode, and in `fill` for a native entry (release buffer: the typed-bytes buffer; changed in 3.5), one transient copy of a secret is held in a buffer that the signal handler of FR-70 does not zero: the buffer returned by the backend read, from the moment the read returns until its content has been copied into the signal-registered release buffer and the buffer has been zeroed. A handled signal (BR-20) in this window still ends the process per FR-72, FR-80 and FR-81, but leaves that copy unzeroed. Mitigation: core dumps are disabled (FR-48), on Linux the process memory is closed to non-root processes of the same user (FR-75), and the handler ends the process with `_exit`, so the copy does not reach a core dump. FR-76 does not cover this buffer, so its memory page can be written to swap and can remain in the swap area after the process has ended. On the success path and every error path the copy is zeroed (FR-47). Documented limitation of v0.1. (Former part (b), closed in 1.5, is under Retired IDs.)
 - A-19 (transition, NFR-07): the recorded OpenSSH prompt fixtures (SC-85) are committed after the first nightly run. Until then, SC-27 classifies only the hand-authored fixture built from the BR-03 examples (`tests/fixtures/prompts/spec-examples.txt`).
 - A-20 (accepted, FR-79): on macOS, the Keychain's duplicate check is assumed to hold between concurrent `SecItemAdd` calls for the same service and account. v0.1 does not test concurrent `add` on macOS.
 - A-21 (accepted residual risk, FR-94): a handled signal in the release state (BR-22 a) ends the bound ssh process R with SIGTERM only, without the SIGKILL escalation of BR-13 f, because the signal handler ends nyckel without waiting for R to end. An R that does not end on SIGTERM (SIGTERM ignored, C-14) or that nyckel fails to signal continues with an empty answer (C-07) and sends one empty response. Without a pidfd (macOS, Linux before 5.3) the window of A-16 between the parent check and `kill` also applies.
@@ -313,7 +315,7 @@ Mode selection
 - FR-04 [Should]: When the only argument is `--help` or `-h`, nyckel shall write usage text to stdout.
 - FR-05 [Should]: When the only argument is `--version` or `-V`, nyckel shall write `nyckel <major>.<minor>.<patch>` and LF to stdout.
 - FR-120 [Must]: When FR-01 does not apply, nyckel shall treat the leading arguments `-v` and `--dry-run` as nyckel options (BR-26).
-- FR-121 [Must]: When FR-01 does not apply and the first argument after the nyckel options is none of `--pass`, `--pass=<entry>`, `--ssh`, `--`, `add`, `set`, `rm`, `ls`, `explain`, `--eval`, `-h`, `--help`, `-V` and `--version`, and does not start with `--eval=` (changed in 3.3), nyckel shall run in mapping mode with that argument and every following argument as the ssh arguments.
+- FR-121 [Must]: When FR-01 does not apply and the first argument after the nyckel options is none of `--pass`, `--pass=<entry>`, `--ssh`, `--`, `add`, `set`, `rm`, `ls`, `explain`, `fill` (added in 3.5), `--eval`, `-h`, `--help`, `-V` and `--version`, and does not start with `--eval=` (changed in 3.3), nyckel shall run in mapping mode with that argument and every following argument as the ssh arguments.
 - FR-186 [Must] (A-48): When FR-01 does not apply and the first argument after the nyckel options is `--ssh`, nyckel shall run in mapping mode with every following argument, possibly none, as the ssh arguments (proxy form, BR-26 f).
 - FR-187 [Must] (A-48): In the proxy form, nyckel shall treat every argument after `--ssh` as an ssh argument, including arguments that equal a nyckel option, a command word, `--pass`, `--`, or a help or version flag.
 - FR-122 [Must]: When FR-01 does not apply and the first argument after the nyckel options is `explain`, nyckel shall run the explain command with every following argument as the ssh arguments.
@@ -504,7 +506,7 @@ Backend
 - FR-65 [Must]: On Linux, when the Secret Service reports the default collection as locked, nyckel shall call the Secret Service `Unlock` method and wait for the resulting prompt to complete.
 - FR-74 [Must]: If `DBUS_SESSION_BUS_ADDRESS` fails the session-bus address rule (BR-23), then the Linux backend shall report the Secret Service as unavailable (E-11, E-17).
 - FR-116 [Must] (split from FR-74 in 2.0): If FR-74 applies, then the Linux backend shall not connect to any address named in `DBUS_SESSION_BUS_ADDRESS` (NFR-10).
-- FR-42 [Must] (changed in 3.0: native backends only): In the native backend, nyckel shall create, read, modify, delete and list only items in the `nyckel` namespace (BR-01). The 1Password backend is bounded by FR-240.
+- FR-42 [Must] (changed in 3.0: native backends only): In the native backend, nyckel shall create, read, modify, delete and list only items in the `nyckel` namespace (BR-01). The 1Password backend is bounded by FR-240. Changed in 3.5: `fill` lists these items and reads the chosen one; a chosen 1Password reference is read as in BR-46.
 
 Secret hygiene
 - FR-43 [Must]: nyckel shall not place a secret in the arguments of any process it starts.
@@ -512,19 +514,19 @@ Secret hygiene
 - FR-45 [Must]: nyckel shall not write a secret to any file outside the backend's own storage, including release records and temporary files.
 - FR-46 [Must]: nyckel shall not write a secret to stderr.
 - FR-117 [Must] (split from FR-46 in 2.0): nyckel shall write a secret to stdout only as a release (FR-21).
-- FR-47 [Must]: nyckel shall overwrite with zero bytes every buffer allocated by its own code that held a secret (including the answers of FR-177 and FR-178) before the buffer is released, on the success path and on every error path. Memory inside OS libraries (Security.framework, libsecret, D-Bus) is outside this requirement.
+- FR-47 [Must]: nyckel shall overwrite with zero bytes every buffer allocated by its own code that held a secret (including the answers of FR-177 and FR-178) before the buffer is released, on the success path and on every error path. Memory inside OS libraries (Security.framework, libsecret, D-Bus) is outside this requirement. Changed in 3.5: this covers the buffers of `fill` (FR-288).
 - FR-179 [Must] (split from FR-47 in 2.0): nyckel shall overwrite with zero bytes every buffer allocated by its own code that held a terminal answer (FR-27) before the buffer is released, on the success path and on every error path.
 - FR-48 [Must]: In askpass mode, nyckel shall set its core-dump size limit to 0 before reading a secret. Failure: FR-86, FR-87.
-- FR-180 [Must] (split from FR-48 in 2.0): In `add` and `set`, nyckel shall set its core-dump size limit to 0 before reading a secret. Failure: FR-92.
+- FR-180 [Must] (split from FR-48 in 2.0): In `add` and `set`, nyckel shall set its core-dump size limit to 0 before reading a secret. Failure: FR-92. Changed in 3.5: the same holds for `fill`, before its first store access (FR-287).
 - FR-75 [Must]: On Linux, in askpass mode, nyckel shall deny non-root processes of the same user read access to its memory, from before it reads a secret until it exits. Failure: FR-86, FR-87.
-- FR-181 [Must] (split from FR-75 in 2.0): On Linux, in `add` and `set`, nyckel shall deny non-root processes of the same user read access to its memory, from before it reads a secret until it exits. Failure: FR-92.
+- FR-181 [Must] (split from FR-75 in 2.0): On Linux, in `add` and `set`, nyckel shall deny non-root processes of the same user read access to its memory, from before it reads a secret until it exits. Failure: FR-92. Changed in 3.5: the same holds for `fill` on Linux (FR-287).
 - FR-92 [Must]: If, in `add` or `set`, the process hardening (FR-180, FR-181) fails, then nyckel shall exit 1 (E-43).
 - FR-182 [Must] (split from FR-92 in 2.0): If, in `add` or `set`, the signal handlers of BR-20 cannot be installed, then nyckel shall exit 1 (E-43).
 - FR-118 [Must] (split from FR-92 in 2.0): If FR-92 or FR-182 applies, then nyckel shall exit before writing the prompt of FR-35 and before reading input.
 - FR-100 [Must] (split from FR-92 in 1.8): If FR-92 or FR-182 applies, then nyckel shall store nothing.
 - FR-76 [Should]: In askpass mode and in `add` and `set`, nyckel shall ask the operating system to exclude from swap every buffer that holds a secret or a terminal answer (FR-27), except the A-18 transient copy.
 - FR-77 [Should]: If the operating system refuses a request of FR-76, then nyckel shall continue as if the request had succeeded, without a stderr line and without a change of exit status.
-- FR-70 [Must]: If nyckel receives a handled signal (BR-20) while a secret is in memory, then nyckel shall zero the buffers of FR-47 before exiting, except the transient copy of A-18 (askpass mode: the buffer returned by the backend read, until its content has been copied into the signal-registered release buffer). Related: E-38; handler setup failures FR-88, FR-89, FR-182.
+- FR-70 [Must]: If nyckel receives a handled signal (BR-20) while a secret is in memory, then nyckel shall zero the buffers of FR-47 before exiting, except the transient copy of A-18 (askpass mode: the buffer returned by the backend read, until its content has been copied into the signal-registered release buffer). Related: E-38; handler setup failures FR-88, FR-89, FR-182. Changed in 3.5: this covers `fill` (FR-288, BR-66); the transient copy of A-18 also exists there for a native entry.
 - FR-71 [Must]: If nyckel receives a handled signal (BR-20) while it has terminal echo disabled (FR-28, FR-63), then nyckel shall restore the terminal echo state before exiting.
 - FR-72 [Must]: If nyckel receives a handled signal (BR-20) in the signal-protected state of a release or of `add`/`set` (BR-22 a, b), then nyckel shall exit with status 128 plus the signal number (SIGHUP 129, SIGINT 130, SIGQUIT 131, SIGTERM 143).
 - FR-80 [Must] (split from FR-72 in 1.7, extended to BR-22 c): If nyckel receives a handled signal (BR-20) in a signal-protected state (BR-22), then nyckel shall write the stderr line of BR-20 c before exiting.
@@ -667,24 +669,25 @@ Retired IDs (kept for traceability; numbers are not reused)
 
   | Code | Meaning | Emitted by |
   |---|---|---|
-  | 0 | Success (BR-19) | management commands, `--help`, `--version`, askpass release and terminal delegation, `explain`, `--dry-run` (also when pass-through applies) |
-  | 1 | Askpass failure or abort, including SIGINT during terminal delegation (FR-90) and every failed 1Password read (E-75 to E-78; changed in 3.0); any failure not covered by another row | askpass mode; any mode |
+  | 0 | Success (BR-19) | management commands, `--help`, `--version`, askpass release and terminal delegation, `explain`, `--dry-run` (also when pass-through applies); `fill`: typed, or ended by the operator (3.5, BR-65) |
+  | 1 | Askpass failure or abort, including SIGINT during terminal delegation (FR-90) and every failed 1Password read (E-75 to E-78; changed in 3.0); any failure not covered by another row | askpass mode; any mode, including `fill` (3.5) |
   | 2 | Usage error (including the argument forms of BR-26), invalid entry name, surplus arguments; since 3.0 also an invalid 1Password reference after `--pass` (E-72) and `add`, `set` or `rm` with a 1Password reference (E-80) | all modes |
-  | 3 | Entry not found (native entries only; never for a 1Password entry, A-59) | wrapper pre-flight (also `--dry-run`), `explain`, `rm` |
-  | 4 | Backend locked and not unlocked, or access denied (E-10; native entries only) | wrapper pre-flight, `explain`, management commands |
-  | 5 | Backend unavailable (E-11); since 3.0 also 1Password unavailable: `op` not found or not executable (E-73), `op --version` failed, timed out, unrecognised or below 2 (E-74; A-65) | wrapper pre-flight, `explain` and `--dry-run` (for 1Password the lookup only), management commands (native backend) |
+  | 3 | Entry not found (native entries only; never for a 1Password entry, A-59) | wrapper pre-flight (also `--dry-run`), `explain`, `rm`; `fill`: nothing to offer, or the entry has vanished (3.5) |
+  | 4 | Backend locked and not unlocked, or access denied (E-10; native entries only) | wrapper pre-flight, `explain`, management commands, `fill` |
+  | 5 | Backend unavailable (E-11); since 3.0 also 1Password unavailable: `op` not found or not executable (E-73), `op --version` failed, timed out, unrecognised or below 2 (E-74; A-65) | wrapper pre-flight, `explain` and `--dry-run` (for 1Password the lookup only), management commands (native backend); `fill`, also a failed `op read` (3.5) |
   | 6 | `ssh` not found, version unrecognised, version below 8.4, or `ssh -V` timed out | wrapper pre-flight, `explain` |
   | 7 | Entry already exists | `add` |
-  | 8 | Invalid secret input (BR-07, confirmation mismatch, end of input before a secret) | `add`, `set` |
+  | 8 | Invalid secret input (BR-07, confirmation mismatch, end of input before a secret); since 3.5 also a stored secret that `fill` cannot type (BR-64) | `add`, `set`, `fill` |
   | 9 | No rule names the generic-mode entry (E-58). Before 2.1 also no entry for a mapping-mode destination; that case passes through now (E-52) | generic-mode pre-flight (also `--dry-run`) |
-  | 10 | Config file error (BR-28, E-55 to E-57) | wrapper pre-flight, `explain` |
+  | 10 | Config file error (BR-28, E-55 to E-57) | wrapper pre-flight, `explain`, `fill` |
   | 11 | `ssh -G` failed or timed out (BR-27 d, E-53, E-54) | wrapper pre-flight, `explain` |
+  | 12 | The target pane refused or changed (added in 3.5; BR-60, E-98) | `fill` |
   | 126 | Target program found but not executable | wrapper |
   | 127 | Target program not found | wrapper |
-  | 129 | SIGHUP in a signal-protected state (FR-72, FR-119) | askpass mode, `add`, `set` |
-  | 130 | SIGINT in the signal-protected state of a release or of `add`/`set`, including secret input (FR-72, E-29) | askpass mode, `add`, `set` |
-  | 131 | SIGQUIT in a signal-protected state (FR-72, FR-119) | askpass mode, `add`, `set` |
-  | 143 | SIGTERM in a signal-protected state (FR-72, FR-119) | askpass mode, `add`, `set` |
+  | 129 | SIGHUP in a signal-protected state (FR-72, FR-119) | askpass mode, `add`, `set`, `fill` |
+  | 130 | SIGINT in the signal-protected state of a release or of `add`/`set`, including secret input (FR-72, E-29) | askpass mode, `add`, `set`, `fill` |
+  | 131 | SIGQUIT in a signal-protected state (FR-72, FR-119) | askpass mode, `add`, `set`, `fill` |
+  | 143 | SIGTERM in a signal-protected state (FR-72, FR-119) | askpass mode, `add`, `set`, `fill` |
   | relayed | Exit status of the original askpass program (FR-51) | askpass delegation |
   | other | After exec: the target program's own exit status (OpenSSH: 255 on connection or authentication error; 143 or 137 seen by the shell after an abort), also after pass-through | target program |
 
@@ -749,6 +752,7 @@ Retired IDs (kept for traceability; numbers are not reused)
   a. Release: from the successful signal-handler setup that follows the binding decision (FR-20) for a password prompt from the bound ssh process and precedes the release-record creation (FR-22), until the release (FR-21) has completed or an abort (BR-13) begins. In this state a handled signal also ends R (FR-94).
   b. `add`/`set`: from the signal-handler setup that follows the process hardening (FR-180, FR-181) and precedes the first prompt of FR-35 or the first read of stdin (FR-36), until the backend write has returned.
   c. Terminal delegation: from the signal-handler setup directly after `/dev/tty` has been opened for FR-27 or FR-29, until the answer has been written to stdout (FR-27), the notice has been written to `/dev/tty` (FR-29), or the delegation has failed.
+  d. `fill` (added in 3.5): from the signal-handler setup that follows the pane check (BR-62) until nyckel has cleaned up (FR-289, BR-66).
   Outside these states and outside an abort, SIGINT, SIGTERM, SIGHUP and SIGQUIT keep the disposition nyckel inherited. Every abort (BR-13), including those of FR-86 and FR-88, runs outside the signal-protected states, with the handled signals blocked (FR-93).
 - BR-23: Session-bus address rule (FR-74): `DBUS_SESSION_BUS_ADDRESS` passes if and only if it is unset, empty, or a `;`-separated list of one or more addresses that all start with `unix:`.
 - BR-24: Order of the askpass checks for a password prompt from the bound ssh process. The binding decision, including the host check of BR-04 g when BR-32 a applies (generic mode, mapping mode with a matched rule), precedes these checks (FR-148). The first check that fails decides; no later step runs:
@@ -760,7 +764,7 @@ Retired IDs (kept for traceability; numbers are not reused)
   Then the release (FR-21).
 - BR-25: Config file location: `$XDG_CONFIG_HOME/nyckel/config.toml` when `XDG_CONFIG_HOME` is set and starts with `/`; otherwise `$HOME/.config/nyckel/config.toml` when `HOME` is set and starts with `/`; otherwise there is no location and BR-28 a applies. The rule is the same on macOS and Linux; no option or other variable changes the location.
 - BR-26: Argument forms when FR-01 does not apply. The nyckel options are the leading arguments that are `-v` or `--dry-run`, each at most once; A is the first argument after them.
-  a. Help, version, management (v0.1 forms, no nyckel options): `-h` or `--help` alone (FR-04); `-V` or `--version` alone (FR-05); `add`, `set` or `rm` with one entry name, `ls` alone (FR-03; errors FR-37, FR-113).
+  a. Help, version, management (v0.1 forms, no nyckel options): `-h` or `--help` alone (FR-04); `-V` or `--version` alone (FR-05); `add`, `set` or `rm` with one entry name, `ls` alone (FR-03; errors FR-37, FR-113); since 3.5 `fill` with `--pane <pane_id>` once and `--no-enter` at most once, in any order (BR-57).
   b. Plain wrapper mode with `--pass`: A is `--pass` followed by an entry name, or `--pass=<entry>`, followed by at least one argument, the first of which is not `--` (FR-02).
   c. Generic mode: as b., but the argument after the entry is `--`, followed by at least one argument (FR-02, FR-10).
   d. `explain`: the nyckel options are none or `-v`, A is `explain`, and at least one argument follows (FR-122).
@@ -780,8 +784,8 @@ Retired IDs (kept for traceability; numbers are not reused)
   c. The opened file can be read and is at most 65536 bytes long.
   d. The content is valid UTF-8.
   e. The content is a valid TOML 1.0 document.
-  f. Schema: the top level holds at most the key `default` (a string) and the key `host` (an array of tables); each `host` table holds exactly the keys `match` and `entry`, both strings; `match` is 1 to 255 bytes long and contains no control character (U+0000 to U+001F, U+007F); `default` and every `entry` are valid entry names (BR-42; changed in 3.0: a native entry name per BR-02 or a 1Password reference per BR-43, FR-209, FR-210); there are at most 1000 `host` tables; a `match` value whose host part contains `/` satisfies BR-39 a and b. Any other key, table or value type fails the check. An empty file and a file without `host` tables pass.
-  g. Diagnostic for b. to f.: one stderr line `nyckel: <path>:<line>: <reason>` when the reason has a line, otherwise `nyckel: <path>: <reason>`. `<path>` is the location of BR-25. `<reason>` is one of the texts below; it contains no value, no key name other than the four schema keys, and no other text taken from the file.
+  f. Schema: the top level holds at most the key `default` (a string) and the key `host` (an array of tables); each `host` table holds exactly the keys `match` and `entry`, both strings; `match` is 1 to 255 bytes long and contains no control character (U+0000 to U+001F, U+007F); `default` and every `entry` are valid entry names (BR-42; changed in 3.0: a native entry name per BR-02 or a 1Password reference per BR-43, FR-209, FR-210); there are at most 1000 `host` tables; a `match` value whose host part contains `/` satisfies BR-39 a and b. Changed in 3.5: the top level may also hold the key `entry`, an array of at most 1000 `[[entry]]` tables as in BR-58. Any other key, table or value type fails the check. An empty file and a file without `host` tables pass.
+  g. Diagnostic for b. to f.: one stderr line `nyckel: <path>:<line>: <reason>` when the reason has a line, otherwise `nyckel: <path>: <reason>`. `<path>` is the location of BR-25. `<reason>` is one of the texts below; it contains no value, no key name other than the schema keys, and no other text taken from the file.
 
   | Check | `<reason>` | Line |
   |---|---|---|
@@ -798,6 +802,11 @@ Retired IDs (kept for traceability; numbers are not reused)
   | f. `[[host]]` without `match` or `entry` | `[[host]] without '<key>'` | line of the `[[host]]` header |
   | f. `match` empty, longer than 255 bytes, or with a control character | `'match' is empty`, `'match' is longer than 255 bytes`, `'match' contains a control character` | line of the key |
   | f. `entry` or `default` does not start with `op://` and violates BR-02 | `'<key>' is not a valid entry name` | line of the key |
+  | f. `[[entry]]` without `name` (3.5) | `[[entry]] without 'name'` | line of the `[[entry]]` header |
+  | f. `name` not an entry name (BR-42) (3.5) | `'name' is not a valid entry name`, or `'name' is not a valid 1Password reference` | line of the key |
+  | f. second table with the same `name` (3.5) | `'name' is the same as in an earlier [[entry]]` | line of the key |
+  | f. `description` empty or longer than 255 bytes (3.5) | `'description' is empty`, `'description' is longer than 255 bytes` | line of the key |
+  | f. more than 1000 `[[entry]]` tables (3.5) | `more than 1000 [[entry]] tables` | line of the `[[entry]]` header |
   | f. `entry` or `default` starts with `op://` and violates BR-43 (added in 3.0, FR-215) | `'<key>' is not a valid 1Password reference` | line of the key |
   | f. more than 1000 rules | `more than 1000 [[host]] rules` | line of the 1001st `[[host]]` header |
   | f. CIDR rule: the text before the first `/` of the host part is not an address of BR-39 a | `'match' is not a valid address range` | line of the key |
@@ -919,7 +928,7 @@ your user account: they can change the configuration or start `ssh` with nyckel 
   | No argument (E-50) | `no arguments` |
   | Only nyckel options (E-50) | `no destination after the options` |
   | A nyckel option given twice (E-50) | `option <option> given twice` |
-  | nyckel options before `-h`, `--help`, `-V`, `--version`, `add`, `set`, `rm` or `ls` (E-50) | `<first option> cannot be used with <word>` |
+  | nyckel options before `-h`, `--help`, `-V`, `--version`, `add`, `set`, `rm`, `ls`, `migrate` or `fill` (E-50) | `<first option> cannot be used with <word>` |
   | `--dry-run` with `explain` (E-50) | `--dry-run cannot be used with explain` |
   | `explain` without a following argument (E-50) | `explain needs ssh arguments` |
   | `--` without `--pass` (E-51, FR-124) | `generic mode needs --pass <entry>` |
@@ -933,6 +942,10 @@ your user account: they can change the configuration or start `ssh` with nyckel 
   | `add`, `set` or `rm` without or with more than one entry name (E-49, E-30) | `<command> takes exactly one entry name` |
   | `ls` with an argument (E-30) | `ls takes no arguments` |
   | `--eval` without a shell, with another shell name, or `--eval=<x>` (E-82; added in 3.3) | `--eval needs a shell: fish, bash or zsh` |
+  | `fill` without `--pane` (E-93; added in 3.5) | `fill needs --pane <pane_id>` |
+  | `fill`: `--pane` without a valid pane ID (E-93) | `--pane needs a tmux pane ID such as %3` |
+  | `fill`: any other argument (E-93) | `fill takes only --pane <pane_id> and --no-enter` |
+  | `fill`: `--pane` or `--no-enter` given twice (E-93) | `option <option> given twice` |
   | Anything after the shell of `--eval` other than one `--no-git` (E-82; added in 3.3) | `--eval takes a shell and at most --no-git` |
   | nyckel options before `--eval` (E-82; added in 3.3) | `<first option> cannot be used with --eval` |
   | `--eval` as the first ssh argument after `--pass` (E-82; added in 3.3) | `--pass cannot be used with --eval` |
@@ -1100,7 +1113,7 @@ your user account: they can change the configuration or start `ssh` with nyckel 
 | E-47 | Askpass: SIGHUP, SIGTERM or SIGQUIT during terminal delegation (BR-22 c) | Answer buffer zeroed, terminal echo state restored if echo was disabled, stderr line of BR-20 c, no stdout, exit 129, 143 or 131 (FR-71, FR-80, FR-91, FR-99, FR-119). OpenSSH then uses an empty answer (C-07) |
 | E-48 | Askpass: a handled signal (BR-20) arrives during the abort action (BR-13) | The signal is held and does not end nyckel; the abort completes (SIGTERM to R, SIGKILL after 2000 ms if needed) and exits 1; no BR-20 c line (FR-93) |
 | E-49 | The only argument is `add`, `set` or `rm` (no entry name) and FR-01 does not apply (`NYCKEL_ENTRY` unset or empty) | Usage message of BR-38 with the reason `<command> takes exactly one entry name`, exit 2; no backend access, no prompt written, no input read (FR-113 to FR-115). With `NYCKEL_ENTRY` non-empty the argument is a prompt instead (BR-12, SC-103) |
-| E-50 | Arguments violate BR-26: no argument or only nyckel options, a nyckel option given twice, nyckel options before `-h`, `--help`, `-V`, `--version`, `add`, `set`, `rm` or `ls`, `--dry-run` with `explain`, or `explain` without a following argument | Usage message of BR-38, exit 2; no program started, config file not read, no backend access (FR-123) |
+| E-50 | Arguments violate BR-26: no argument or only nyckel options, a nyckel option given twice, nyckel options before `-h`, `--help`, `-V`, `--version`, `add`, `set`, `rm`, `ls` or `fill`, `--dry-run` with `explain`, or `explain` without a following argument | Usage message of BR-38, exit 2; no program started, config file not read, no backend access (FR-123) |
 | E-51 | `--` as the first argument after the nyckel options (generic mode without `--pass`, A-36) | Usage message of BR-38 with the reason `generic mode needs --pass <entry>`, exit 2; no program started (FR-123, FR-124) |
 | E-52 | Mapping mode (bare or proxy form), `explain` or `--dry-run` in mapping mode: no rule matches the destination and there is no default entry, including a missing config file and no location (BR-25). Changed in 2.1 (contract change 11) | Pass-through (BR-40, FR-188 to FR-192): `ssh` started with the ssh arguments and the environment unchanged; no backend access; nothing written to stdout or stderr without `-v`. `explain` and `--dry-run` report `rule: none (pass-through)` and `entry: none` and exit 0 (FR-152, FR-157). Before 2.1: exit 9 with a `no entry for` line |
 | E-53 | `ssh -G` fails (BR-27 d): cannot be started, exits non-zero or by a signal, writes more than 1 MiB to stdout, or prints no `user` or `hostname` line or an empty value | Exit 11; stderr line `nyckel: cannot resolve the destination with ssh -G: <cause>` (cause per BR-27 d); no backend access, target not started (FR-128). Not for an `ssh -G` that exits 0 without `user` and `hostname` lines in the pre-flight: that passes through (BR-27 e, E-69) |
@@ -1851,7 +1864,7 @@ Scenario SC-67 [unit (design)]: Secret buffer type zeroes its contents (FR-47, F
   Given a value of the secret buffer type holding "canary-7f3a9c"
   When the zeroize operation that its drop handler and the signal path of FR-70 call runs on the value
   Then reading the value's storage before deallocation yields only 0x00 bytes
-  And inspection confirms that every secret held by nyckel's own code is stored only in that type, that in `add`/`set` the secret stays in the signal-registered input buffer until the backend write returns, and that the FR-70 signal path calls the zeroize operation, with the A-18 transient copy (askpass mode) as the only accepted exception
+  And inspection confirms that every secret held by nyckel's own code is stored only in that type, that in `add`/`set` the secret stays in the signal-registered input buffer until the backend write returns, and that the FR-70 signal path calls the zeroize operation, with the A-18 transient copy (askpass mode, and `fill` for a native entry) as the only accepted exception
 
 Scenario Outline SC-68: Core dumps disabled (FR-48, FR-180)
   Given Linux, the pty harness, and a fake backend whose read blocks until released by the test
@@ -3155,7 +3168,7 @@ Scenario SC-202: A 1Password entry with real OpenSSH and the fake op (FR-209, FR
 | FR-65 | test (native CI): SC-87; demonstration: unlock prompt completes on a Linux desktop session |
 | FR-74, FR-116, BR-23 | test (unit, Linux): SC-92 + inspection (FR-116: the address check precedes every bus connection) |
 | FR-43 to FR-46, FR-117 | test (fake): SC-66 + inspection of every output and process-spawn path |
-| FR-47, FR-179, FR-70 | test (unit (design)): SC-67 + inspection; the security inspection records the A-18 window (askpass mode) as accepted residual risk. SC-89 does not observe the zeroing; SC-67 covers it |
+| FR-47, FR-179, FR-70 | test (unit (design)): SC-67 + inspection; the security inspection records the A-18 window (askpass mode, and `fill` for a native entry) as accepted residual risk. SC-89 does not observe the zeroing; SC-67 covers it |
 | FR-48, FR-180 | test (Linux): SC-68 (askpass and `set` rows) + inspection (macOS; mechanism DN-07) |
 | FR-75, FR-181 | test (Linux, non-root): SC-97 (askpass and `set` rows); test (unit, Linux): the process reports itself non-dumpable after the setup (mechanism DN-07) |
 | FR-86, FR-87, FR-97, FR-108 (E-42, E-44) | test (unit (design)): SC-100; inspection: in askpass mode the hardening runs before the backend read, the release-record creation, the start of the original askpass and the opening of `/dev/tty` (FR-97) |

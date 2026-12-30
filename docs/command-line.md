@@ -16,6 +16,7 @@
 | `nyckel rm <entry>` | Deletes an entry |
 | `nyckel ls` | Lists the entry names |
 | `nyckel migrate [--delete-old]` | [`migrate`](upgrading.md#what-migrate-does): copy the entries stored by ssh-pass; `--delete-old` also deletes the old ones |
+| `nyckel fill --pane <pane_id> [--no-enter]` | [Types a password that you pick](usage.md#fill-a-password-into-a-tmux-pane) into a tmux pane. `<pane_id>` is `%` and 1 to 10 digits. Each option at most once, in any order; `--no-enter` presses no Enter |
 | `nyckel --eval <fish\|bash\|zsh> [--no-git]` | Prints the code for the [shell setup](shell-setup.md) |
 | `nyckel --help`, `-h` | Prints the usage |
 | `nyckel --version`, `-V` | Prints the version |
@@ -31,7 +32,11 @@
 
 Options of nyckel stand first. Everything after the first other word belongs to `ssh` or to the command.
 
-A host with the name of a command, such as `ls`, `add`, `migrate` or `explain`, needs `--ssh`: `nyckel --ssh ls`.
+A host with the name of a command, such as `ls`, `add`, `migrate`, `fill` or `explain`, needs `--ssh`:
+`nyckel --ssh ls`. A host named `fill` can also be written with a user: `nyckel admin@fill`. With the
+[shell setup](shell-setup.md), `ssh fill` works as before.
+
+`-v` and `--dry-run` cannot be used with `fill`.
 
 ## The report
 
@@ -54,27 +59,29 @@ The exit status is the one that a real run would stop with at that point, or 0.
 ## Exit status
 
 After the checks, nyckel becomes the program that it starts. The exit status is then the one of `ssh` or
-of the command. These are the ones of nyckel itself:
+of the command. These are the ones of nyckel itself. `fill` starts no program in its place; it exits with 0
+when it typed the password, and also when you left the picker or answered no.
 
 | Status | Meaning |
 |---|---|
-| 1 | Other failure |
+| 1 | Other failure. `fill`: for example no `TMUX`, no `fzf`, tmux older than 3.2, or the typing failed |
 | 2 | Wrong arguments |
-| 3 | The entry does not exist |
+| 3 | The entry does not exist. `fill`: also nothing to choose from |
 | 4 | The password store is locked, or access was denied |
-| 5 | The password store or `op` is not available |
+| 5 | The password store or `op` is not available. `fill`: also `op read` failed |
 | 6 | `ssh` is missing, older than 8.4, or did not report its version |
 | 7 | `add`: the entry exists already |
-| 8 | `add` or `set`: the password is empty, too long, has a forbidden byte, or the two answers differ |
+| 8 | `add` or `set`: the password is empty, too long, has a forbidden byte, or the two answers differ. `fill`: the stored password is empty, longer than 1023 bytes or has a control character, so it is not typed |
 | 9 | Generic mode: no rule names the entry |
 | 10 | The configuration file has an error |
 | 11 | `ssh -G` failed or took longer than 5 seconds |
+| 12 | `fill`: the [pane cannot take the password](usage.md#when-nothing-is-typed), or changed |
 | 126 | The command cannot be executed |
 | 127 | The command was not found |
 
 `migrate` exits with 0 when no entry failed and with 1 when one did.
 
-A signal during `add`, `set` or `migrate` gives 128 plus its number, for example 130 for Ctrl-C.
+A signal during `add`, `set`, `migrate` or `fill` gives 128 plus its number, for example 130 for Ctrl-C.
 
 ## Environment
 
@@ -83,9 +90,10 @@ nyckel reads:
 | Variable | Use |
 |---|---|
 | `XDG_CONFIG_HOME`, `HOME` | [Location](configuration.md#location) of the configuration |
-| `PATH` | Finds `ssh`, `op` and the command of generic mode |
+| `PATH` | Finds `ssh`, `op` and the command of generic mode; for `fill` also `tmux` and `fzf` |
+| `TMUX` | `fill` only, required: names the tmux server |
 | `SSH_ASKPASS` | Your own askpass program. It gets the prompts that nyckel does not answer; without one they go to the terminal |
-| `XDG_RUNTIME_DIR`, else `TMPDIR` | Directory for the notes that a password was given to an `ssh` process. They hold no password |
+| `XDG_RUNTIME_DIR`, else `TMPDIR` | Directory for the notes that a password was given to an `ssh` process. They hold no password. `fill` makes its FIFO there, or in `/tmp` without either |
 | `DBUS_SESSION_BUS_ADDRESS` | Linux: the session bus of the Secret Service |
 
 For the program that it starts, nyckel sets `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE=force` and variables that

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use super::*;
 
+mod defer;
 mod order;
 
 /// A forked child that has not ended by then is killed, with the processes it forked.

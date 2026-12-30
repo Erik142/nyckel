@@ -13,6 +13,7 @@ mod destination;
 mod display;
 mod error;
 mod explain;
+mod fill;
 mod mgmt;
 mod migrate;
 mod preflight;
@@ -78,6 +79,7 @@ fn run(mode: Mode) -> Result<ExitCode, Failure> {
         }
         Mode::Askpass { entry, prompt } => askpass::run(&entry, &prompt, backend::open().as_ref()),
         Mode::Management(command) => mgmt::run(command, backend::open().as_ref()),
+        Mode::Fill(request) => fill::run(&request, backend::open().as_ref()),
         Mode::Migrate { delete_old } => {
             let (current, old) = (backend::open(), backend::open_old());
             return Migration::new(current.as_ref(), old.as_ref(), delete_old).run();

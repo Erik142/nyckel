@@ -4,6 +4,8 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 
 use zeroize::Zeroizing;
 
@@ -84,6 +86,28 @@ fn set_attributes(fd: RawFd, termios: &libc::termios) -> io::Result<()> {
     Ok(())
 }
 
+/// The two flags that decide whether a terminal shows what is typed (BR-61).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputFlags {
+    /// `ICANON`: the terminal, not the program, handles the line.
+    pub canonical: bool,
+    pub echo: bool,
+}
+
+/// Reads the flags of the terminal at `path`, which another program uses. `O_NOCTTY` keeps it
+/// from becoming the controlling terminal of nyckel, `O_NONBLOCK` the open from waiting.
+pub fn input_flags(path: &Path) -> io::Result<InputFlags> {
+    let terminal = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
+        .open(path)?;
+    let flags = get_attributes(terminal.as_raw_fd())?.c_lflag;
+    Ok(InputFlags {
+        canonical: flags & libc::ICANON != 0,
+        echo: flags & libc::ECHO != 0,
+    })
+}
+
 pub struct Tty {
     file: File,
 }
@@ -113,6 +137,16 @@ impl Tty {
             Echo::On => Ok(None),
             Echo::Off => EchoOff::disable(self.file.as_raw_fd()).map(Some),
         }
+    }
+
+    /// Drops what was typed but not read yet, so that it cannot answer a question that the
+    /// operator has not seen.
+    pub fn discard_typed_input(&self) -> io::Result<()> {
+        // SAFETY: tcflush takes no pointers; the descriptor is open.
+        if unsafe { libc::tcflush(self.file.as_raw_fd(), libc::TCIFLUSH) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     pub fn read_line(&mut self, line: &mut ProtectedLine) -> Result<(), ReadError> {

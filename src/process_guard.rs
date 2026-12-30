@@ -12,11 +12,13 @@ use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, 
 
 use zeroize::Zeroize;
 
+mod defer;
 mod op_child;
 mod reap;
+pub use defer::{defer_signals, signal_waits};
 #[cfg(test)]
 pub(crate) use op_child::CHILD_PID_TEST_LOCK;
-pub use op_child::spawn_watched;
+pub use op_child::{spawn_watched, spawn_watched_on_terminal};
 pub use reap::{POLL_STEP, REAP_WAIT};
 
 /// Longest answer ssh accepts from askpass (C-07) plus the LF that ends it.
@@ -40,6 +42,8 @@ static REQUESTER_PID: AtomicI32 = AtomicI32::new(0);
 /// Its pidfd where the kernel has one; -1 when none.
 static REQUESTER_PIDFD: AtomicI32 = AtomicI32::new(-1);
 static SIGINT_EXIT: AtomicU8 = AtomicU8::new(SIGINT_STATUS);
+/// The thread that installed the handlers (`pthread_t`); 0 before that.
+static OWNER_THREAD: AtomicUsize = AtomicUsize::new(0);
 
 /// The diagnostic text when `SignalGuard::install` fails (E-43, E-45, E-46).
 pub fn install_failure(error: &io::Error) -> String {
@@ -272,6 +276,8 @@ impl SignalGuard {
     /// caller would turn a deliberately ignored signal into a kill.
     pub fn install(sigint_status: u8) -> io::Result<Self> {
         SIGINT_EXIT.store(sigint_status, Ordering::SeqCst);
+        // SAFETY: pthread_self cannot fail and takes no arguments.
+        OWNER_THREAD.store(unsafe { libc::pthread_self() } as usize, Ordering::SeqCst);
         // On an early error the guard is dropped and restores what was already replaced.
         let mut guard = Self {
             previous: [None; SIGNALS.len()],
@@ -301,12 +307,7 @@ impl Drop for SignalGuard {
 /// for an ignored signal, not even for a moment. Nothing else in nyckel changes these
 /// dispositions, so the action cannot change between the two calls.
 fn replace_handler(signal: libc::c_int) -> io::Result<Option<libc::sigaction>> {
-    // SAFETY: all-zero is a valid `sigaction` to receive the old action.
-    let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
-    // SAFETY: a null new action only queries; `old` is a valid out-pointer.
-    if unsafe { libc::sigaction(signal, std::ptr::null(), &mut old) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let old = current_action(signal)?;
     if old.sa_sigaction == libc::SIG_IGN {
         return Ok(None);
     }
@@ -322,13 +323,27 @@ fn replace_handler(signal: libc::c_int) -> io::Result<Option<libc::sigaction>> {
     Ok(Some(old))
 }
 
+/// What happens on `signal` now.
+fn current_action(signal: libc::c_int) -> io::Result<libc::sigaction> {
+    // SAFETY: all-zero is a valid `sigaction` to receive the action.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: a null new action only queries; `action` is a valid out-pointer.
+    if unsafe { libc::sigaction(signal, std::ptr::null(), &mut action) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(action)
+}
+
 extern "C" fn on_signal(signal: libc::c_int) {
+    if passed_to_owner(signal) {
+        return;
+    }
     // The secret goes first, so an `op` that does not die cannot hold it up (FR-246, A-79).
     // Nothing refills the buffer: the reading thread is the one running this handler.
     zero_registered_regions();
     record(Step::Zeroed);
-    // Then an `op read` child ends and is reaped, so none outlives us and ssh never meets it
-    // (FR-234, DN-17); only then does R get its SIGTERM.
+    // Then the watched child (`op read`; `fzf` and `tmux` in `fill`) ends and is reaped, so none
+    // outlives us and ssh never meets it (FR-234, DN-17); only then does R get its SIGTERM.
     if op_child::kill_and_wait() {
         record(Step::OpEnded);
     }
@@ -339,6 +354,17 @@ extern "C" fn on_signal(signal: libc::c_int) {
     write_notice(signal);
     // SAFETY: `_exit` is async-signal-safe and does not run destructors or flush buffers.
     unsafe { libc::_exit(exit_status(signal)) }
+}
+
+/// The system gives a signal to any thread that does not block it, such as one of the D-Bus client
+/// or one that reads the output of a child. The handler has to stop the thread that works, and to
+/// wait while that thread blocks the signal, so any other thread passes the signal on.
+/// Async-signal-safe: `pthread_self` and `pthread_kill`. True when the signal was passed on.
+fn passed_to_owner(signal: libc::c_int) -> bool {
+    let owner = OWNER_THREAD.load(Ordering::SeqCst) as libc::pthread_t;
+    // SAFETY: the main thread installs the handlers and lives as long as the process, so `owner`
+    // is a live thread.
+    unsafe { owner != libc::pthread_self() && libc::pthread_kill(owner, signal) == 0 }
 }
 
 /// A step of the handler that a test can observe (SC-206, SC-212).
