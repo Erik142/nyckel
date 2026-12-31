@@ -10,7 +10,7 @@ use std::process::Stdio;
 
 use zeroize::Zeroizing;
 
-use crate::process_guard::{self, EchoWatch, ProtectedLine};
+use crate::process_guard::{self, EchoWatch, ProtectedLine, TerminalWatch};
 
 /// Terminal echo while an answer is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +148,13 @@ impl Tty {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+
+    /// Keeps the state of the terminal, before another program changes it, for
+    /// `process_guard::restore_terminal`. The terminal has to stay open as long as the watch.
+    pub fn watch(&self) -> io::Result<TerminalWatch> {
+        let fd = self.file.as_raw_fd();
+        Ok(process_guard::watch_terminal(fd, get_attributes(fd)?))
     }
 
     pub fn read_line(&mut self, line: &mut ProtectedLine) -> Result<(), ReadError> {

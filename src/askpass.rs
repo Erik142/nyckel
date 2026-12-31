@@ -20,6 +20,7 @@ use crate::delegate::Request;
 use crate::display::{display_one_line, text_one_line};
 use crate::error::Failure;
 use crate::process_guard::{self, LINE_CAPACITY, ProtectedLine, SignalGuard};
+use crate::procinfo::Pid;
 use crate::records::{RecordError, RecordStore};
 use crate::secret::Secret;
 use delegation::{delegate_prompt, log_exit, logged_exit, write_notice};
@@ -28,6 +29,7 @@ use hostcheck::{HostCheck, Live, Verdict};
 mod delegation;
 mod hostcheck;
 mod pick;
+mod turn;
 
 pub use pick::PICK_ENTRY;
 
@@ -307,6 +309,8 @@ fn prompt_line(class: PromptClass, prompt: &OsStr) -> String {
 struct Question<'a> {
     class: PromptClass,
     request: Request<'a>,
+    /// The process that asked, `ssh` as a rule.
+    asker: Pid,
     records: &'a RecordStore,
     backend: &'a dyn Backend,
     log: Log<'a>,
@@ -321,6 +325,7 @@ pub fn run(entry: &OsStr, prompt: &OsStr, backend: &dyn Backend) -> Result<(), F
     // Applied before anything else, but judged only once the prompt is classified: its failure
     // means abort for a bound password prompt and exit 1 for the rest (see `Route`).
     let hardening = process_guard::limit_core_dump();
+    let asker = turn::parent();
     let hint = Hint::from_env(std::env::var_os("SSH_ASKPASS_PROMPT").as_deref());
     let stdout = raw_stdout().map_err(|e| Failure::general(format!("cannot open stdout: {e}")))?;
     let records = RecordStore::from_env();
@@ -338,6 +343,7 @@ pub fn run(entry: &OsStr, prompt: &OsStr, backend: &dyn Backend) -> Result<(), F
             hint,
             orig_askpass: orig_askpass.as_deref(),
         },
+        asker,
         records: &records,
         backend,
         log: &log,

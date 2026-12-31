@@ -3,18 +3,19 @@
 //! that was left, leads to the normal prompt on the terminal.
 //!
 //! Order for a password prompt (BR-72): release record, destination of the requester, config
-//! file, hardening and signal handlers, list of entries, picker, release.
+//! file, hardening and signal handlers, list of entries, turn at the terminal, picker, release.
 
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::iter;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::delegation::{delegate_prompt, logged_exit, write_notice};
 use super::hostcheck::{
     Live, Target, destination_line, destination_of, record_line, undeterminable_line,
 };
+use super::turn::{self, NoTurn, Turn};
 use super::{ALREADY_RELEASED, Question, Release, record_failure};
 use super::{hardening_failure, release_to_bound};
 use crate::abort::abort_connection;
@@ -26,7 +27,7 @@ use crate::delegate::usable_original;
 use crate::destination::Destination;
 use crate::display::text_one_line;
 use crate::error::{Failure, code};
-use crate::picker::{self, Offer};
+use crate::picker::{self, Choice, Offer};
 use crate::process_guard::{self, SignalGuard};
 use crate::procinfo;
 use crate::records::RecordLookup;
@@ -67,6 +68,25 @@ enum Route {
     Pick(Due, Option<SignalGuard>),
     /// Exit 1 before anything is asked, and without the line of BR-75 (E-44, E-46).
     Fail(Failure),
+}
+
+/// Whether this process may use the terminal (BR-73).
+enum Terminal {
+    NotAskedFor,
+    Ours(Turn),
+    /// The wait has ended without a turn: a prompt appears all the same.
+    Shared,
+}
+
+/// What steps 5 and 6 of BR-72 led to.
+enum Outcome {
+    /// The turn has ended: the release needs no terminal.
+    Chose(EntryName),
+    /// The operator left the picker, or chose its first line.
+    Left(Turn),
+    /// With a reason of BR-75.
+    NoPicker(String, Terminal),
+    AskerEnded,
 }
 
 pub(super) fn answer(
@@ -178,7 +198,9 @@ impl Question<'_> {
 
     fn follow(&self, route: Route, mut stdout: File) -> Result<(), Failure> {
         match route {
-            Route::Prompt(reason, _guard) => self.prompt(reason, &mut stdout),
+            Route::Prompt(reason, _guard) => {
+                self.prompt(reason, Terminal::NotAskedFor, &mut stdout)
+            }
             Route::Abort(requester, reason) => self.abort(&requester, &reason, stdout),
             Route::Pick(due, _guard) => self.pick(&due, stdout),
             Route::Fail(failure) => Err(logged_exit(failure, self.log)),
@@ -189,45 +211,75 @@ impl Question<'_> {
         let requester = &due.requester;
         // A signal now has to end ssh too, which would send an empty password (C-07).
         let watch = process_guard::watch_requester(requester.pid, requester.raw_pidfd());
-        let reason = match self.choose(&due.destination, &due.config) {
-            Ok(Some(entry)) => {
-                (self.log)(&format!(
-                    "picker: chose '{}'",
-                    text_one_line(entry.as_str())
-                ));
+        let (reason, terminal) = match self.choose(due) {
+            Outcome::Chose(entry) => {
+                let shown = text_one_line(entry.as_str());
+                (self.log)(&format!("picker: chose '{shown}'"));
                 return self.release(requester, &entry, stdout);
             }
-            Ok(None) => {
+            Outcome::AskerEnded => return Err(self.asker_ended()),
+            Outcome::Left(turn) => {
                 (self.log)("picker: left");
-                None
+                (None, Terminal::Ours(turn))
             }
-            Err(reason) => Some(reason),
+            Outcome::NoPicker(reason, terminal) => (Some(reason), terminal),
         };
-        // At the normal prompt a signal ends nyckel only.
+        // From here on a signal ends nyckel only, as at every prompt (BR-80).
+        process_guard::set_sigint_status(code::FAILURE);
         drop(watch);
-        self.prompt(reason, &mut stdout)
+        self.prompt(reason, terminal, &mut stdout)
     }
 
-    /// Steps 5 and 6 of BR-72. `None`: the picker was left, or its first line was chosen. The error
-    /// is a reason of BR-75.
-    fn choose(
-        &self,
-        destination: &Destination,
-        config: &Config,
-    ) -> Result<Option<EntryName>, String> {
+    /// Steps 5 and 6 of BR-72.
+    fn choose(&self, due: &Due) -> Outcome {
+        let (fzf, offer) = match self.prepare(&due.config) {
+            Ok(prepared) => prepared,
+            Err(reason) => return Outcome::NoPicker(reason, Terminal::NotAskedFor),
+        };
+        let turn = match turn::wait(self.records, self.asker) {
+            Ok(turn) => turn,
+            Err(NoTurn::AskerEnded) => return Outcome::AskerEnded,
+            Err(no_turn) => return Outcome::NoPicker(no_turn.to_string(), Terminal::Shared),
+        };
+        let choice = self.show_picker(&fzf, due, &offer);
+        if turn::parent() != self.asker {
+            return Outcome::AskerEnded;
+        }
+        match choice {
+            // The first line is no entry.
+            Ok(Choice::Item(position @ 1..)) => Outcome::Chose(offer.entries[position - 1].clone()),
+            Ok(Choice::Item(_) | Choice::Left) => Outcome::Left(turn),
+            Ok(Choice::Ended) => Outcome::AskerEnded,
+            Err(reason) => Outcome::NoPicker(reason, Terminal::Ours(turn)),
+        }
+    }
+
+    /// Step 5 of BR-72: `fzf` and the entries. The error is a reason of BR-75.
+    fn prepare(&self, config: &Config) -> Result<(PathBuf, Offer), String> {
         let fzf = picker::find_program("fzf").ok_or("fzf not found in PATH")?;
-        let mut offer = picker::offer(self.backend.list(), config).map_err(|f| f.message)?;
-        let entries = offer.entries.iter().map(|e| picker::item(e, config));
+        let offer = picker::offer(self.backend.list(), config).map_err(|f| f.message)?;
+        Ok((fzf, offer))
+    }
+
+    /// Shows the picker until the operator or the end of ssh closes it. The error is a reason of
+    /// BR-75.
+    fn show_picker(&self, fzf: &Path, due: &Due, offer: &Offer) -> Result<Choice, String> {
+        let entries = offer.entries.iter().map(|e| picker::item(e, &due.config));
         let items: Vec<String> = iter::once(TYPE_IT_LINE.to_owned()).chain(entries).collect();
-        // Not the stderr of ssh, which can be a file (FR-303).
-        let terminal = Tty::open().map_err(|e| format!("fzf failed: {e}"))?;
-        let mut fzf = picker::command(&fzf);
-        // A stopped `fzf` would leave ssh and nyckel waiting for it.
-        fzf.arg("--bind=ctrl-z:ignore").stderr(terminal);
-        let position = picker::choose(fzf, &header(destination, &offer), &items);
-        let position = position.map_err(|f| f.message)?;
-        let position = position.and_then(|position| position.checked_sub(1));
-        Ok(position.map(|position| offer.entries.swap_remove(position)))
+        let failed = |e: io::Error| format!("fzf failed: {e}");
+        let terminal = Tty::open().map_err(failed)?;
+        // In the background this stops nyckel until the operator brings it to the front, so the
+        // state kept next is not that of the shell.
+        terminal.discard_typed_input().map_err(failed)?;
+        let _watch = terminal.watch().map_err(failed)?;
+        let mut fzf = picker::command(fzf);
+        // Not the stderr of ssh, which can be a file (FR-303). A stopped `fzf` would leave ssh and
+        // nyckel waiting for it.
+        fzf.arg("--bind=ctrl-z:ignore")
+            .stderr(Tty::open().map_err(failed)?);
+        let is_wanted = || turn::parent() == self.asker;
+        let header = header(&due.destination, offer);
+        picker::choose_while(fzf, &header, &items, &is_wanted).map_err(|f| f.message)
     }
 
     /// Step 7 of BR-72.
@@ -238,8 +290,7 @@ impl Question<'_> {
         stdout: File,
     ) -> Result<(), Failure> {
         if !is_still_parent(requester) {
-            let ended = format!("ssh process {} has ended", requester.pid);
-            return Err(logged_exit(Failure::general(ended), self.log));
+            return Err(self.asker_ended());
         }
         let release = Release {
             requester,
@@ -252,13 +303,35 @@ impl Question<'_> {
     }
 
     /// The normal prompt, after the line of BR-75 if a picker was due.
-    fn prompt(&self, reason: Option<String>, stdout: &mut File) -> Result<(), Failure> {
+    fn prompt(
+        &self,
+        reason: Option<String>,
+        terminal: Terminal,
+        stdout: &mut File,
+    ) -> Result<(), Failure> {
+        let _turn = match terminal {
+            Terminal::Ours(turn) => Some(turn),
+            Terminal::NotAskedFor if usable_original(self.request.orig_askpass).is_none() => {
+                match turn::wait(self.records, self.asker) {
+                    Ok(turn) => Some(turn),
+                    Err(NoTurn::AskerEnded) => return Err(self.asker_ended()),
+                    // The question matters more than a clean screen (E-119).
+                    Err(NoTurn::TimedOut | NoTurn::Unusable(_)) => None,
+                }
+            }
+            Terminal::NotAskedFor | Terminal::Shared => None,
+        };
         if let Some(reason) = reason {
             let reason = text_one_line(&reason);
             (self.log)(&format!("picker: none: {reason}"));
             write_notice(&format!("no picker: {reason}; prompt delegated"));
         }
         delegate_prompt(&self.request, stdout, self.log)
+    }
+
+    fn asker_ended(&self) -> Failure {
+        let ended = format!("ssh process {} has ended", self.asker);
+        logged_exit(Failure::general(ended), self.log)
     }
 
     fn abort(&self, requester: &Requester, reason: &str, stdout: File) -> ! {
@@ -283,8 +356,7 @@ fn header(destination: &Destination, offer: &Offer) -> Vec<String> {
 
 /// The process that asked still waits for the answer.
 fn is_still_parent(requester: &Requester) -> bool {
-    // SAFETY: getppid cannot fail and takes no arguments.
-    let parent = unsafe { libc::getppid() };
+    let parent = turn::parent();
     parent == requester.pid
         && procinfo::start_time(parent).is_ok_and(|start| start == requester.start)
 }

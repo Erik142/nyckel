@@ -9,7 +9,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
-use super::{POLL_STEP, REAP_WAIT, SIGNALS};
+use super::{POLL_STEP, REAP_WAIT, SIGNALS, restore_terminal};
 
 /// The shared reap limits (`reap.rs`) in the units of the handler's system calls.
 const REAP_WAIT_MS: i64 = REAP_WAIT.as_millis() as i64;
@@ -98,34 +98,55 @@ pub(super) fn block_handled_signals() -> libc::sigset_t {
     }
 }
 
-/// Async-signal-safe: `waitpid`, `kill`, `clock_gettime` and `nanosleep` are system calls.
-/// SIGKILL goes to the child process only, never its group (A-78). The wait is at most 2000 ms;
-/// a child that has not ended by then is left (BR-46 e). True when a signal was sent.
-pub(super) fn kill_and_wait() -> bool {
-    let pid = CHILD_PID.load(Ordering::SeqCst);
-    // `waitpid` first: the PID of a child that was reaped may belong to someone else now. The
-    // handler interrupts the main flow, so nothing reaps between this check and the kill.
-    if pid <= 0 || !is_running(pid) {
-        return false;
-    }
-    if CHILD_USES_TERMINAL.load(Ordering::SeqCst)
-        && ends_after(pid, libc::SIGTERM, TERMINAL_WAIT_MS)
-    {
-        return true;
-    }
-    ends_after(pid, libc::SIGKILL, REAP_WAIT_MS);
-    true
+/// How a watched child ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum End {
+    Exited,
+    /// By a signal, or unknown because the main flow has reaped the child.
+    Otherwise,
 }
 
-/// Sends `signal` to the running child `pid`; true once it has ended and is reaped, false when
-/// that takes longer than `wait_ms`.
-fn ends_after(pid: libc::pid_t, signal: libc::c_int, wait_ms: i64) -> bool {
+/// Async-signal-safe: `waitpid`, `kill`, `clock_gettime` and `nanosleep` are system calls.
+/// SIGKILL goes to the child process only, never its group (A-78). The wait is at most 2000 ms;
+/// a child that has not ended by then is left (BR-46 e). A terminal that the child has not put
+/// back is repaired. True when a signal was sent.
+pub(super) fn kill_and_wait() -> bool {
+    let pid = CHILD_PID.load(Ordering::SeqCst);
+    if pid <= 0 {
+        return false;
+    }
+    let uses_terminal = CHILD_USES_TERMINAL.load(Ordering::SeqCst);
+    // `waitpid` first: the PID of a child that was reaped may belong to someone else now. The
+    // handler interrupts the main flow, so nothing reaps between this check and the kill.
+    let mut end = reap(pid);
+    let was_running = end.is_none();
+    if was_running && uses_terminal {
+        end = end_after(pid, libc::SIGTERM, TERMINAL_WAIT_MS);
+    }
+    if end.is_none() {
+        end = end_after(pid, libc::SIGKILL, REAP_WAIT_MS);
+    }
+    if uses_terminal && end != Some(End::Exited) {
+        restore_terminal();
+    }
+    was_running
+}
+
+/// Ends the watched child outside the signal handler, in the same way.
+pub fn end_watched_child() {
+    kill_and_wait();
+}
+
+/// Sends `signal` to the running child `pid` and reaps it; `None` when it takes longer than
+/// `wait_ms` to end.
+fn end_after(pid: libc::pid_t, signal: libc::c_int, wait_ms: i64) -> Option<End> {
     // SAFETY: kill takes a PID and a signal number; no memory is involved.
     unsafe { libc::kill(pid, signal) };
     let start = monotonic_ms();
-    while is_running(pid) {
-        if monotonic_ms() - start >= wait_ms {
-            return false;
+    loop {
+        let end = reap(pid);
+        if end.is_some() || monotonic_ms() - start >= wait_ms {
+            return end;
         }
         let step = libc::timespec {
             tv_sec: 0,
@@ -134,14 +155,18 @@ fn ends_after(pid: libc::pid_t, signal: libc::c_int, wait_ms: i64) -> bool {
         // SAFETY: `step` is a valid timespec; the remainder pointer may be null.
         unsafe { libc::nanosleep(&step, std::ptr::null_mut()) };
     }
-    true
 }
 
-/// True while `pid` is a child that has not been reaped. `waitpid` with `WNOHANG` reaps the
-/// child once it has ended, which is the "wait" of FR-234.
-fn is_running(pid: libc::pid_t) -> bool {
-    // SAFETY: a null status pointer is allowed; `pid` is a child of this process or gone.
-    unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) == 0 }
+/// `None` while `pid` is a child that runs. `waitpid` with `WNOHANG` reaps the child once it has
+/// ended, which is the "wait" of FR-234.
+fn reap(pid: libc::pid_t) -> Option<End> {
+    let mut status = 0;
+    // SAFETY: `status` is a valid out-pointer; `pid` is a child of this process or gone.
+    match unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) } {
+        0 => None,
+        ended if ended == pid && libc::WIFEXITED(status) => Some(End::Exited),
+        _ => Some(End::Otherwise),
+    }
 }
 
 fn monotonic_ms() -> i64 {

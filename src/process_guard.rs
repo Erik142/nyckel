@@ -15,11 +15,13 @@ use zeroize::Zeroize;
 mod defer;
 mod op_child;
 mod reap;
+mod terminal;
 pub use defer::{defer_signals, signal_waits};
 #[cfg(test)]
 pub(crate) use op_child::CHILD_PID_TEST_LOCK;
-pub use op_child::{spawn_watched, spawn_watched_on_terminal};
+pub use op_child::{end_watched_child, spawn_watched, spawn_watched_on_terminal};
 pub use reap::{POLL_STEP, REAP_WAIT};
+pub use terminal::{TerminalWatch, restore_terminal, watch_terminal};
 
 /// Longest answer ssh accepts from askpass (C-07) plus the LF that ends it.
 pub const LINE_CAPACITY: usize = 1024;
@@ -289,6 +291,11 @@ impl SignalGuard {
     }
 }
 
+/// Changes the exit status after SIGINT while a guard is installed.
+pub fn set_sigint_status(status: u8) {
+    SIGINT_EXIT.store(status, Ordering::SeqCst);
+}
+
 impl Drop for SignalGuard {
     fn drop(&mut self) {
         let changed = SIGNALS.into_iter().zip(&self.previous);
@@ -343,7 +350,8 @@ extern "C" fn on_signal(signal: libc::c_int) {
     zero_registered_regions();
     record(Step::Zeroed);
     // Then the watched child (`op read`; `fzf` and `tmux` in `fill`) ends and is reaped, so none
-    // outlives us and ssh never meets it (FR-234, DN-17); only then does R get its SIGTERM.
+    // outlives us and ssh never meets it (FR-234, DN-17), and the terminal is put back (FR-312);
+    // only then does R get its SIGTERM.
     if op_child::kill_and_wait() {
         record(Step::OpEnded);
     }

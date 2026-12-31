@@ -8,13 +8,16 @@ mod abort_support;
 mod common;
 mod pick_support;
 
-use std::fs;
+use std::fs::{self, DirBuilder};
+use std::os::unix::fs::DirBuilderExt;
 use std::process::Command;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use abort_support::{assert_no_answer_recorded, assert_stdout_closed_unwritten};
-use common::pty::WAIT;
+use common::pty::{Pty, WAIT, poll_until};
 use common::{CANARY, FAKE_SSH_EXE, OP_CANARY, Sandbox, StoreMode, invocations};
+use pick_support::together::{self, OpenPicker, Run, exists};
 use pick_support::{
     DEBUG, OTHER_SECRET, PASSWORD_PROMPT, PICK_CONFIG, Pick, PickWorld, TYPE_IT_LINE, finish,
     wait_for_count,
@@ -159,7 +162,8 @@ fn abort_after_the_choice(failure: Failure, entry: &str, reason: &str) {
         }
         Failure::RecordDirectoryReadOnly => {
             let dir = world.sandbox.release_record_dir();
-            world.while_picking(&format!("mkdir -m 500 '{}'\n", dir.display()));
+            // The lock of the terminal is in it already.
+            world.while_picking(&format!("chmod 500 '{}'\n", dir.display()));
         }
     }
 
@@ -188,7 +192,7 @@ fn a_failure_after_the_choice_aborts() {
         (
             Failure::StoreIs(StoreMode::Unavailable),
             "router",
-            "backend unavailable",
+            "backend unavailable: fake backend: unavailable",
         ),
         (
             Failure::NoOp,
@@ -395,4 +399,260 @@ fn an_abort_names_the_entry_only_after_the_choice() {
         assert_eq!(entry_parts.count(), usize::from(is_named), "{lines:?}");
         assert!(!lines.iter().any(|l| l.contains("'?'")), "{lines:?}");
     }
+}
+
+/// Each reason of BR-75 except the size and the 60 s, for the prompt that `cmd` leads to.
+struct NoPicker {
+    world: PickWorld,
+    cmd: Command,
+    /// `<R>` stands for the process ID of `ssh`.
+    reason: String,
+}
+
+fn no_picker(prepare: impl FnOnce(&PickWorld, &mut Command), reason: &str) -> NoPicker {
+    let world = PickWorld::new(Sandbox::new());
+    let mut cmd = world.nyckel(&["admin@h"], PASSWORD_PROMPT);
+    prepare(&world, &mut cmd);
+    let reason = reason.to_owned();
+    NoPicker { world, cmd, reason }
+}
+
+/// The wrapper refuses this `config`, or finds a rule in it, so `ssh` starts without it.
+fn no_picker_for_config(config: &str, reason: &str) -> NoPicker {
+    let world = PickWorld::new(Sandbox::new());
+    world.sandbox.write_config(config);
+    let mut cmd = world.unwrapped_ssh("ssh", PASSWORD_PROMPT);
+    cmd.env("FAKE_SSH_SELF_BIND", "1");
+    let path = world.sandbox.config_path().display().to_string();
+    let reason = reason.replace("<path>", &path);
+    NoPicker { world, cmd, reason }
+}
+
+/// The rows for what goes wrong before `fzf` is looked for.
+fn refused_early() -> [NoPicker; 3] {
+    [
+        no_picker(
+            |_, cmd| {
+                cmd.env("FAKE_SSH_G_FAIL_FROM_SECOND", "1");
+            },
+            "cannot determine the destination of ssh process <R>: exit status 255",
+        ),
+        no_picker_for_config(
+            "unmatched = 1\n",
+            "<path>:1: 'unmatched' has the wrong type",
+        ),
+        no_picker_for_config(
+            "[[host]]\nmatch = \"*@h\"\nentry = \"router\"\n",
+            "a rule matches admin@h",
+        ),
+    ]
+}
+
+/// The rows for `fzf`, the store and the lock.
+fn refused_late() -> [NoPicker; 5] {
+    let store = |world: &PickWorld, mode| {
+        let store = world.sandbox.fake_store();
+        store.configure().without_router().mode(mode).save();
+    };
+    [
+        no_picker(
+            |world, _| {
+                let dir = world.sandbox.release_record_dir();
+                DirBuilder::new().mode(0o500).create(dir).unwrap();
+            },
+            "cannot lock the terminal: cannot open the lock file: Permission denied (os error 13)",
+        ),
+        no_picker(
+            |world, cmd| {
+                fs::remove_file(world.sandbox.bin_dir().join("fzf")).unwrap();
+                // `/usr/bin` can hold an `fzf`.
+                cmd.env("PATH", world.sandbox.bin_dir());
+            },
+            "fzf not found in PATH",
+        ),
+        no_picker(
+            |world, _| world.plan(&[Pick::Exit(2)]),
+            "fzf failed: exit status: 2",
+        ),
+        no_picker(
+            |world, _| store(world, StoreMode::Unlocked),
+            "no entries to choose from",
+        ),
+        no_picker(
+            |world, _| store(world, StoreMode::Unavailable),
+            "backend unavailable: fake backend: unavailable",
+        ),
+    ]
+}
+
+// SC-344
+#[test]
+fn without_a_picker_the_prompt_is_delegated_with_a_reason() {
+    for NoPicker { world, cmd, reason } in refused_early().into_iter().chain(refused_late()) {
+        let mut pty = world.on_terminal_with_stderr(&cmd);
+
+        wait_for_count(&pty, PASSWORD_PROMPT, 1);
+        pty.send("one-off\n");
+        finish(&mut pty);
+
+        let pid = String::from_utf8(world.sandbox.record("pid")).unwrap();
+        let reason = reason.replace("<R>", &pid);
+        let line = format!("nyckel: no picker: {reason}; prompt delegated");
+        assert_eq!(world.stderr(), [line]);
+        assert_eq!(world.sandbox.record("answer"), b"one-off", "{reason}");
+        world.assert_no_read();
+        world.assert_original_askpass_unused();
+    }
+}
+
+/// How soon nyckel and `fzf` have to end after `ssh` (FR-311).
+const AT_ONCE: Duration = Duration::from_secs(1);
+/// What puts the screen back that an `fzf` killed by a signal leaves.
+const MAIN_SCREEN: &str = "\u{1b}[?1049l";
+
+/// A password prompt of an `ssh` that lives on after SIGTERM.
+fn password_run(world: &PickWorld, host: &str) -> Command {
+    let mut cmd = world.nyckel(&["-v", &format!("admin@{host}")], PASSWORD_PROMPT);
+    cmd.env("FAKE_SSH_SIGTERM", "catch");
+    cmd
+}
+
+/// A run with an open picker that has changed the terminal.
+fn picking(world: &PickWorld) -> (Pty, Run, OpenPicker) {
+    let (pty, mut runs) = world.on_one_terminal(vec![password_run(world, "h")]);
+    let run = runs.remove(0);
+    run.start();
+    let picker = world.open_picker(1);
+    assert!(!pty.echo_enabled(), "the stand-in left the echo on");
+    (pty, run, picker)
+}
+
+/// A second run that waits for the terminal, where the first one has its picker open.
+fn waiting(world: &PickWorld) -> (Pty, Run, OpenPicker, i32) {
+    let commands = vec![password_run(world, "first"), password_run(world, "h")];
+    let (pty, mut runs) = world.on_one_terminal(commands);
+    runs[0].start();
+    let picker = world.open_picker(1);
+    runs[1].start();
+    // The list is the last step before the lock.
+    let store = world.sandbox.fake_store();
+    assert!(poll_until(WAIT, || store.count("list", "*") == 2));
+    let nyckel = runs[1].wait_until_queued();
+    (pty, runs.remove(1), picker, nyckel)
+}
+
+/// A signal, the exit status of askpass and the line of BR-20 c.
+type Signal = (i32, &'static str, &'static str);
+const SIGNALS: [Signal; 3] = [
+    (libc::SIGINT, "exit 130", "nyckel: interrupted by SIGINT"),
+    (libc::SIGTERM, "exit 143", "nyckel: terminated by SIGTERM"),
+    (libc::SIGHUP, "exit 129", "nyckel: terminated by SIGHUP"),
+];
+
+/// `ssh` got one SIGTERM and no answer, and the operator can use the terminal.
+fn assert_ended_with_ssh(world: &PickWorld, pty: &Pty, run: &Run, (_, status, line): Signal) {
+    run.assert_unanswered(status);
+    assert_eq!(run.sigterms(), 1, "{status}");
+    assert_eq!(run.stderr().last().unwrap(), line);
+    assert!(pty.echo_enabled(), "{status}");
+    assert!(!pty.output().contains(PASSWORD_PROMPT), "{status}");
+    world.assert_no_read();
+}
+
+// SC-350
+#[test]
+fn a_signal_in_the_picker_ends_ssh_too() {
+    for signal in SIGNALS {
+        let (number, status, _) = signal;
+        let world = PickWorld::with_raw_pickers(Sandbox::new(), "");
+        let (pty, run, picker) = picking(&world);
+        together::signal(picker.nyckel, number);
+        assert_ended_with_ssh(&world, &pty, &run, signal);
+        assert!(!exists(picker.fzf), "{status}");
+        assert!(pty.output().contains(MAIN_SCREEN), "{:?}", pty.output());
+
+        let world = PickWorld::with_open_pickers(Sandbox::new());
+        let (pty, run, picker, nyckel) = waiting(&world);
+        together::signal(nyckel, number);
+        assert_ended_with_ssh(&world, &pty, &run, signal);
+        assert_eq!(world.picker_starts(), 1, "{status}");
+        assert!(exists(picker.fzf), "{status}: the picker of the other run");
+    }
+}
+
+// FR-312: an `fzf` that does not end on SIGTERM
+#[test]
+fn a_signal_ends_a_picker_that_ignores_sigterm() {
+    let world = PickWorld::with_raw_pickers(Sandbox::new(), "trap '' TERM");
+    let (pty, run, picker) = picking(&world);
+
+    together::signal(picker.nyckel, libc::SIGTERM);
+
+    assert_ended_with_ssh(&world, &pty, &run, SIGNALS[1]);
+    assert!(!exists(picker.fzf));
+    assert!(pty.output().contains(MAIN_SCREEN), "{:?}", pty.output());
+}
+
+/// Kills `ssh`: `nyckel` and what it started have to end at once, with exit 1.
+fn assert_ends_with_ssh(world: &PickWorld, run: &Run, started: &[i32]) {
+    let ssh = run.ssh();
+    let killed_at = Instant::now();
+    together::signal(ssh, libc::SIGKILL);
+
+    let all_ended = || !started.iter().any(|pid| exists(*pid));
+    assert!(poll_until(WAIT, all_ended), "{:?}", run.stderr());
+    let took = killed_at.elapsed();
+
+    assert!(took < AT_ONCE, "{took:?}");
+    let reason = format!("ssh process {ssh} has ended");
+    let lines = run.stderr();
+    let end = [
+        format!("{DEBUG}action: exit 1: {reason}"),
+        format!("nyckel: {reason}"),
+    ];
+    assert_eq!(lines[lines.len() - 2..], end, "{lines:?}");
+    world.assert_no_read();
+}
+
+// SC-351
+#[test]
+fn the_picker_ends_when_ssh_ends() {
+    let world = PickWorld::with_raw_pickers(Sandbox::new(), "");
+    let (pty, run, picker) = picking(&world);
+    assert_ends_with_ssh(&world, &run, &[picker.nyckel, picker.fzf]);
+    assert!(pty.echo_enabled());
+    assert!(!pty.output().contains(PASSWORD_PROMPT));
+
+    let world = PickWorld::with_open_pickers(Sandbox::new());
+    let (pty, run, picker, nyckel) = waiting(&world);
+    assert_ends_with_ssh(&world, &run, &[nyckel]);
+    assert_eq!(world.picker_starts(), 1);
+    assert!(exists(picker.fzf), "the picker of the other run");
+    assert_eq!(pty.output(), "");
+}
+
+// E-111: the prompt after an `fzf` that could not put the terminal back
+#[test]
+fn a_killed_picker_leaves_a_usable_terminal() {
+    let world = PickWorld::with_raw_pickers(Sandbox::new(), "");
+    let (mut pty, run, picker) = picking(&world);
+
+    together::signal(picker.fzf, libc::SIGKILL);
+    wait_for_count(&pty, PASSWORD_PROMPT, 1);
+    pty.send("one-off\n");
+
+    assert_eq!(run.wait_for("answer"), "one-off");
+    let line = "nyckel: no picker: fzf failed: signal: 9 (SIGKILL); prompt delegated";
+    assert!(
+        run.stderr().contains(&line.to_owned()),
+        "{:?}",
+        run.stderr()
+    );
+    assert!(pty.echo_enabled());
+    let output = pty.output();
+    assert!(
+        output.find(MAIN_SCREEN) < output.find(PASSWORD_PROMPT),
+        "{output:?}"
+    );
+    world.assert_no_read();
 }

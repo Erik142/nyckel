@@ -17,6 +17,7 @@ fn question<'a>(world: &'a World, reads: &'a Reads, log: Log<'a>) -> Question<'a
             hint: Hint::Absent,
             orig_askpass: None,
         },
+        asker: turn::parent(),
         records: &world.store,
         backend: reads,
         log,

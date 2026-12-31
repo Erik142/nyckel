@@ -1685,7 +1685,7 @@ Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T
 - Verification: `cargo test --locked --features test-backend --test pick_prompt --test release_records --test abort_basic`; `cargo test --locked --features test-backend --bin nyckel askpass`; G
 - Gate: host
 
-#### T-07 — Lock, waiting, signals, end of `ssh`, reasons of BR-75          [ ] todo
+#### T-07 — Lock, waiting, signals, end of `ssh`, reasons of BR-75          [x] done
 - Type: slice (concurrency)
 - Requirements: FR-307, FR-310, FR-311, FR-312, FR-318, BR-73, BR-75, BR-80, D-7, D-9, E-111, E-116, E-117, E-119
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1695,11 +1695,11 @@ Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T
 - Context: spec BR-73 and BR-80. Settle the state design (lock wait, `fzf` wait that watches `getppid`, change from state a to c, restore of the saved terminal state) first and state it in the report. The test limit is `NYCKEL_TEST_LOCK_TIMEOUT_MS`, `test-backend` only; the message keeps saying 60 s.
 - SC: SC-344, SC-350, SC-351, SC-353, SC-354, SC-355, SC-370, SC-371
 - Acceptance criteria:
-  - [ ] At most one `fzf` per terminal; other pick-run questions wait; two terminals do not wait for each other; SIGKILL of the holder frees the lock within 1 s
-  - [ ] After the limit the prompt appears without the lock, with the BR-75 line only when a picker was due
-  - [ ] Each BR-75 reason except size and timeout gives exactly its one line, a working prompt and no read
-  - [ ] Signals give the statuses of BR-80; SIGTERM reaches R only in state a; `fzf` has ended and echo is on
-  - [ ] R killed while waiting or picking: nyckel and `fzf` end within 1 s, exit 1, no read
+  - [x] At most one `fzf` per terminal; other pick-run questions wait; two terminals do not wait for each other; SIGKILL of the holder frees the lock within 1 s
+  - [x] After the limit the prompt appears without the lock, with the BR-75 line only when a picker was due
+  - [x] Each BR-75 reason except size and timeout gives exactly its one line, a working prompt and no read
+  - [x] Signals give the statuses of BR-80; SIGTERM reaches R only in state a; `fzf` has ended and echo is on
+  - [x] R killed while waiting or picking: nyckel and `fzf` end within 1 s, exit 1, no read
 - Verification: `cargo test --locked --features test-backend --test pick_lock --test pick_prompt --test abort_signals --test prompt_terminal`; `cargo test --locked --features test-backend --bin nyckel process_guard`; G; T32 extended with `--test 'pick_*'`
 - Gate: host (+ Docker)    Risk/notes: highest risk of the feature; flaky timing tests are a defect, not a retry.
 
@@ -1817,3 +1817,4 @@ Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T
 - 2026-12-31: T-03 done (`.scratch/spike-pick/`), no contradiction with the spec. T-04: default fzf layout, header lines fed in reverse, fzf stderr on a `/dev/tty` handle, `--bind=ctrl-z:ignore`. T-07: lock key = session ID, `flock` on a close-on-exec fd; save the terminal state while in the foreground, restore it and reset the screen after fzf dies by a signal. T-08: big enough = `C > 3 && n + 5 <= R`, header text at most `C - 3`, checked before fzf starts.
 - 2026-12-31: T-04 done, gates green (1332 tests). Not safe to release before T-07 to T-09.
 - 2026-12-31: T-05 and T-06 done and merged, gates green (1349 tests). The first picker line (FR-315) was pulled forward from T-08.
+- 2026-12-31: T-07 done, gates green (1364 tests, macOS; pick tests also on ubuntu:22.04 per implementer). FR-304 pulled forward from T-08. ci.yml tmux-32 job does not run pick_* yet (T-10).

@@ -1,16 +1,18 @@
 //! The `fzf` picker of `fill` and of the password prompt of a pick run. It gets every text on
 //! standard input, and never a secret.
 
-use std::io::Write;
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread::sleep;
 
 use crate::backend::EntryName;
 use crate::config::Config;
 use crate::display::text_one_line;
 use crate::error::Failure;
-use crate::process_guard::spawn_watched_on_terminal;
+use crate::process_guard::{self, POLL_STEP, spawn_watched_on_terminal};
 use crate::selfpath::is_executable_file;
 pub use entries::{Offer, offer};
 
@@ -43,38 +45,81 @@ pub fn shown(text: &str) -> String {
     text_one_line(text).replace('\t', " ")
 }
 
+/// How a picker ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Choice {
+    /// The position of the chosen item.
+    Item(usize),
+    /// The operator left it, or confirmed with no match.
+    Left,
+    /// It was no longer wanted, so nyckel ended it.
+    Ended,
+}
+
 /// Runs `fzf`, a `command`, and lets the operator choose one of `items`. Returns the position of
 /// the item; `None` when the picker was left without a choice. The lines of `header` stay above
 /// the items.
+pub fn choose(fzf: Command, header: &[String], items: &[String]) -> Result<Option<usize>, Failure> {
+    let choice = choose_while(fzf, header, items, &|| true)?;
+    Ok(match choice {
+        Choice::Item(position) => Some(position),
+        Choice::Left | Choice::Ended => None,
+    })
+}
+
+/// `choose`, ending `fzf` as soon as the picker is no longer `is_wanted`.
 ///
 /// Each item starts with its position, which `fzf` hides and returns: the position selects,
 /// never the text shown (FR-281).
-pub fn choose(
+pub fn choose_while(
     mut fzf: Command,
     header: &[String],
     items: &[String],
-) -> Result<Option<usize>, Failure> {
+    is_wanted: &dyn Fn() -> bool,
+) -> Result<Choice, Failure> {
     fzf.arg(format!("--header-lines={}", header.len()));
     let failed = |reason: &str| Failure::general(format!("fzf failed: {reason}"));
-    let (mut child, _watch) =
-        spawn_watched_on_terminal(&mut fzf).map_err(|e| failed(&e.to_string()))?;
+    let io_failed = |e: io::Error| failed(&e.to_string());
+    let (mut child, _watch) = spawn_watched_on_terminal(&mut fzf).map_err(io_failed)?;
     if let Some(mut stdin) = child.stdin.take() {
         // An `fzf` that has ended already does not read this; its status tells why.
         let _ = stdin.write_all(input(header, items).as_bytes());
     }
-    let output = child
-        .wait_with_output()
-        .map_err(|e| failed(&e.to_string()))?;
-    if LEFT.contains(&output.status.code()) {
-        return Ok(None);
+    let Some(status) = wait_while(&mut child, is_wanted).map_err(io_failed)? else {
+        return Ok(Choice::Ended);
+    };
+    if status.signal().is_some() {
+        process_guard::restore_terminal();
     }
-    if !output.status.success() {
-        return Err(failed(&output.status.to_string()));
+    if LEFT.contains(&status.code()) {
+        return Ok(Choice::Left);
     }
-    chosen_position(&output.stdout)
+    if !status.success() {
+        return Err(failed(&status.to_string()));
+    }
+    // One line, which the pipe has kept.
+    let mut output = Vec::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        stdout.read_to_end(&mut output).map_err(io_failed)?;
+    }
+    chosen_position(&output)
         .filter(|position| *position < items.len())
-        .map(Some)
+        .map(Choice::Item)
         .ok_or_else(|| failed("unexpected output"))
+}
+
+/// The exit status of the watched `child`; `None` when it had to be ended.
+fn wait_while(child: &mut Child, is_wanted: &dyn Fn() -> bool) -> io::Result<Option<ExitStatus>> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if !is_wanted() {
+            process_guard::end_watched_child();
+            return Ok(None);
+        }
+        sleep(POLL_STEP);
+    }
 }
 
 /// Without the `FZF_*` variables of the user: they can run commands or change the output

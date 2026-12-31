@@ -8,13 +8,16 @@
     reason = "each pick test crate uses a different subset of the support"
 )]
 
+use std::cell::Cell;
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::common::pty::{Pty, WAIT, poll_until};
 use crate::common::{CANARY, ORIG_ASKPASS_EXE, Sandbox, nyckel_exe};
+
+pub mod together;
 
 /// The option, and one rule that the destination `admin@h` does not match.
 pub const PICK_CONFIG: &str =
@@ -61,11 +64,16 @@ awk -F '\t' -v entry="$value" \
 /// the `fzf` stand-in. The program of `SSH_ASKPASS` is `orig-askpass`.
 pub struct PickWorld {
     pub sandbox: Sandbox,
+    /// How many terminals `on_one_terminal` has made.
+    sessions: Cell<usize>,
 }
 
 impl PickWorld {
     pub fn new(sandbox: Sandbox) -> Self {
-        let world = Self { sandbox };
+        let world = Self {
+            sandbox,
+            sessions: Cell::new(0),
+        };
         let store = world.sandbox.fake_store();
         store.configure().entry("other", OTHER_SECRET).save();
         world.sandbox.write_config(PICK_CONFIG);
@@ -154,9 +162,7 @@ impl PickWorld {
 
     /// The lines of nyckel in the stderr of `on_terminal_with_stderr`. The shell can add its own.
     pub fn stderr(&self) -> Vec<String> {
-        let text = fs::read_to_string(self.stderr_file()).unwrap();
-        let of_nyckel = text.lines().filter(|line| line.starts_with("nyckel: "));
-        of_nyckel.map(str::to_owned).collect()
+        nyckel_lines(&self.stderr_file())
     }
 
     /// The debug lines of askpass in `stderr`; those of the wrapper come before.
@@ -216,6 +222,13 @@ impl PickWorld {
         let records = fs::read_dir(self.sandbox.records_dir().join("orig")).unwrap();
         assert_eq!(records.count(), 0, "the original askpass was started");
     }
+}
+
+/// The lines of nyckel in the file `stderr`, to which a shell can add its own.
+fn nyckel_lines(stderr: &Path) -> Vec<String> {
+    let text = fs::read_to_string(stderr).unwrap();
+    let of_nyckel = text.lines().filter(|line| line.starts_with("nyckel: "));
+    of_nyckel.map(str::to_owned).collect()
 }
 
 /// Waits until the terminal has shown `text` `count` times.
