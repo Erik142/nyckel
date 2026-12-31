@@ -34,7 +34,7 @@ fn sc128_v_writes_the_preflight_steps_in_order_before_the_exec() {
     let p = sandbox.config_path().display().to_string();
     let wanted = [
         "ssh: ".to_owned(),
-        format!("config: {p}: 1 rules"),
+        format!("config: {p}: 1 rules, unmatched: ssh"),
         "destination: admin@h".to_owned(),
         format!("rule: {p}:1 admin@h"),
         "entry: router".to_owned(),

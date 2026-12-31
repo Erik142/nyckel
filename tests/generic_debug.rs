@@ -78,7 +78,7 @@ fn generic_mode_logs_one_binding_line_per_rule_naming_the_entry() {
     let p = sandbox.config_path().display().to_string();
     let wanted = [
         "ssh: ".to_owned(),
-        format!("config: {p}: 3 rules"),
+        format!("config: {p}: 3 rules, unmatched: ssh"),
         format!("binding: {p}:1 a@h"),
         format!("binding: {p}:7 *.lan"),
         "entry: router".to_owned(),

@@ -117,7 +117,8 @@ impl<'a> Run<'a> {
     /// BR-69, once a. to c. hold: a pick run, or pass-through when nobody can be asked on a
     /// terminal. The lines are those of BR-74.
     fn pick(&mut self, ssh: PathBuf) -> Plan {
-        if !self.probe.asks_on_terminal() {
+        if let Some(why) = self.probe.picker_off() {
+            self.log.line(&format!("picker: off: {why}"));
             return self.pass_through(ssh);
         }
         self.line("rule: none (picker)".to_owned());

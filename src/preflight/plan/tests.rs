@@ -17,7 +17,7 @@ const ONE_RULE: &str = "[[host]]\nmatch = \"admin@h\"\nentry = \"router\"\n";
 struct FakeProbe {
     check: fn() -> Result<SshCheck, Failure>,
     resolve: fn() -> Result<Option<Destination>, Failure>,
-    asks_on_terminal: bool,
+    picker_off: Option<&'static str>,
     calls: RefCell<Vec<&'static str>>,
 }
 
@@ -31,7 +31,7 @@ impl FakeProbe {
                 })
             },
             resolve: || Ok(Some(destination("admin", "h"))),
-            asks_on_terminal: true,
+            picker_off: None,
             calls: RefCell::new(Vec::new()),
         }
     }
@@ -56,8 +56,8 @@ impl Probe for FakeProbe {
         None
     }
 
-    fn asks_on_terminal(&self) -> bool {
-        self.asks_on_terminal
+    fn picker_off(&self) -> Option<&'static str> {
+        self.picker_off
     }
 
     fn old_store(&self) -> Box<dyn Backend> {
@@ -258,16 +258,16 @@ fn pick_without_a_matching_rule_is_a_pick_run_only_with_a_terminal() {
     ];
     let other = "[[host]]\nmatch = \"root@other\"\nentry = \"x\"\n";
     let rows = [
-        ("", true, picker),
-        (other, true, picker),
-        ("", false, pass_through),
-        (other, false, pass_through),
+        ("", None, picker),
+        (other, None, picker),
+        ("", Some("no terminal"), pass_through),
+        (other, Some("no terminal"), pass_through),
     ];
-    for (rules, asks_on_terminal, lines) in rows {
+    for (rules, picker_off, lines) in rows {
         let (_dir, env) = env_with_config(&format!("unmatched = \"pick\"\n{rules}"));
         let backend = Exists::answering(true);
         let probe = FakeProbe {
-            asks_on_terminal,
+            picker_off,
             ..FakeProbe::answering()
         };
 
@@ -276,7 +276,10 @@ fn pick_without_a_matching_rule_is_a_pick_run_only_with_a_terminal() {
         let route = planned.unwrap().route;
         let picks = matches!(route, Route::Pick);
         let passes = matches!(route, Route::PassThrough);
-        assert_eq!((picks, passes), (asks_on_terminal, !asks_on_terminal));
+        assert_eq!(
+            (picks, passes),
+            (picker_off.is_none(), picker_off.is_some())
+        );
         assert_eq!(trace.lines, lines);
         assert_eq!(probe.calls(), ["check_ssh", "resolve"]);
         assert_eq!((backend.asked.get(), trace.checked), (0, None));

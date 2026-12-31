@@ -658,7 +658,7 @@ fn debug_lines_and_errors_name_the_old_config_file_when_it_was_read() {
     let stderr = stderr_of(&output);
     assert_eq!(output.status.code(), Some(9), "{stderr}");
     let shown = old.display();
-    let config_line = format!("config: {shown}: 1 rules");
+    let config_line = format!("config: {shown}: 1 rules, unmatched: ssh");
     assert!(
         stderr.lines().any(|l| l.ends_with(&config_line)),
         "{stderr}"

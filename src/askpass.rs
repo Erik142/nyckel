@@ -201,7 +201,7 @@ fn release_to_bound(
         Err(ReleaseError::Abort(reason)) => {
             // Our own copy of stdout goes first, so that the abort closes the last one (BR-13 b).
             drop(out);
-            abort::abort_connection(release.requester, entry, &reason)
+            abort::abort_connection(release.requester, Some(entry), &reason)
         }
     }
 }
@@ -380,7 +380,7 @@ fn answer_for_entry(
             log(&format!("action: abort: {}", text_one_line(&reason)));
             // Our copy of stdout goes first, so that the abort closes the last one (BR-13 b).
             drop(stdout);
-            abort::abort_connection(&requester, entry, &reason)
+            abort::abort_connection(&requester, Some(entry), &reason)
         }
         Route::Delegate(notice) => {
             notice.iter().for_each(|line| write_notice(line));

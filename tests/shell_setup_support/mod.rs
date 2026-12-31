@@ -1,6 +1,8 @@
 //! Helpers of the `shell_setup` test crate: the expected code of BR-49, the real shells
 //! (NFR-26) and the recording stubs.
 
+pub mod terminal;
+
 use std::env;
 use std::io::Write;
 use std::path::PathBuf;
@@ -279,6 +281,20 @@ pub fn good_and_default(sandbox: &Sandbox) {
          [[host]]\nmatch = \"*\"\nentry = \"other\"\n",
     );
     sandbox.fake_store().configure().entry("other", HELD).save();
+}
+
+/// SC-226's config with the picker: `router` is bound to `admin@good`, no rule covers another
+/// host, and an `fzf` records that it was started.
+pub fn good_and_pick(sandbox: &Sandbox) {
+    sandbox.write_config(
+        "unmatched = \"pick\"\n[[host]]\nmatch = \"admin@good\"\nentry = \"router\"\n",
+    );
+    sandbox.fake_store().configure().entry("other", HELD).save();
+    sandbox.install_script("fzf", r#": > "$FAKE_SSH_RECORD_DIR/fzf_started""#);
+}
+
+pub fn assert_no_picker(sandbox: &Sandbox) {
+    assert!(!sandbox.records_dir().join("fzf_started").exists());
 }
 
 /// The prompt went to the original askpass and the inner nyckel chose no entry.

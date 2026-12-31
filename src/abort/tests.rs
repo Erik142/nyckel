@@ -205,7 +205,7 @@ fn closing_an_already_closed_descriptor_is_harmless() {
 /// The whole action as `abort_connection` runs it: its stderr and its exit status.
 fn abort(os: &Script) -> (String, i32) {
     let mut err = Vec::new();
-    let status = run_abort(os, OsStr::new("router"), "entry not found", &mut err);
+    let status = run_abort(os, Some(OsStr::new("router")), "entry not found", &mut err);
     (String::from_utf8(err).unwrap(), status)
 }
 
@@ -222,6 +222,17 @@ fn the_action_reports_closes_stdout_before_any_signal_and_exits_1() {
     );
     assert_eq!(*os.events.borrow(), ["close stdout", "sigterm"]);
     assert_eq!(status, 1);
+}
+
+// BR-77
+#[test]
+fn without_a_chosen_entry_the_abort_line_names_none() {
+    let mut err = Vec::new();
+
+    run_abort(&Script::matching_for(1), None, "no reason", &mut err);
+
+    let line = "nyckel: no reason; aborting connection\n";
+    assert_eq!(String::from_utf8(err).unwrap(), line);
 }
 
 #[test]
@@ -260,7 +271,7 @@ fn the_entry_in_the_abort_line_is_in_display_form_with_lf_as_caret_j() {
 
     run_abort(
         &os,
-        OsStr::new("a\nb\x1b[2Jc\x07"),
+        Some(OsStr::new("a\nb\x1b[2Jc\x07")),
         "invalid entry name",
         &mut err,
     );

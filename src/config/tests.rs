@@ -398,7 +398,15 @@ fn binding_rules_run_from_the_first_rule_through_the_matched_one() {
 fn the_summary_names_what_was_read() {
     let read = parse_text("[[host]]\nmatch = \"h\"\nentry = \"r\"\n");
 
-    assert_eq!(read.unwrap().summary(), "/cfg/config.toml: 1 rules");
+    assert_eq!(
+        read.unwrap().summary(),
+        "/cfg/config.toml: 1 rules, unmatched: ssh"
+    );
+    let pick = parse_text("unmatched = \"pick\"\n");
+    assert_eq!(
+        pick.unwrap().summary(),
+        "/cfg/config.toml: 0 rules, unmatched: pick"
+    );
     assert_eq!(Config::empty(Source::NoLocation).summary(), "no location");
     assert_eq!(
         Config::empty(Source::Missing("/x/c.toml".into())).summary(),

@@ -228,13 +228,20 @@ impl Config {
         &self.rules[..=selection.index]
     }
 
-    /// BR-35 a 2: what was read, for the `config:` debug line (after its prefix).
+    /// BR-35 a 2 and BR-74: what was read, for the `config:` debug line (after its prefix).
     pub fn summary(&self) -> String {
         let shown = |path: &Path| display::display_one_line(path.as_os_str());
         match &self.source {
             Source::NoLocation => "no location".to_owned(),
             Source::Missing(path) => format!("{}: not found", shown(path)),
-            Source::Read(path) => format!("{}: {} rules", shown(path), self.rules.len()),
+            Source::Read(path) => {
+                let unmatched = match self.unmatched {
+                    Unmatched::Ssh => "ssh",
+                    Unmatched::Pick => "pick",
+                };
+                let rules = self.rules.len();
+                format!("{}: {rules} rules, unmatched: {unmatched}", shown(path))
+            }
         }
     }
 

@@ -1650,7 +1650,7 @@ Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T
 - Verification: `cargo test --locked --features test-backend --test pick_wrapper --test pick_prompt --test config_file`; `NYCKEL_REQUIRE_TMUX=1 cargo test --locked --features test-backend --test 'fill*'`; G
 - Gate: host    Risk/notes: the `tests/pick_support` harness built here (sized pty, repeated `fzf` records, record count without lock files) serves T-06 to T-09.
 
-#### T-05 — Wrapper variants and reports          [ ] todo
+#### T-05 — Wrapper variants and reports          [x] done
 - Type: slice
 - Requirements: FR-298, BR-69, BR-74 (wrapper, `explain`, `--dry-run`, `config:` line), D-2, E-110
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G1
@@ -1667,7 +1667,7 @@ Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T
 - Verification: `cargo test --locked --features test-backend --test pick_wrapper --test shell_setup --test explain_report --test dry_run --test mapping_debug`; G
 - Gate: host
 
-#### T-06 — Askpass order: refusals, aborts, hardening, debug lines          [ ] todo
+#### T-06 — Askpass order: refusals, aborts, hardening, debug lines          [x] done
 - Type: slice (security)
 - Requirements: FR-308, BR-71 (BR-04 a to d, f), BR-72, BR-74 (askpass), BR-77, D-5, E-113 to E-115, E-118
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G1
@@ -1816,3 +1816,4 @@ Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T
 - 2026-12-31: T-01 implemented, uncommitted until T-02. Gates: fmt, clippy green; tests red only in `docs.rs` (T-02) and `old_name.rs` (allow-list).
 - 2026-12-31: T-03 done (`.scratch/spike-pick/`), no contradiction with the spec. T-04: default fzf layout, header lines fed in reverse, fzf stderr on a `/dev/tty` handle, `--bind=ctrl-z:ignore`. T-07: lock key = session ID, `flock` on a close-on-exec fd; save the terminal state while in the foreground, restore it and reset the screen after fzf dies by a signal. T-08: big enough = `C > 3 && n + 5 <= R`, header text at most `C - 3`, checked before fzf starts.
 - 2026-12-31: T-04 done, gates green (1332 tests). Not safe to release before T-07 to T-09.
+- 2026-12-31: T-05 and T-06 done and merged, gates green (1349 tests). The first picker line (FR-315) was pulled forward from T-08.

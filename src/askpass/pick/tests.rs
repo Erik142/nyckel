@@ -3,16 +3,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use super::*;
+use crate::askpass::Log;
 use crate::askpass::hostcheck::tests::{Fake, Reads, World, world};
 use crate::backend::BackendError;
 use crate::delegate::Request;
 
-/// What `judge` decides for the requester of `world` and the config file `config`.
-fn judge(world: &World, target: &Fake, config: &str) -> Decision {
-    let path = config_path(world);
-    fs::write(&path, config).unwrap();
-    let reads = Reads::default();
-    let question = Question {
+/// A password prompt that is not for the program of `SSH_ASKPASS`.
+fn question<'a>(world: &'a World, reads: &'a Reads, log: Log<'a>) -> Question<'a> {
+    Question {
         class: PromptClass::Password,
         request: Request {
             prompt: OsStr::new("Password: "),
@@ -20,12 +18,21 @@ fn judge(world: &World, target: &Fake, config: &str) -> Decision {
             orig_askpass: None,
         },
         records: &world.store,
-        backend: &reads,
-        log: &|_| {},
-    };
+        backend: reads,
+        log,
+    }
+}
+
+/// What `judge` decides for the requester of `world` and the config file `config`. `world` keeps
+/// the debug lines.
+fn judge(world: &World, target: &Fake, config: &str) -> Decision {
+    let path = config_path(world);
+    fs::write(&path, config).unwrap();
+    let reads = Reads::default();
+    let log = |line: &str| world.lines.borrow_mut().push(line.to_owned());
     let start = procinfo::start_time(world.pid()).unwrap();
     let requester = Requester::without_handle(world.pid(), start);
-    let decision = question.judge(requester, target, Some(&path));
+    let decision = question(world, &reads, &log).judge(requester, target, Some(&path));
     assert_eq!(reads.0.get(), 0);
     decision
 }
@@ -152,4 +159,133 @@ fn only_the_living_parent_gets_the_secret() {
     let reused = Requester::without_handle(parent, other_start);
     assert!(!is_still_parent(&reused));
     assert!(!is_still_parent(&world().requester), "not the parent");
+}
+
+// BR-74
+#[test]
+fn the_debug_lines_tell_why_no_picker_is_due() {
+    let world = world();
+    let pid = world.pid();
+    let rule = "[[host]]\nmatch = \"*@x\"\nentry = \"other\"\n\
+                [[host]]\nmatch = \"*@h\"\nentry = \"router\"\n";
+    let bad_config = format!("{}:1:", config_path(&world).display());
+    let rows = [
+        (Fake::failing_with("a\nb"), "", "undeterminable: a^Jb"),
+        (
+            Fake::resolving_to("admin", "h"),
+            "unmatched = 1\n",
+            &format!("undeterminable: {bad_config} 'unmatched' has the wrong type"),
+        ),
+        (
+            Fake::resolving_to("admin", "h"),
+            rule,
+            "admin@h: rule 2 '*@h' names 'router'",
+        ),
+    ];
+    for (target, config, outcome) in rows {
+        world.lines.borrow_mut().clear();
+
+        judge(&world, &target, config);
+
+        let expected = [
+            "release record: none".to_owned(),
+            format!("destination of {pid}: {outcome}"),
+            format!("requester {pid}: bound"),
+        ];
+        assert_eq!(world.logged(), expected);
+    }
+}
+
+/// The result of hardening, and the reason that has to follow from it with `failing_install`.
+type Setup = (fn() -> io::Result<()>, &'static str);
+const FAILED_SETUPS: [Setup; 2] = [
+    (
+        || Err(io::Error::other("prctl refused")),
+        "cannot disable core dumps: prctl refused",
+    ),
+    (
+        || Ok(()),
+        "cannot install the signal handlers: sigaction refused",
+    ),
+];
+
+fn failing_install(_: u8) -> io::Result<SignalGuard> {
+    Err(io::Error::other("sigaction refused"))
+}
+
+/// The decision for the first password prompt, and for the one after a release.
+fn decision(world: &World, has_record: bool) -> Decision {
+    let requester = &world.requester;
+    if has_record {
+        let created = world
+            .store
+            .create(requester.pid, &requester.start, &router());
+        created.unwrap();
+    }
+    let decision = judge(world, &Fake::resolving_to("admin", "h"), "");
+    assert_eq!(matches!(decision, Decision::Abort(..)), has_record);
+    decision
+}
+
+// SC-349
+#[test]
+fn failed_hardening_or_handlers_abort_before_the_picker() {
+    let rows = FAILED_SETUPS.map(|setup| [(setup, false), (setup, true)]);
+    for ((hardening, reason), has_record) in rows.into_iter().flatten() {
+        let world = world();
+        let decision = decision(&world, has_record);
+        let reads = Reads::default();
+
+        let route =
+            question(&world, &reads, &|_| {}).route(decision, hardening(), &failing_install);
+
+        let Route::Abort(requester, given) = route else {
+            panic!("expected an abort: {reason}, record: {has_record}");
+        };
+        assert_eq!(requester.pid, world.pid());
+        assert_eq!(given, reason, "record: {has_record}");
+    }
+}
+
+// SC-369
+#[test]
+fn failed_hardening_on_the_way_to_the_normal_prompt_is_exit_1() {
+    let world = world();
+    let rule = "[[host]]\nmatch = \"*@h\"\nentry = \"router\"\n";
+    let reads = Reads::default();
+    let log = |line: &str| world.lines.borrow_mut().push(line.to_owned());
+    let mut question = question(&world, &reads, &log);
+    for (hardening, reason) in FAILED_SETUPS {
+        for class in [PromptClass::Other, PromptClass::Password] {
+            question.class = class;
+            let decision = match class {
+                PromptClass::Other => question.decide(),
+                PromptClass::Password => judge(&world, &Fake::resolving_to("admin", "h"), rule),
+            };
+            assert!(matches!(decision, Decision::Prompt(_)), "{decision:?}");
+            world.lines.borrow_mut().clear();
+
+            let route = question.route(decision, hardening(), &failing_install);
+            let stdout = File::options().write(true).open("/dev/null").unwrap();
+            let failure = question.follow(route, stdout).unwrap_err();
+
+            // `/dev/tty` was not opened: without a terminal, that fails with another message.
+            assert_eq!((failure.code, failure.message.as_str()), (1, reason));
+            // No `picker: none`, which is written together with the line of BR-75.
+            assert_eq!(world.logged(), [format!("action: exit 1: {reason}")]);
+        }
+    }
+}
+
+#[test]
+fn a_prompt_for_the_program_of_ssh_askpass_needs_no_handlers() {
+    let world = world();
+    let reads = Reads::default();
+    let mut question = question(&world, &reads, &|_| {});
+    question.request.hint = Hint::Confirm;
+    question.request.orig_askpass = Some(OsStr::new("/opt/operator/askpass"));
+
+    let route = question.route(Decision::Prompt(None), Ok(()), &failing_install);
+
+    assert!(matches!(route, Route::Prompt(None, None)));
 }

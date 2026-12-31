@@ -8,18 +8,24 @@
     reason = "each pick test crate uses a different subset of the support"
 )]
 
-use std::fs;
+use std::fs::{self, DirBuilder};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::process::Command;
 
 use crate::common::pty::{Pty, WAIT, poll_until};
-use crate::common::{CANARY, ORIG_ASKPASS_EXE, Sandbox};
+use crate::common::{CANARY, ORIG_ASKPASS_EXE, Sandbox, nyckel_exe};
 
 /// The option, and one rule that the destination `admin@h` does not match.
 pub const PICK_CONFIG: &str =
     "unmatched = \"pick\"\n[[host]]\nmatch = \"admin@other\"\nentry = \"other\"\n";
 pub const PASSWORD_PROMPT: &str = "admin@h's password: ";
 pub const OTHER_SECRET: &str = "secret-of-other";
+/// The first line of the picker (FR-315).
+pub const TYPE_IT_LINE: &str = "(type the password yourself)";
+
+/// The start of a debug line.
+pub const DEBUG: &str = "nyckel: debug: ";
 
 /// What the `fzf` stand-in does at one start.
 #[derive(Clone, Copy)]
@@ -30,8 +36,9 @@ pub enum Pick<'a> {
     Exit(u8),
 }
 
-/// `$dir` is set before this text. The start number `n` has its records in `$dir/<n>` and does
-/// what line `n` of the plan says; a start that is not planned ends with 99.
+/// `$dir` is set before this text. The start number `n` has its records in `$dir/<n>`, runs the
+/// commands of `PickWorld::while_picking` and does what line `n` of the plan says; a start that is
+/// not planned ends with 99.
 const FZF_STAND_IN: &str = r#"
 n=1
 until mkdir "$dir/$n" 2>/dev/null; do n=$((n + 1)); done
@@ -39,6 +46,7 @@ for argument in "$@"; do printf '%s\0' "$argument"; done > "$dir/$n/argv"
 env > "$dir/$n/env"
 cat > "$dir/$n/stdin.tmp"
 mv "$dir/$n/stdin.tmp" "$dir/$n/stdin"
+if [ -f "$dir/while-picking" ]; then . "$dir/while-picking"; fi
 kind=exit value=99
 { read -r kind value; } <<PLAN
 $(sed -n "${n}p" "$dir/plan")
@@ -83,6 +91,11 @@ impl PickWorld {
         fs::write(self.fzf_dir().join("plan"), text).unwrap();
     }
 
+    /// Shell commands that `fzf` runs while it is open, before the choice.
+    pub fn while_picking(&self, commands: &str) {
+        fs::write(self.fzf_dir().join("while-picking"), commands).unwrap();
+    }
+
     /// `nyckel` with `args`, another program in `SSH_ASKPASS`, and `prompts` (separated by LF) for
     /// the fake `ssh`.
     pub fn nyckel(&self, args: &[&str], prompts: &str) -> Command {
@@ -92,12 +105,37 @@ impl PickWorld {
         cmd
     }
 
+    /// The fake `ssh` in `bin/<program>`, started without the wrapper in the environment of a pick
+    /// run. The caller says who the wrapper is.
+    pub fn unwrapped_ssh(&self, program: &str, prompts: &str) -> Command {
+        let bin = self.sandbox.bin_dir();
+        let mut cmd = self.sandbox.command(bin.join(program));
+        cmd.arg("admin@h")
+            .env("SSH_ASKPASS", nyckel_exe())
+            .env("NYCKEL_ORIG_ASKPASS", bin.join("orig-askpass"))
+            .env("NYCKEL_ENTRY", "?")
+            .env("FAKE_SSH_PROMPTS", prompts);
+        cmd
+    }
+
     /// Runs `cmd` on a terminal of 80 by 24. A shell leads the session, so that the end of `ssh`
     /// does not hang up the terminal, and the size is set before `cmd` starts.
     pub fn on_terminal(&self, cmd: &Command) -> Pty {
+        self.on_terminal_after("", cmd)
+    }
+
+    /// `on_terminal` with the stderr of `cmd` in a file, which `stderr` reads.
+    pub fn on_terminal_with_stderr(&self, cmd: &Command) -> Pty {
+        self.on_terminal_after(&format!("exec 2>'{}'; ", self.stderr_file().display()), cmd)
+    }
+
+    fn on_terminal_after(&self, setup: &str, cmd: &Command) -> Pty {
         let mut shell = self.sandbox.command("/bin/sh");
+        // The `PATH` of `cmd` can lack `stty`.
+        let size = "PATH=/usr/bin:/bin stty rows 24 cols 80";
         shell
-            .args(["-c", r#"stty rows 24 cols 80; "$0" "$@"; exit $?"#])
+            .arg("-c")
+            .arg(format!(r#"{size}; {setup}"$0" "$@"; exit $?"#))
             .arg(cmd.get_program())
             .args(cmd.get_args())
             .env("TERM", "xterm-256color");
@@ -108,6 +146,32 @@ impl PickWorld {
             };
         }
         Pty::spawn(&mut shell)
+    }
+
+    fn stderr_file(&self) -> PathBuf {
+        self.sandbox.records_dir().join("stderr")
+    }
+
+    /// The lines of nyckel in the stderr of `on_terminal_with_stderr`. The shell can add its own.
+    pub fn stderr(&self) -> Vec<String> {
+        let text = fs::read_to_string(self.stderr_file()).unwrap();
+        let of_nyckel = text.lines().filter(|line| line.starts_with("nyckel: "));
+        of_nyckel.map(str::to_owned).collect()
+    }
+
+    /// The debug lines of askpass in `stderr`; those of the wrapper come before.
+    pub fn askpass_debug_lines(&self) -> Vec<String> {
+        let lines = self.stderr().into_iter();
+        let debug = lines.filter_map(|line| line.strip_prefix(DEBUG).map(str::to_owned));
+        debug
+            .skip_while(|line| !line.starts_with("prompt: "))
+            .collect()
+    }
+
+    /// Makes a record directory that others can read, which nyckel refuses.
+    pub fn make_open_record_directory(&self) {
+        let dir = self.sandbox.release_record_dir();
+        DirBuilder::new().mode(0o755).create(dir).unwrap();
     }
 
     /// How often `fzf` was started.

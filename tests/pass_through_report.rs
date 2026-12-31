@@ -47,7 +47,9 @@ fn expected_debug_lines(sandbox: &Sandbox, config_exists: bool) -> Vec<String> {
     let shown = sandbox.bin_dir().join("ssh").display().to_string();
     let mut lines = vec!["nyckel: debug: ssh: ".to_owned()];
     if config_exists {
-        lines.push(format!("nyckel: debug: config: {path}: 1 rules"));
+        lines.push(format!(
+            "nyckel: debug: config: {path}: 1 rules, unmatched: ssh"
+        ));
         lines.push("nyckel: debug: destination: admin@h".to_owned());
     } else {
         lines.push(format!("nyckel: debug: config: {path}: not found"));

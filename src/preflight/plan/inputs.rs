@@ -40,9 +40,9 @@ pub(super) trait Probe {
     fn resolve(&self, ssh: &Path, args: &[OsString]) -> Result<Option<Destination>, Failure>;
     /// BR-50: the wrapper that this process is a command of, if any.
     fn outer_wrapper(&self) -> Option<Pid>;
-    /// BR-69 d and e: `ssh` can ask the operator on a terminal, and no other program is meant to
-    /// ask in its place.
-    fn asks_on_terminal(&self) -> bool;
+    /// BR-69 d and e: why no picker can be used, as the `picker: off:` line says it (BR-74);
+    /// `None` when `ssh` can ask on a terminal and no other program is meant to ask in its place.
+    fn picker_off(&self) -> Option<&'static str>;
     /// The store of the old service, asked only about a missing entry (FR-258).
     fn old_store(&self) -> Box<dyn Backend>;
 }
@@ -63,11 +63,16 @@ impl Probe for Live {
         binding::outer_wrapper()
     }
 
-    fn asks_on_terminal(&self) -> bool {
+    fn picker_off(&self) -> Option<&'static str> {
+        // BR-74: when d and e both fail, d is named.
+        if Tty::open().is_err() {
+            return Some("no terminal");
+        }
         let require = std::env::var_os("SSH_ASKPASS_REQUIRE");
         let askpass = std::env::var_os("SSH_ASKPASS").unwrap_or_default();
         let another_asks = prefers_askpass(require.as_deref());
-        (!another_asks || selfpath::resolves_to_self(&askpass)) && Tty::open().is_ok()
+        (another_asks && !selfpath::resolves_to_self(&askpass))
+            .then_some("SSH_ASKPASS_REQUIRE is set")
     }
 
     fn old_store(&self) -> Box<dyn Backend> {

@@ -8,6 +8,7 @@ mod shell_setup_support;
 use std::process::Stdio;
 
 use common::{CANARY, Sandbox, guarded, invocations, nyckel_exe, stderr_of, stdout_of};
+use shell_setup_support::terminal::run_on_terminal;
 use shell_setup_support::*;
 
 // SC-215
@@ -209,15 +210,14 @@ fn eval_code_parses_when_an_alias_exists() {
 #[test]
 fn ssh_under_a_generic_wrapper_passes_through_for_a_host_without_a_rule() {
     let sandbox = Sandbox::new();
-    good_and_default(&sandbox);
+    good_and_pick(&sandbox);
     let inner = ["--ssh", "admin@evil"];
 
-    let output = sandbox.run(&mut under_runner(
-        &sandbox,
-        &inner,
-        "admin@evil's password: ",
-    ));
+    let cmd = under_runner(&sandbox, &inner, "admin@evil's password: ");
 
+    let output = run_on_terminal(&sandbox, cmd);
+
+    assert_no_picker(&sandbox);
     assert_delegated(&sandbox, &output, "other");
     let stderr = stderr_of(&output);
     assert!(stderr.contains(&not_bound("admin@evil")), "{stderr}");
@@ -250,15 +250,14 @@ fn ssh_under_a_generic_wrapper_does_not_take_another_rules_entry() {
 #[test]
 fn ssh_under_a_generic_wrapper_gets_the_wrapper_entry_for_its_bound_host() {
     let sandbox = Sandbox::new();
-    good_and_default(&sandbox);
+    good_and_pick(&sandbox);
     let inner = ["--ssh", "admin@good"];
 
-    let output = sandbox.run(&mut under_runner(
-        &sandbox,
-        &inner,
-        "admin@good's password: ",
-    ));
+    let cmd = under_runner(&sandbox, &inner, "admin@good's password: ");
 
+    let output = run_on_terminal(&sandbox, cmd);
+
+    assert_no_picker(&sandbox);
     assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
     assert_eq!(answer(&sandbox), CANARY);
     // Passed through: a nyckel that selected the entry itself would add an ssh option.
