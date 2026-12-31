@@ -15,8 +15,10 @@ use crate::error::Failure;
 use crate::process_guard::{self, POLL_STEP, spawn_watched_on_terminal};
 use crate::selfpath::is_executable_file;
 pub use entries::{Offer, offer};
+pub use header::Header;
 
 mod entries;
+mod header;
 
 /// Exit statuses of `fzf` when nothing matched and when the operator left it.
 const LEFT: [Option<i32>; 2] = [Some(1), Some(130)];

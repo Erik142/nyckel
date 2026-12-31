@@ -1703,7 +1703,7 @@ Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T
 - Verification: `cargo test --locked --features test-backend --test pick_lock --test pick_prompt --test abort_signals --test prompt_terminal`; `cargo test --locked --features test-backend --bin nyckel process_guard`; G; T32 extended with `--test 'pick_*'`
 - Gate: host (+ Docker)    Risk/notes: highest risk of the feature; flaky timing tests are a defect, not a retry.
 
-#### T-08 — Picker screen: destination, size, hidden characters, first line, typed input          [ ] todo
+#### T-08 — Picker screen: destination, size, hidden characters, first line, typed input          [x] done
 - Type: slice (security)
 - Requirements: FR-300 to FR-304, FR-315 to FR-317, BR-78, BR-79, D-7, D-8, E-111, E-112
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1713,11 +1713,11 @@ Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T
 - Context: spec FR-300 to FR-304 with the formula of T-03. Line splitting and escaping are pure functions with table tests. Real-`fzf` tests skip without `fzf` and fail with `NYCKEL_REQUIRE_TMUX`; use `tmux capture-pane` to read the screen.
 - SC: SC-337, SC-338, SC-339, SC-340, SC-365, SC-366, SC-367, SC-374
 - Acceptance criteria:
-  - [ ] `host:` and `user:` are complete, escaped per BR-78, with indented continuation lines, and nothing of the prompt
-  - [ ] Too small, 0 x 0 or shrunk terminal: BR-75 line, terminal prompt, no read
-  - [ ] Stray or typed-ahead Enter never releases; Up and Enter releases
-  - [ ] With stderr in a file the list is on the terminal and the file has no escape sequence
-  - [ ] Ctrl-C leads to the prompt; a second Ctrl-C ends `ssh` with echo on and no read
+  - [x] `host:` and `user:` are complete, escaped per BR-78, with indented continuation lines, and nothing of the prompt
+  - [x] Too small, 0 x 0 or shrunk terminal: BR-75 line, terminal prompt, no read
+  - [x] Stray or typed-ahead Enter never releases; Up and Enter releases
+  - [x] With stderr in a file the list is on the terminal and the file has no escape sequence
+  - [x] Ctrl-C leads to the prompt; a second Ctrl-C ends `ssh` with echo on and no read
 - Verification: `NYCKEL_REQUIRE_TMUX=1 cargo test --locked --features test-backend --test pick_prompt`; `cargo test --locked --features test-backend --bin nyckel picker`; G; T32 extended with `--test 'pick_*'`
 - Gate: host (+ Docker)
 
@@ -1818,3 +1818,4 @@ Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T
 - 2026-12-31: T-04 done, gates green (1332 tests). Not safe to release before T-07 to T-09.
 - 2026-12-31: T-05 and T-06 done and merged, gates green (1349 tests). The first picker line (FR-315) was pulled forward from T-08.
 - 2026-12-31: T-07 done, gates green (1364 tests, macOS; pick tests also on ubuntu:22.04 per implementer). FR-304 pulled forward from T-08. ci.yml tmux-32 job does not run pick_* yet (T-10).
+- 2026-12-31: T-08 done, gates green. Open: two T-07 signal tests flaky on Linux under load; one unexplained 2.24 s run of the_picker_ends_when_ssh_ends (limit 1 s).

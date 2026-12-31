@@ -51,6 +51,24 @@ fn echo_off_hides_the_typed_answer_and_restores_echo_afterwards() {
 }
 
 #[test]
+fn the_size_is_that_of_the_terminal() {
+    let pair = pair();
+    let size = |columns, lines| Size { columns, lines };
+    assert_eq!(pair.tty.size().expect("size"), size(0, 0));
+
+    // SAFETY: winsize is a plain C struct; all-zero is valid.
+    let mut set: libc::winsize = unsafe { std::mem::zeroed() };
+    (set.ws_col, set.ws_row) = (40, 10);
+    // SAFETY: the descriptor is open and `set` is a valid in-pointer.
+    let rc = unsafe { libc::ioctl(pair.master.as_raw_fd(), libc::TIOCSWINSZ, &set) };
+    assert_eq!(rc, 0);
+
+    assert_eq!(pair.tty.size().expect("size"), size(40, 10));
+    let no_terminal = Tty::from_file(File::open("/dev/null").expect("open"));
+    assert!(no_terminal.size().is_err());
+}
+
+#[test]
 fn echo_on_shows_the_typed_answer() {
     let mut pair = pair();
     pair.type_ahead(b"yes\n");

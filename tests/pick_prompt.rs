@@ -656,3 +656,284 @@ fn a_killed_picker_leaves_a_usable_terminal() {
     );
     world.assert_no_read();
 }
+
+/// A run whose `ssh -G` names this destination, which no rule matches.
+fn run_to(world: &PickWorld, user: &str, hostname: &str, prompt: &str) -> Command {
+    let mut cmd = world.nyckel(&["target"], prompt);
+    cmd.env("FAKE_SSH_G_TABLE", format!("target\t{user}\t{hostname}"));
+    cmd
+}
+
+/// What the picker shows above the entries, from top to bottom.
+fn header_of(world: &PickWorld) -> Vec<String> {
+    let input = world.picker_input(1);
+    let header = input.iter().filter_map(|line| line.strip_prefix('\t'));
+    // `fzf` puts the first header line at the bottom.
+    header.rev().map(str::to_owned).collect()
+}
+
+// SC-337
+#[test]
+fn the_picker_shows_the_destination_and_not_the_prompt() {
+    let world = PickWorld::new(Sandbox::new());
+    world.plan(&[Pick::Entry("router")]);
+    let cmd = run_to(&world, "git@core", "evil.example", "(root@core) Password: ");
+
+    finish(&mut world.on_terminal(&cmd));
+
+    let shown = [
+        "\tuser: git@core".to_owned(),
+        "\thost: evil.example".to_owned(),
+        format!("0\t{TYPE_IT_LINE}"),
+        "1\tother".to_owned(),
+        "2\trouter".to_owned(),
+    ];
+    assert_eq!(world.picker_input(1), shown);
+}
+
+// SC-366
+#[test]
+fn hidden_characters_in_the_destination_are_visible() {
+    let hidden = ['\u{85}', '\u{202e}', '\u{200b}', '\u{3164}', '\u{430}'];
+    let name = format!("a{}z", String::from_iter(hidden));
+    let world = PickWorld::new(Sandbox::new());
+    world.plan(&[Pick::Entry("router")]);
+
+    finish(&mut world.on_terminal(&run_to(&world, &name, &name, PASSWORD_PROMPT)));
+
+    let shown = r"a\u{85}\u{202e}\u{200b}\u{3164}\u{430}z";
+    let expected = [format!("host: {shown}"), format!("user: {shown}")];
+    assert_eq!(header_of(&world), expected);
+    let input = world.picker_input(1).concat();
+    assert!(!input.contains(hidden), "{input:?}");
+}
+
+const TOO_SMALL: &str =
+    "nyckel: no picker: the terminal is too small to show the destination; prompt delegated";
+
+/// 200 characters, of which no two parts of four are the same.
+fn long_hostname() -> String {
+    (0..50).map(|part| format!("n{part:02}.")).collect()
+}
+
+// SC-367
+#[test]
+fn a_destination_that_does_not_fit_opens_no_picker() {
+    for (hostname, size) in [(long_hostname(), (20, 10)), ("h".to_owned(), (0, 0))] {
+        let world = PickWorld::new(Sandbox::new());
+        world.plan(&[Pick::Entry("router")]);
+        let cmd = run_to(&world, "admin", &hostname, PASSWORD_PROMPT);
+        let mut pty = world.on_terminal_of(size, &cmd);
+
+        wait_for_count(&pty, PASSWORD_PROMPT, 1);
+        pty.send("one-off\n");
+        finish(&mut pty);
+
+        assert_eq!(world.stderr(), [TOO_SMALL], "{size:?}");
+        assert_eq!(world.sandbox.record("answer"), b"one-off", "{size:?}");
+        assert_eq!(world.picker_starts(), 0, "{size:?}");
+        world.assert_no_read();
+    }
+}
+
+// SC-367, last row: only the choice of an entry depends on the size
+#[test]
+fn a_choice_on_a_terminal_that_has_shrunk_is_dropped() {
+    let rows = [("router", vec![TOO_SMALL]), (TYPE_IT_LINE, vec![])];
+    for (line, reported) in rows {
+        let world = PickWorld::with_open_pickers(Sandbox::new());
+        world.plan(&[Pick::Entry(line)]);
+        let cmd = world.nyckel(&["admin@h"], PASSWORD_PROMPT);
+        let (mut pty, runs) = world.on_one_terminal(vec![cmd]);
+        runs[0].start();
+        world.open_picker(1);
+
+        pty.resize(5, 80);
+        world.end_picker(1);
+        wait_for_count(&pty, PASSWORD_PROMPT, 1);
+        pty.send("one-off\n");
+
+        assert_eq!(runs[0].wait_for("answer"), "one-off", "{line}");
+        assert_eq!(runs[0].stderr(), reported, "{line}");
+        world.assert_no_read();
+    }
+}
+
+const UP: &str = "\u{1b}[A";
+const CTRL_C: &str = "\u{3}";
+
+/// A world with the real `fzf`; `None`: skip the test.
+fn world_with_real_fzf() -> Option<PickWorld> {
+    let world = PickWorld::new(Sandbox::new());
+    world.use_real_fzf().then_some(world)
+}
+
+/// Waits until the real `fzf` shows its whole list, with `count` lines and no query.
+fn wait_for_list(pty: &Pty, count: usize) {
+    wait_for_count(pty, TYPE_IT_LINE, 1);
+    wait_for_count(pty, &format!("{count}/{count}"), 1);
+}
+
+/// The hostname on `screen`, put together from its lines, when the first line of the list is right
+/// above it and the user right below it.
+fn hostname_on(screen: &[String]) -> Option<String> {
+    let host = screen.iter().position(|l| l.starts_with("  host: "))?;
+    let user = screen.iter().position(|l| l == "  user: admin")?;
+    let is_listed = screen[host.checked_sub(1)?].ends_with(TYPE_IT_LINE);
+    let first = screen[host].strip_prefix("  host: ")?;
+    let more = screen.get(host + 1..user)?.iter();
+    let more = more.map(|line| line.strip_prefix("        "));
+    let hostname: Option<String> = std::iter::once(Some(first)).chain(more).collect();
+    hostname.filter(|_| is_listed)
+}
+
+// SC-338, on the smallest terminal of 40 columns that shows it (BR-79): seven lines for the
+// hostname, one for the user, and five of `fzf`
+#[test]
+fn a_long_hostname_is_shown_in_full() {
+    let Some(world) = world_with_real_fzf() else {
+        return;
+    };
+    let cmd = run_to(&world, "admin", &long_hostname(), PASSWORD_PROMPT);
+    let Some(tmux) = world.in_tmux((40, 13), &cmd) else {
+        return;
+    };
+
+    let is_shown = || hostname_on(&tmux.screen()) == Some(long_hostname());
+    assert!(poll_until(WAIT, is_shown), "{:#?}", tmux.screen());
+}
+
+// SC-339
+#[test]
+fn the_picker_is_drawn_on_the_terminal_when_stderr_is_a_file() {
+    let Some(world) = world_with_real_fzf() else {
+        return;
+    };
+    let cmd = world.nyckel(&["-v", "admin@h"], PASSWORD_PROMPT);
+    let mut pty = world.on_terminal_with_stderr(&cmd);
+
+    wait_for_list(&pty, 3);
+    pty.send(&format!("{UP}{UP}\r"));
+    finish(&mut pty);
+
+    let answer = world.sandbox.record("askpass_stdout");
+    assert_eq!(answer, format!("{CANARY}\n").as_bytes());
+    let stderr = fs::read_to_string(world.stderr_file()).unwrap();
+    assert!(stderr.contains("picker: chose 'router'"), "{stderr:?}");
+    assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
+}
+
+// SC-340
+#[test]
+fn input_typed_before_the_picker_is_discarded() {
+    let Some(world) = world_with_real_fzf() else {
+        return;
+    };
+    let cmd = world.nyckel(&["admin@h"], PASSWORD_PROMPT);
+    let (mut pty, runs) = world.on_one_terminal(vec![cmd]);
+    pty.send("other\r");
+    // The terminal has it once it is echoed.
+    wait_for_count(&pty, "other\r\n", 1);
+    runs[0].start();
+
+    wait_for_list(&pty, 3);
+    // With a query left from before, this could not reach `router`.
+    pty.send(&format!("{UP}{UP}\r"));
+
+    assert_eq!(runs[0].wait_for("answer"), CANARY);
+    assert_eq!(world.sandbox.fake_store().count("read", "other"), 0);
+}
+
+/// Presses Enter again and again until `run` has its answer. An Enter that comes late or twice is
+/// one more stray Enter, so the pace does not matter.
+fn press_enter_until_answered(pty: &mut Pty, run: &Run) {
+    let pause = Duration::from_millis(200);
+    let deadline = Instant::now() + WAIT;
+    while !poll_until(pause, || run.has("answer")) {
+        assert!(Instant::now() < deadline, "{:?}", pty.output());
+        pty.send("\r");
+    }
+}
+
+/// Runs to `hosts` on one terminal, with the real `fzf` and the one entry `router`. All but the
+/// first wait for the terminal, where the picker of the first one is open.
+fn queued(world: &PickWorld, hosts: &[&str]) -> (Pty, Vec<Run>) {
+    world.sandbox.fake_store().configure().save();
+    let run = |host: &&str| world.nyckel(&[&format!("admin@{host}")], PASSWORD_PROMPT);
+    let (pty, runs) = world.on_one_terminal(hosts.iter().map(run).collect());
+    runs[0].start();
+    wait_for_list(&pty, 2);
+    for run in &runs[1..] {
+        run.start();
+        run.wait_until_queued();
+    }
+    (pty, runs)
+}
+
+/// Types `keys` into the first picker and Enter into each later one, and answers every prompt with
+/// an empty line.
+fn assert_enter_releases_nothing(world: &PickWorld, hosts: &[&str], keys: &str) {
+    let (mut pty, runs) = queued(world, hosts);
+    for (index, (run, host)) in runs.iter().zip(hosts).enumerate() {
+        wait_for_count(&pty, &format!("host: {host}"), 1);
+        pty.send(if index == 0 { keys } else { "\r" });
+        wait_for_count(&pty, PASSWORD_PROMPT, index + 1);
+        press_enter_until_answered(&mut pty, run);
+        assert_eq!(run.record("askpass_stdout"), "\n", "{host} {keys:?}");
+        assert_eq!(run.stderr(), [""; 0], "{host} {keys:?}");
+    }
+    world.assert_no_read();
+}
+
+// SC-365
+#[test]
+fn a_stray_enter_never_releases() {
+    for (hosts, keys) in [
+        (&["h1"][..], "\r"),
+        (&["h1"], "\r\r"),
+        (&["h1", "h2"], "\r\r"),
+    ] {
+        let Some(world) = world_with_real_fzf() else {
+            return;
+        };
+        assert_enter_releases_nothing(&world, hosts, keys);
+    }
+}
+
+// SC-365, last row
+#[test]
+fn up_and_enter_release_the_entry() {
+    let Some(world) = world_with_real_fzf() else {
+        return;
+    };
+    let (mut pty, runs) = queued(&world, &["h"]);
+
+    pty.send(&format!("{UP}\r"));
+
+    assert_eq!(runs[0].wait_for("answer"), CANARY);
+    assert_eq!(world.sandbox.fake_store().count("read", "router"), 1);
+    assert_eq!(world.release_records().len(), 1);
+}
+
+// SC-374
+#[test]
+fn a_second_ctrl_c_ends_the_connection() {
+    let Some(world) = world_with_real_fzf() else {
+        return;
+    };
+    let (mut pty, runs) = queued(&world, &["h"]);
+    let ssh = runs[0].ssh();
+
+    pty.send(CTRL_C);
+    wait_for_count(&pty, PASSWORD_PROMPT, 1);
+    assert!(exists(ssh));
+    assert!(!pty.echo_enabled());
+    pty.send(CTRL_C);
+
+    assert!(poll_until(WAIT, || !exists(ssh)), "{:?}", pty.output());
+    let line = "nyckel: interrupted by SIGINT";
+    assert!(poll_until(WAIT, || runs[0].stderr() == [line]));
+    assert!(pty.echo_enabled());
+    assert!(!runs[0].has("answer"));
+    world.assert_no_read();
+}

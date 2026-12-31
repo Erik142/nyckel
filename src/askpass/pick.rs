@@ -27,7 +27,7 @@ use crate::delegate::usable_original;
 use crate::destination::Destination;
 use crate::display::text_one_line;
 use crate::error::{Failure, code};
-use crate::picker::{self, Choice, Offer};
+use crate::picker::{self, Choice, Header, Offer};
 use crate::process_guard::{self, SignalGuard};
 use crate::procinfo;
 use crate::records::RecordLookup;
@@ -38,6 +38,9 @@ pub const PICK_ENTRY: &str = "?";
 
 /// The first line of the picker, on which it opens: a stray Enter chooses no entry (FR-315).
 const TYPE_IT_LINE: &str = "(type the password yourself)";
+
+/// The reason of BR-75 when the operator could not see the whole destination (BR-79).
+const TOO_SMALL: &str = "the terminal is too small to show the destination";
 
 /// Installs the signal handlers with this exit status for SIGINT; tests let it fail.
 type Install<'a> = &'a dyn Fn(u8) -> io::Result<SignalGuard>;
@@ -268,6 +271,8 @@ impl Question<'_> {
         let items: Vec<String> = iter::once(TYPE_IT_LINE.to_owned()).chain(entries).collect();
         let failed = |e: io::Error| format!("fzf failed: {e}");
         let terminal = Tty::open().map_err(failed)?;
+        let size = terminal.size().map_err(|_| TOO_SMALL)?;
+        let header = Header::fitting(&due.destination, offer, size).ok_or(TOO_SMALL)?;
         // In the background this stops nyckel until the operator brings it to the front, so the
         // state kept next is not that of the shell.
         terminal.discard_typed_input().map_err(failed)?;
@@ -278,8 +283,14 @@ impl Question<'_> {
         fzf.arg("--bind=ctrl-z:ignore")
             .stderr(Tty::open().map_err(failed)?);
         let is_wanted = || turn::parent() == self.asker;
-        let header = header(&due.destination, offer);
-        picker::choose_while(fzf, &header, &items, &is_wanted).map_err(|f| f.message)
+        let choice = picker::choose_while(fzf, &header.fzf_lines(), &items, &is_wanted);
+        match choice.map_err(|f| f.message)? {
+            // The operator may have chosen without the whole destination in sight.
+            Choice::Item(1..) if !terminal.size().is_ok_and(|size| header.fits(size)) => {
+                Err(TOO_SMALL.to_owned())
+            }
+            choice => Ok(choice),
+        }
     }
 
     /// Step 7 of BR-72.
@@ -340,18 +351,6 @@ impl Question<'_> {
         drop(stdout);
         abort_connection(requester, None, reason)
     }
-}
-
-/// The destination and, when the store cannot be listed, why (FR-300, FR-291). `fzf` shows the
-/// first header line at the bottom, so the lines are in reverse order.
-fn header(destination: &Destination, offer: &Offer) -> Vec<String> {
-    let mut lines = vec![
-        format!("host: {}", destination.hostname),
-        format!("user: {}", destination.user),
-    ];
-    lines.extend(offer.unlisted_line());
-    lines.reverse();
-    lines
 }
 
 /// The process that asked still waits for the answer.

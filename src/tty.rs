@@ -109,6 +109,13 @@ pub fn input_flags(path: &Path) -> io::Result<InputFlags> {
     })
 }
 
+/// The size of a terminal in characters; a terminal without one has 0 by 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Size {
+    pub columns: usize,
+    pub lines: usize,
+}
+
 pub struct Tty {
     file: File,
 }
@@ -148,6 +155,19 @@ impl Tty {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+
+    pub fn size(&self) -> io::Result<Size> {
+        // SAFETY: all-zero is a valid `winsize`; `ioctl` fills it in.
+        let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+        // SAFETY: the descriptor is open and `size` is a valid out-pointer.
+        if unsafe { libc::ioctl(self.file.as_raw_fd(), libc::TIOCGWINSZ, &mut size) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Size {
+            columns: size.ws_col.into(),
+            lines: size.ws_row.into(),
+        })
     }
 
     /// Keeps the state of the terminal, before another program changes it, for

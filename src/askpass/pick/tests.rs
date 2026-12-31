@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use super::*;
 use crate::askpass::Log;
 use crate::askpass::hostcheck::tests::{Fake, Reads, World, world};
-use crate::backend::BackendError;
 use crate::delegate::Request;
 
 /// A password prompt that is not for the program of `SSH_ASKPASS`.
@@ -127,26 +126,6 @@ fn an_unknown_destination_a_bad_config_file_and_a_matching_rule_give_no_picker()
     let rule = "unmatched = \"pick\"\n[[host]]\nmatch = \"*@h\"\nentry = \"router\"\n";
     let reason = no_picker_because(judge(&world, &resolved(), rule));
     assert_eq!(reason, "a rule matches admin@h");
-}
-
-#[test]
-fn fzf_shows_the_host_above_the_user_and_the_failure_of_the_store() {
-    let destination = Destination {
-        user: "admin".to_owned(),
-        hostname: "h".to_owned(),
-    };
-    let offer = |list_failure| Offer {
-        entries: vec![router()],
-        list_failure,
-    };
-
-    let header_with = |failure| header(&destination, &offer(failure));
-
-    // The first line is at the bottom.
-    assert_eq!(header_with(None), ["user: admin", "host: h"]);
-    let failure = "the native entries cannot be listed: backend locked";
-    let with_failure = header_with(Some(BackendError::Locked));
-    assert_eq!(with_failure, [failure, "user: admin", "host: h"]);
 }
 
 #[test]

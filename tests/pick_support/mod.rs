@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::common::pty::{Pty, WAIT, poll_until};
+use crate::common::tmux;
 use crate::common::{CANARY, ORIG_ASKPASS_EXE, Sandbox, nyckel_exe};
 
 pub mod together;
@@ -26,6 +27,10 @@ pub const PASSWORD_PROMPT: &str = "admin@h's password: ";
 pub const OTHER_SECRET: &str = "secret-of-other";
 /// The first line of the picker (FR-315).
 pub const TYPE_IT_LINE: &str = "(type the password yourself)";
+
+/// The columns and lines of a terminal.
+pub type Size = (u16, u16);
+const USUAL_SIZE: Size = (80, 24);
 
 /// The start of a debug line.
 pub const DEBUG: &str = "nyckel: debug: ";
@@ -129,18 +134,24 @@ impl PickWorld {
     /// Runs `cmd` on a terminal of 80 by 24. A shell leads the session, so that the end of `ssh`
     /// does not hang up the terminal, and the size is set before `cmd` starts.
     pub fn on_terminal(&self, cmd: &Command) -> Pty {
-        self.on_terminal_after("", cmd)
+        self.on_terminal_after(USUAL_SIZE, "", cmd)
     }
 
     /// `on_terminal` with the stderr of `cmd` in a file, which `stderr` reads.
     pub fn on_terminal_with_stderr(&self, cmd: &Command) -> Pty {
-        self.on_terminal_after(&format!("exec 2>'{}'; ", self.stderr_file().display()), cmd)
+        self.on_terminal_of(USUAL_SIZE, cmd)
     }
 
-    fn on_terminal_after(&self, setup: &str, cmd: &Command) -> Pty {
+    /// `on_terminal_with_stderr` on a terminal of this size.
+    pub fn on_terminal_of(&self, size: Size, cmd: &Command) -> Pty {
+        let setup = format!("exec 2>'{}'; ", self.stderr_file().display());
+        self.on_terminal_after(size, &setup, cmd)
+    }
+
+    fn on_terminal_after(&self, (columns, lines): Size, setup: &str, cmd: &Command) -> Pty {
         let mut shell = self.sandbox.command("/bin/sh");
         // The `PATH` of `cmd` can lack `stty`.
-        let size = "PATH=/usr/bin:/bin stty rows 24 cols 80";
+        let size = format!("PATH=/usr/bin:/bin stty rows {lines} cols {columns}");
         shell
             .arg("-c")
             .arg(format!(r#"{size}; {setup}"$0" "$@"; exit $?"#))
@@ -156,7 +167,12 @@ impl PickWorld {
         Pty::spawn(&mut shell)
     }
 
-    fn stderr_file(&self) -> PathBuf {
+    /// Puts the real `fzf` in the place of the stand-in. False: skip the test.
+    pub fn use_real_fzf(&self) -> bool {
+        tmux::use_real_fzf(&self.sandbox)
+    }
+
+    pub fn stderr_file(&self) -> PathBuf {
         self.sandbox.records_dir().join("stderr")
     }
 

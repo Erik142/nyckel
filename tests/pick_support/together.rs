@@ -5,8 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::PickWorld;
+use super::{PickWorld, Size};
 use crate::common::pty::{Pty, WAIT, poll_until};
+use crate::common::tmux::Tmux;
 use crate::common::{Sandbox, guarded, op_guard};
 
 /// What an open `fzf` does before the plan tells its choice: it notes its own PID and that of
@@ -41,10 +42,13 @@ impl Run {
 
     /// Waits until the fake `ssh` has written the record `name`; `answer` is its last one.
     pub fn wait_for(&self, name: &str) -> String {
-        let path = self.dir.join(name);
-        let is_there = poll_until(WAIT, || path.exists());
+        let is_there = poll_until(WAIT, || self.has(name));
         assert!(is_there, "{name}: {:?}", self.stderr());
         self.record(name)
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.dir.join(name).exists()
     }
 
     pub fn record(&self, name: &str) -> String {
@@ -171,6 +175,11 @@ impl PickWorld {
         world
     }
 
+    /// Runs `cmd` in a real tmux, which can tell what is on the screen. `None`: skip the test.
+    pub fn in_tmux(&self, size: Size, cmd: &Command) -> Option<Tmux<'_>> {
+        Tmux::start_with(&self.sandbox, size, &shell_command(cmd))
+    }
+
     /// Waits for start number `start` of `fzf`.
     pub fn open_picker(&self, start: usize) -> OpenPicker {
         let path = self.fzf_dir().join(start.to_string()).join("open");
@@ -194,6 +203,8 @@ impl PickWorld {
     /// the terminal. All but the last ignore SIGINT, as every background command of such a shell.
     pub fn on_one_terminal(&self, commands: Vec<Command>) -> (Pty, Vec<Run>) {
         let mut script = String::from("PATH=/usr/bin:/bin; stty rows 24 cols 80\n");
+        // Ctrl-C reaches the shell too, which has to stay.
+        script += "trap : INT\n";
         // Not on the terminal: that a run was killed.
         script += "exec 2>/dev/null\n";
         let last = commands.len() - 1;
