@@ -129,7 +129,7 @@ fn fill_types_a_1password_secret() {
         ("op://Infra/router/password", OP_CANARY),
     ]);
     sandbox.write_config(
-        "default = \"op://Infra/router/password\"\n\
+        "[[host]]\nmatch = \"*\"\nentry = \"op://Infra/router/password\"\n\
          [[entry]]\nname = \"op://Infra/modem/password\"\n",
     );
     // Behind `a`, `b`, `c` and the modem.

@@ -78,7 +78,7 @@ fn generic_mode_logs_one_binding_line_per_rule_naming_the_entry() {
     let p = sandbox.config_path().display().to_string();
     let wanted = [
         "ssh: ".to_owned(),
-        format!("config: {p}: 3 rules, no default"),
+        format!("config: {p}: 3 rules"),
         format!("binding: {p}:1 a@h"),
         format!("binding: {p}:7 *.lan"),
         "entry: router".to_owned(),
@@ -86,6 +86,7 @@ fn generic_mode_logs_one_binding_line_per_rule_naming_the_entry() {
         "exec: scp f h:/".to_owned(),
     ];
     assert_starts(&lines, &wanted);
+    assert_eq!(lines[1], wanted[1], "nothing after the number of rules");
 }
 
 #[test]

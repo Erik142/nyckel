@@ -158,7 +158,6 @@ fn config_path(env: &Env) -> String {
 fn host_check_text_follows_the_selection() {
     // BR-36 item 6.
     assert_eq!(HostCheck::EachPrompt.to_string(), "each password prompt");
-    assert_eq!(HostCheck::DefaultEntry.to_string(), "none (default entry)");
     assert_eq!(HostCheck::PassOption.to_string(), "none (--pass)");
 }
 
@@ -185,7 +184,7 @@ fn refusal_without_a_location_says_so() {
 }
 
 #[test]
-fn mapping_without_a_matching_rule_or_default_passes_through_without_a_backend_call() {
+fn mapping_without_a_matching_rule_passes_through_without_a_backend_call() {
     let (_dir, env) = env_with_config("[[host]]\nmatch = \"root@other\"\nentry = \"x\"\n");
     let (probe, backend) = (FakeProbe::answering(), Exists::answering(true));
 
@@ -207,7 +206,7 @@ fn mapping_without_a_matching_rule_or_default_passes_through_without_a_backend_c
 }
 
 #[test]
-fn a_config_without_rules_and_default_skips_ssh_g_for_a_run_but_not_for_explain() {
+fn a_config_without_rules_skips_ssh_g_for_a_run_but_not_for_explain() {
     let (_dir, env) = env_with_config("# no rules\n");
     let backend = Exists::answering(true);
     let (run_probe, explain_probe) = (FakeProbe::answering(), FakeProbe::answering());
@@ -236,7 +235,7 @@ fn a_config_without_rules_and_default_skips_ssh_g_for_a_run_but_not_for_explain(
 }
 
 #[test]
-fn a_missing_config_file_with_no_default_also_passes_through_without_ssh_g() {
+fn a_missing_config_file_also_passes_through_without_ssh_g() {
     let (dir, mut env) = env_with_config("");
     env.config_location = Some(dir.path().join("absent.toml"));
     let (probe, backend) = (FakeProbe::answering(), Exists::answering(true));
@@ -249,16 +248,20 @@ fn a_missing_config_file_with_no_default_also_passes_through_without_ssh_g() {
 }
 
 #[test]
-fn a_default_entry_is_still_checked_and_selected_when_no_rule_matches() {
-    let (_dir, env) = env_with_config("default = \"fallback\"\n");
+fn a_last_catch_all_rule_is_selected_checked_and_bound_when_no_other_rule_matches() {
+    let (_dir, env) = env_with_config(
+        "[[host]]\nmatch = \"root@other\"\nentry = \"x\"\n\
+         [[host]]\nmatch = \"*\"\nentry = \"fallback\"\n",
+    );
     let (probe, backend) = (FakeProbe::answering(), Exists::answering(true));
 
     let (planned, _trace) = mapping(&env, &probe, &backend);
 
     let choice = chosen(planned.unwrap());
     assert_eq!(choice.entry.as_str(), "fallback");
-    assert_eq!(choice.host_check, HostCheck::DefaultEntry);
-    assert_eq!(choice.binding, None);
+    assert_eq!(choice.host_check, HostCheck::EachPrompt);
+    let binding = choice.binding.as_deref();
+    assert_eq!(binding, Some("1\nx\troot@other\nfallback\t*"));
     assert_eq!(backend.asked.get(), 1);
 }
 

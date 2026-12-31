@@ -111,7 +111,7 @@ Scripts that read the `ssh-pass: ` prefix of messages or `SSH_PASS_*` variables 
 
 > [!WARNING]
 > Do not mix the two programs. Under a wrapper of one, the other does not see that wrapper and picks an entry
-> itself, so a `default` password can go to a host without a rule.
+> itself, so it can send a password to a host that the outer program did not choose it for.
 
 ## When `--delete-old` keeps an entry
 
@@ -129,3 +129,35 @@ copied the one that ssh-pass used. Check it with a login, then delete the old it
 
 `nyckel rm` does not delete the old entry, so a later `migrate` can bring a removed entry back. To remove an
 entry for good, run `nyckel migrate --delete-old` first.
+
+## From nyckel 0.4.0 and older
+
+The key `default` was removed. A configuration file that still has it stops nyckel with
+[exit status](command-line.md#exit-status) 10. Through the [shell setup](shell-setup.md), `ssh`, `scp`, `sftp`,
+`rsync` and `git` over SSH stop in the same way until you change the file. `command ssh` works meanwhile.
+
+This also applies to a file that you [took over from ssh-pass](#steps).
+
+Before, above the first `[[host]]`:
+
+```text
+default = "lab/shared"
+```
+
+After, without that line, as the **last** rule of the file:
+
+```toml
+[[host]]
+match = "*"
+entry = "lab/shared"
+```
+
+The rule differs from `default` in two ways:
+
+- nyckel now checks the host at the password prompt, as for every rule.
+- The rule counts in [generic mode](usage.md#generic-mode----bound-to-hosts) too. So
+  `nyckel --pass lab/shared -- <command>` is now allowed, and binds the entry to every host that no earlier
+  rule matches.
+
+See [Hosts without a rule](configuration.md#hosts-without-a-rule) before you add the rule. Leave it out if you
+do not need it.

@@ -5,10 +5,6 @@
 #
 # nyckel uses the first rule that matches, from top to bottom. Put exact hosts above patterns.
 
-# The entry for hosts that no rule matches. Optional, and off here on purpose: nyckel sends this
-# password to any such server that asks for one. It must stand above the first [[host]].
-# default = "lab/shared"
-
 # One host. "match" is compared with the user@hostname that OpenSSH resolves, after ~/.ssh/config.
 [[host]]
 match = "admin@core.switch.example.net"

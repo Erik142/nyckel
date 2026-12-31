@@ -35,6 +35,7 @@ fn sc164_v_in_pass_through_writes_the_debug_lines_and_sets_no_variable() {
         for (line, wanted) in debug.iter().zip(&expected) {
             assert!(line.starts_with(wanted.as_str()), "{line} vs {wanted}");
         }
+        assert_eq!(debug[1], expected[1], "the whole config line");
         assert!(!has_variable(&sandbox, "NYCKEL_VERBOSE"));
         assert!(!has_variable(&sandbox, "SSH_ASKPASS"));
     }
@@ -46,9 +47,7 @@ fn expected_debug_lines(sandbox: &Sandbox, config_exists: bool) -> Vec<String> {
     let shown = sandbox.bin_dir().join("ssh").display().to_string();
     let mut lines = vec!["nyckel: debug: ssh: ".to_owned()];
     if config_exists {
-        lines.push(format!(
-            "nyckel: debug: config: {path}: 1 rules, no default"
-        ));
+        lines.push(format!("nyckel: debug: config: {path}: 1 rules"));
         lines.push("nyckel: debug: destination: admin@h".to_owned());
     } else {
         lines.push(format!("nyckel: debug: config: {path}: not found"));

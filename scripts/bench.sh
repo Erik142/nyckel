@@ -9,14 +9,14 @@
 #   NFR-17  askpass release latency with the host check (generic mode, and mapping mode with a
 #           matched rule; record lookup, argument read, ssh -G): p95 <= 200 ms
 #   NFR-18  `nyckel explain` run time to exit 0: p95 <= 200 ms
-#   NFR-19  pass-through pre-exec overhead (destination matched by no rule, no `default`; ssh -V,
+#   NFR-19  pass-through pre-exec overhead (destination matched by no rule; ssh -V,
 #           config file, ssh -G, exec; no backend access): p95 <= 200 ms
 #
 # NFR-16 to NFR-18 run against a generated config file of 100 [[host]] rules, only the last of
 # which matches, mode 0600, in a temporary XDG_CONFIG_HOME. The generated ssh has no `Match exec`
 # and no hostname canonicalisation; no unlock dialog is expected (answer the keychain's first
 # access prompt with "Always Allow", or the first run will include the prompt time).
-# NFR-19 runs against its own 100-rule config (no rule matches the destination, no `default`,
+# NFR-19 runs against its own 100-rule config (no rule matches the destination,
 # mode 0600, separate temporary XDG_CONFIG_HOME). Pass-through never touches the backend, so that
 # measurement uses no keychain entry.
 #
@@ -41,7 +41,7 @@
 #   NFR-18:  `nyckel explain host` with the stub, same pre-flight and the warning check, no
 #            exec. Baseline: the stub alone.
 #   NFR-19:  `nyckel pt-host` and `nyckel --ssh pt-host` with the stub, the 100-rule config
-#            of which none matches `pt-host` and no default: `ssh -V`, the config file, `ssh -G`,
+#            of which none matches `pt-host`: `ssh -V`, the config file, `ssh -G`,
 #            exec of the stub, no existence check. Baseline: the stub alone (a shell script run
 #            three times, one run subtracted: slightly pessimistic). Needs code with pass-through.
 #   NFR-02:  fake-ssh (a compiled stand-in named `ssh`, so process binding works) binds itself
@@ -130,7 +130,7 @@ write_config() {
 write_config
 
 # write_config_passthrough: $rules [[host]] rules in $work/xdg-pt/nyckel/config.toml (mode 0600),
-# none of which matches `pt-host`, and no `default`.
+# none of which matches `pt-host`.
 write_config_passthrough() {
     local dir="$work/xdg-pt/nyckel" i
     mkdir -p "$dir"

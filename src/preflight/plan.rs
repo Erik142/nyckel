@@ -165,21 +165,17 @@ fn traced(
     (planned, run.trace)
 }
 
-/// BR-29 with its debug lines; `None` when no rule and no default apply (BR-40 a 4).
+/// BR-29 with its debug lines; `None` when no rule applies (BR-40 a 4).
 fn choose(config: &Config, destination: &Destination, run: &mut Run<'_>) -> Option<Choice> {
     let selection = config.select(destination)?;
     run.line(format!("rule: {}", config.rule_text(&selection)));
     if let Some(warning) = config.warning_text(&selection) {
         run.line(warning);
     }
-    let binding = match selection {
-        Selection::Rule { .. } => Some(binding_data::encode(config.rules_through(&selection))),
-        Selection::Default(_) => None,
-    };
     Some(Choice {
-        entry: selection.entry().clone(),
-        host_check: HostCheck::from(&selection),
-        binding,
+        entry: selection.rule.entry.clone(),
+        host_check: HostCheck::EachPrompt,
+        binding: Some(binding_data::encode(config.rules_through(&selection))),
     })
 }
 
@@ -205,7 +201,7 @@ fn log_bindings(config: &Config, entry: &EntryName, run: &mut Run<'_>) -> usize 
         .filter(|(_, rule)| &rule.entry == entry);
     let mut count = 0;
     for (index, rule) in naming {
-        let selection = Selection::Rule { index, rule };
+        let selection = Selection { index, rule };
         run.line(format!("binding: {}", config.rule_text(&selection)));
         if let Some(warning) = config.warning_text(&selection) {
             run.line(warning);
@@ -350,7 +346,7 @@ impl Plan {
         let config = config::load(run.env.config_location.as_deref())?;
         run.log.line(&format!("config: {}", config.summary()));
         // After the config file (E-68), before `ssh -G`: no arguments name no destination
-        // (FR-193), and a run with no rule and no default needs none (FR-194).
+        // (FR-193), and a run with no rule needs none (FR-194).
         if ssh_args.is_empty() || (purpose == Purpose::Run && config.selects_nothing()) {
             return Ok(run.pass_through(ssh));
         }

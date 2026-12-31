@@ -17,7 +17,7 @@ fn env_of(command: &Command) -> Vec<(String, Option<String>)> {
 fn choice() -> Choice {
     Choice {
         entry: EntryName::parse(OsStr::new("router")).unwrap(),
-        host_check: crate::preflight::HostCheck::DefaultEntry,
+        host_check: crate::preflight::HostCheck::PassOption,
         binding: None,
     }
 }

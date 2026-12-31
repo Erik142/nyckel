@@ -272,10 +272,11 @@ pub fn assert_status_zero(shell: &Shell, preset: Option<&str>, no_git: bool) {
     assert_eq!(stdout_of(&output), "status=0\nnext\n", "{context}");
 }
 
-/// SC-226's config: `router` is bound to `admin@good`, `other` is the default.
+/// SC-226's config: `router` is bound to `admin@good`, `other` to every other host.
 pub fn good_and_default(sandbox: &Sandbox) {
     sandbox.write_config(
-        "default = \"other\"\n[[host]]\nmatch = \"admin@good\"\nentry = \"router\"\n",
+        "[[host]]\nmatch = \"admin@good\"\nentry = \"router\"\n\
+         [[host]]\nmatch = \"*\"\nentry = \"other\"\n",
     );
     sandbox.fake_store().configure().entry("other", HELD).save();
 }

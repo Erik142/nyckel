@@ -1,5 +1,5 @@
 //! 1Password references in the config file through the binary (SC-188, SC-190; BR-28 f/g,
-//! E-57). A reference in `default` or `entry` that violates BR-43 is exit 10 after the version
+//! E-57). A reference in `entry` that violates BR-43 is exit 10 after the version
 //! check and before anything else starts. The wrapper's own pre-flight for a valid reference is
 //! not part of this task, so the accepted rows stop at the config check (`--dry-run` starts no
 //! process but the version check).
@@ -35,15 +35,15 @@ fn assert_rejected(sandbox: &Sandbox, output: &Output, expected: &str) {
 
 // SC-190, E-57
 #[test]
-fn sc190_an_invalid_reference_in_entry_or_default_is_a_config_error() {
+fn sc190_an_invalid_reference_in_entry_is_a_config_error() {
     let rows = [
         (
             "[[host]]\nmatch = \"admin@h\"\nentry = \"op://vault/x\"\n",
             format!("3: 'entry' {REASON}"),
         ),
         (
-            "default = \"op://Infra/router/password?attribute=otp\"\n",
-            format!("1: 'default' {REASON}"),
+            "[[host]]\nentry = \"op://Infra/router/password?attribute=otp\"\nmatch = \"*\"\n",
+            format!("2: 'entry' {REASON}"),
         ),
         (
             "[[host]]\nmatch = \"admin@h\"\nentry = \"op://Infra/router/admin/x/password\"\n",
@@ -65,26 +65,26 @@ fn sc190_an_invalid_reference_in_entry_or_default_is_a_config_error() {
 #[test]
 fn sc190_a_prefix_in_the_wrong_case_keeps_the_entry_name_reason() {
     let sandbox = Sandbox::new();
-    sandbox.write_config("default = \"OP://Infra/router/password\"\n");
+    sandbox.catch_all_config("OP://Infra/router/password");
 
     let output = run_admin(&sandbox);
 
-    assert_rejected(&sandbox, &output, "1: 'default' is not a valid entry name");
+    assert_rejected(&sandbox, &output, "3: 'entry' is not a valid entry name");
 }
 
-// SC-188: mapping mode names the reference of the matched rule, or of the default, as the entry
-// (the backend line and the existence check belong to the wrapper pre-flight, not to this task)
+// SC-188: mapping mode names the reference of the matched rule as the entry (the backend line and the existence check belong to the wrapper pre-flight, not to this task)
 #[test]
-fn sc188_mapping_mode_selects_the_reference_of_the_rule_or_the_default() {
+fn sc188_mapping_mode_selects_the_reference_of_the_rule() {
     let spaced = "op://Private/Core switch/admin/password";
     let rows = [
-        ("admin@h", spaced, "2 admin@h"),
-        ("bob@other", REFERENCE, "default"),
+        ("admin@h", spaced, ":1 admin@h"),
+        ("bob@other", REFERENCE, ":4 *"),
     ];
     for (destination, entry, rule) in rows {
         let sandbox = Sandbox::new();
         sandbox.write_config(&format!(
-            "default = \"{REFERENCE}\"\n[[host]]\nmatch = \"admin@h\"\nentry = \"{spaced}\"\n"
+            "[[host]]\nmatch = \"admin@h\"\nentry = \"{spaced}\"\n\
+             [[host]]\nmatch = \"*\"\nentry = \"{REFERENCE}\"\n"
         ));
 
         let output = sandbox.run(&mut sandbox.nyckel(&["--dry-run", destination]));

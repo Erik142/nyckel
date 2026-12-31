@@ -73,7 +73,8 @@ The message has the form `<file>:<line>: <reason>`, or `<file>: <reason>` when n
 | `writable by group or others` | `chmod go-w ~/.config/nyckel/config.toml` |
 | `cannot read: No such file or directory (os error 2)` | The new path, or its directory `nyckel`, is a symbolic link to a missing target, and an [old config file](configuration.md#location) exists. Repair or remove the link |
 | `not owned by you or root` | Change the owner of the file |
-| `unknown key` | Correct the key. `default` must stand above the first `[[host]]` |
+| `unknown key` | Correct the key |
+| `'default' was removed: ...` | Remove the line. If hosts without a rule still need that entry, add it as a last rule with `match = "*"`, see [Upgrading](upgrading.md#from-nyckel-040-and-older) |
 | `'host' has the wrong type` | Write `[[host]]` with two brackets |
 | `[[host]] without 'match'`, `[[host]] without 'entry'` | Every rule needs both keys |
 | `'match' is not a valid address range` | A `/` in the host makes it a range: use `<address>/<prefix length>` |

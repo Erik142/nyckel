@@ -105,17 +105,6 @@ fn the_example_config_selects_the_entries_that_its_comments_describe() {
     assert_explained(&example(), &rows);
 }
 
-#[test]
-fn the_default_line_of_the_example_works_when_the_comment_sign_is_removed() {
-    let commented = "\n# default = ";
-    let text = example();
-    assert_eq!(text.matches(commented).count(), 1);
-
-    let config = text.replace(commented, "\ndefault = ");
-
-    assert_explained(&config, &[("u@other.example", "default", "lab/shared")]);
-}
-
 /// The contents of the fenced `toml` blocks of a page.
 fn toml_blocks(text: &str) -> Vec<&str> {
     text.split("```toml\n")
@@ -132,8 +121,8 @@ fn every_toml_block_of_the_documentation_is_a_valid_config() {
             let sandbox = Sandbox::new();
             sandbox.write_config(block);
 
-            // An invalid file is exit 10; no rule of the blocks matches this destination, and an
-            // entry that is only a `default` is missing from the store (exit 3).
+            // An invalid file is exit 10. Only a catch-all rule matches this destination, and its
+            // entry is missing from the store (exit 3).
             let output = sandbox.run(&mut sandbox.nyckel(&["explain", "u@unknown.invalid"]));
 
             let shown = format!("{}: {block}{}", document.display(), stderr_of(&output));

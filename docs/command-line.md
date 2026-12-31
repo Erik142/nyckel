@@ -45,11 +45,11 @@ A host with the name of a command, such as `ls`, `add`, `migrate`, `fill` or `ex
 | Line | Value |
 |---|---|
 | `destination:` | `user@hostname` from `ssh -G` |
-| `rule:` | File, line and `match` of the rule; `default`; `--pass`; or `none (pass-through)` for plain `ssh` |
+| `rule:` | File, line and `match` of the rule; `--pass`; or `none (pass-through)` for plain `ssh` |
 | `binding:` | Generic mode: a rule that names the entry, one line for each |
 | `warning:` | The pattern can match hosts in other domains, see [Patterns](configuration.md#patterns) |
 | `entry:` | The entry name, or `none` |
-| `host check:` | `each password prompt`, `none (--pass)` or `none (default entry)` |
+| `host check:` | `each password prompt` or `none (--pass)` |
 | `backend:` | `macOS Keychain`, `Secret Service` or `1Password` |
 | `entry status:` | `exists`, `not found`, `locked`, `unavailable`, or `not checked (1Password)` |
 | `command:` | `--dry-run` only: the command that would run |
@@ -98,4 +98,4 @@ nyckel reads:
 
 For the program that it starts, nyckel sets `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE=force` and variables that
 start with `NYCKEL_`. They hold the entry name and the rules, never a password. Do not set them yourself.
-When no rule and no `default` applies, nyckel changes nothing in the environment.
+When no rule applies, nyckel changes nothing in the environment.

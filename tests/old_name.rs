@@ -88,7 +88,20 @@ const ALLOW_LIST: &[(&str, Allow)] = &[
     ("PLAN.md", Allow::Text("feat/ssh-pass-v0.1", 3)),
     ("PLAN.md", Allow::Text("feat/ssh-pass-v0.3", 2)),
     ("PLAN.md", Allow::Text("fix/ssh-pass-v0.3-low-findings", 2)),
+    ("PLAN.md", Allow::Text("for the old `ssh-pass` file", 1)),
     ("reqs/rename-nyckel.md", Allow::WholeFile),
+    (
+        "reqs/pick-unmatched.md",
+        Allow::Text("Given only the `ssh-pass` file", 1),
+    ),
+    (
+        "reqs/pick-unmatched.md",
+        Allow::Text("apply only to an ssh-pass file", 1),
+    ),
+    (
+        "reqs/pick-unmatched.md",
+        Allow::Text("ssh-pass reads the changed file too", 1),
+    ),
     (
         "reqs/index.md",
         Allow::Text("Rename the project from ssh-pass to nyckel", 1),

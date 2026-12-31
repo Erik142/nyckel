@@ -9,9 +9,8 @@ match = "backup@nas.example.net"
 entry = "op://Infra/nas/password"
 ```
 
-A reference works in every place that takes an entry: after `--pass`, as `entry` of a rule and as
-`default`. The rules and the host check treat it like any other entry. The `default` entry gets no host
-check, here as well.
+A reference works in every place that takes an entry: after `--pass` and as `entry` of a rule. The rules and
+the host check treat it like any other entry.
 
 ## Prerequisites
 

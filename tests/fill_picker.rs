@@ -37,7 +37,6 @@ fn fill(sandbox: &Sandbox, tmux: &Tmux<'_>, pane: &Pane) -> Output {
 
 /// References in every table that can name one, and one of them twice.
 const REFERENCES: &str = r#"
-default = "op://Infra/router/password"
 [[host]]
 match = "a"
 entry = "op://Infra/switch/password"

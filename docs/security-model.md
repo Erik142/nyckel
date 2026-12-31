@@ -32,7 +32,6 @@ password cannot be read, nyckel also ends the connection and does not send an em
 ## Where there is no host check
 
 - `nyckel --pass <entry> user@host`: you named the entry and the host yourself.
-- The [`default`](configuration.md#the-default-entry) entry: any server that no rule matches gets it.
 - [`nyckel fill`](#nyckel-fill): whatever reads the input of the pane gets it.
 
 ## `nyckel fill`
@@ -67,7 +66,8 @@ device where you can.
 ## Recommendations
 
 - Name the user and an exact host, or a pattern that starts with `*.`. For addresses use a range.
-- Leave `default` out.
+- Avoid a [rule with `match = "*"`](configuration.md#hosts-without-a-rule): its password goes to any server that no
+  earlier rule matches and that asks for one.
 - Prefer SSH keys wherever the device takes them.
 
 The [security inspection notes](https://github.com/Erik142/nyckel/blob/main/docs/security-inspection.md) in

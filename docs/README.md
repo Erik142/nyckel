@@ -14,13 +14,12 @@ works, use a key.
 - **Picks the password by host.** Rules in one file map hosts to entry names. The file holds no
   passwords.
 - **Leaves every other host alone.** For a host without a rule, nyckel runs plain `ssh` with your
-  keys, your agent and its own prompt, unless you set a [`default`](configuration.md#the-default-entry)
-  entry.
+  keys, your agent and its own prompt.
 - **Works with your tools.** One line of [shell setup](shell-setup.md) covers `ssh`, `scp`, `sftp`,
   `rsync` and `git`.
 - **Checks the host before it answers.** An `ssh` process gets a password only if a rule binds the
   password to the host that this process connects to. The exceptions are entries that you name with
-  `--pass` for one `ssh` run, and the `default` entry.
+  `--pass` for one `ssh` run.
 - **Tries once.** nyckel never answers twice for the same connection, so a wrong password costs one
   attempt and not three.
 

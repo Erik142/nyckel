@@ -38,7 +38,8 @@ fn assert_no_secret_read(sandbox: &Sandbox) {
 fn sc124_explain_reports_the_selected_entry_without_reading_it() {
     let sandbox = Sandbox::new();
     sandbox.write_config(
-        "default = \"fallback\"\n\n# rules\n[[host]]\nmatch = \"admin@h\"\nentry = \"router\"\n",
+        "# example\n\n# rules\n[[host]]\nmatch = \"admin@h\"\nentry = \"router\"\n\
+         [[host]]\nmatch = \"*\"\nentry = \"fallback\"\n",
     );
 
     let output = explain(&sandbox, &["-p", "2222", "admin@h"]);
@@ -101,21 +102,20 @@ fn status_report(entry: &str, status: &str) -> String {
 }
 
 #[test]
-fn sc125_default_entry_exits_0() {
+fn sc125_catch_all_rule_exits_0() {
     sc125_row(
         |s| {
-            s.write_config("default = \"fallback\"\n");
+            s.catch_all_config("fallback");
             s.fake_store().configure().entry("fallback", "pw").save();
         },
         &[],
         0,
-        "destination: admin@h\nrule: default\nentry: fallback\nhost check: none (default \
-         entry)\nbackend: test\nentry status: exists\n",
+        &format!("destination: admin@h\nrule: <P>:1 *\nentry: fallback\n{OUTCOME_TAIL}exists\n"),
     );
 }
 
 #[test]
-fn sc125_no_rule_and_no_default_reports_pass_through_and_exits_0() {
+fn sc125_no_rule_reports_pass_through_and_exits_0() {
     sc125_row(
         |s| s.write_config(&rule_for("admin@x", "router")),
         &[],

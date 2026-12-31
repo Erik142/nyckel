@@ -71,8 +71,8 @@ fn missing_rule_entry(sandbox: &Sandbox, _: &mut Command) {
     sandbox.write_config("[[host]]\nmatch = \"admin@h\"\nentry = \"nosuch\"\n");
 }
 
-fn missing_default_entry(sandbox: &Sandbox, _: &mut Command) {
-    sandbox.write_config("default = \"nosuch\"\n");
+fn missing_catch_all_entry(sandbox: &Sandbox, _: &mut Command) {
+    sandbox.catch_all_config("nosuch");
 }
 
 fn rows() -> Vec<Row> {
@@ -89,8 +89,8 @@ fn rows() -> Vec<Row> {
         row(&[], no_ssh_on_path, H, (6, NO_SSH)),
         row(&[], missing_rule_entry, H, (3, "nosuch")),
         row(DRY, missing_rule_entry, H, (3, "nosuch")),
-        row(&[], missing_default_entry, H, (3, "nosuch")),
-        row(DRY, missing_default_entry, H, (3, "nosuch")),
+        row(&[], missing_catch_all_entry, H, (3, "nosuch")),
+        row(DRY, missing_catch_all_entry, H, (3, "nosuch")),
     ]
 }
 

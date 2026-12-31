@@ -73,7 +73,7 @@ fn an_old_path_that_is_a_link_to_a_missing_file_is_no_old_config_file() {
 
 #[test]
 fn an_empty_file_and_a_file_without_hosts_pass() {
-    for text in ["", "default = \"router\"\n"] {
+    for text in ["", "[[entry]]\nname = \"router\"\n"] {
         assert_eq!(parse_text(text).unwrap().rules, [], "{text:?}");
     }
 }
@@ -90,8 +90,8 @@ fn rules_keep_file_order_and_the_first_exact_match_wins() {
     let admin = config.select(&destination("admin", "h")).unwrap();
     let root = config.select(&destination("root", "h")).unwrap();
 
-    assert_eq!(admin.entry().as_str(), "first");
-    assert_eq!(root.entry().as_str(), "third");
+    assert_eq!(admin.rule.entry.as_str(), "first");
+    assert_eq!(root.rule.entry.as_str(), "third");
     assert_eq!(config.select(&destination("bob", "h")), None);
 }
 
@@ -162,7 +162,7 @@ fn invalid_utf8_names_the_line_of_the_first_bad_byte() {
 #[test]
 fn invalid_toml_names_the_line_the_parser_reports() {
     assert_eq!(
-        rejected("default = \"a\"\n\nbroken = = 1\n"),
+        rejected("fine = \"a\"\n\nbroken = = 1\n"),
         format!("{PATH}:3: not valid TOML")
     );
 }
@@ -195,8 +195,7 @@ fn unknown_keys_and_tables_name_the_line_of_the_key() {
 #[test]
 fn wrong_value_types_name_the_key_and_its_line() {
     let cases = [
-        ("\ndefault = 1\n", "2: 'default' has the wrong type"),
-        ("host = 3\n", "1: 'host' has the wrong type"),
+        ("\nhost = 3\n", "2: 'host' has the wrong type"),
         ("[host.x]\nmatch = \"a\"\n", "1: 'host' has the wrong type"),
         (
             "[[host]]\nmatch = 5\nentry = \"r\"\n",
@@ -219,7 +218,7 @@ fn a_host_table_without_a_key_names_the_line_of_its_header() {
         format!("{PATH}:5: [[host]] without 'match'")
     );
     assert_eq!(
-        rejected("default = \"d\"\n[[host]]\nmatch = \"a\"\n"),
+        rejected("# c\n[[host]]\nmatch = \"a\"\n"),
         format!("{PATH}:2: [[host]] without 'entry'")
     );
 }
@@ -250,8 +249,8 @@ fn a_match_of_exactly_255_bytes_passes() {
 #[test]
 fn invalid_entry_names_name_the_key_line() {
     assert_eq!(
-        rejected("default = \"-bad\"\n"),
-        format!("{PATH}:1: 'default' is not a valid entry name")
+        rejected("[[host]]\nentry = \"-bad\"\nmatch = \"h\"\n"),
+        format!("{PATH}:2: 'entry' is not a valid entry name")
     );
     assert_eq!(
         rejected("[[host]]\nmatch = \"h\"\nentry = \"has space\"\n"),
@@ -278,15 +277,46 @@ fn diagnostics_never_quote_file_content() {
     assert!(!message.contains("hunter2"), "{message}");
 }
 
+// SC-325, BR-67: other values than the test of the binary has.
 #[test]
-fn a_config_without_rules_and_default_selects_nothing() {
+fn a_default_key_of_any_type_is_refused_and_its_value_is_not_quoted() {
+    let rows = [
+        ("\ndefault = \"hunter2\"\n", 2),
+        ("default = \"\"\n", 1),
+        ("default = [\"hunter2\"]\n", 1),
+        ("default = { hunter2 = true }\n", 1),
+        ("[default]\nhunter2 = 1\n", 1),
+        ("[[entry]]\nname = \"a\"\n[[default]]\nhunter2 = 1\n", 3),
+    ];
+    for (text, line) in rows {
+        let expected = format!(
+            "{PATH}:{line}: 'default' was removed: use a last [[host]] rule with match = \"*\", \
+             or unmatched = \"pick\""
+        );
+        assert_eq!(rejected(text), expected, "{text:?}");
+    }
+}
+
+// BR-68: below a table header it is a key of that table.
+#[test]
+fn a_default_key_inside_a_table_is_an_unknown_key() {
+    for table in [
+        "[[host]]\nmatch = \"h\"\nentry = \"r\"\n",
+        "[[entry]]\n\nname = \"r\"\n",
+    ] {
+        let message = rejected(&format!("{table}default = \"d\"\n"));
+
+        assert_eq!(message, format!("{PATH}:4: unknown key"), "{table:?}");
+    }
+}
+
+#[test]
+fn a_config_without_rules_selects_nothing() {
     let none = parse_text("# no rules\n").unwrap();
-    let default_only = parse_text("default = \"d\"\n").unwrap();
     let rule_only = parse_text("[[host]]\nmatch = \"h\"\nentry = \"r\"\n").unwrap();
 
     assert!(none.selects_nothing());
     assert!(Config::empty(Source::NoLocation).selects_nothing());
-    assert!(!default_only.selects_nothing());
     assert!(!rule_only.selects_nothing());
 }
 
@@ -313,32 +343,33 @@ fn rule_entries(rules: &[Rule]) -> Vec<(&str, &str)> {
         .collect()
 }
 
-const TWO_RULES_AND_DEFAULT: &str = "default = \"fallback\"\n\
+const TWO_RULES_AND_CATCH_ALL: &str = "\
     [[host]]\nmatch = \"admin@evil\"\nentry = \"other\"\n\
-    [[host]]\nmatch = \"*.lan\"\nentry = \"lan\"\n";
+    [[host]]\nmatch = \"*.lan\"\nentry = \"lan\"\n\
+    [[host]]\nmatch = \"*\"\nentry = \"fallback\"\n";
 
 #[test]
-fn selection_prefers_the_first_matching_rule_over_the_default() {
-    let config = parse_text(TWO_RULES_AND_DEFAULT).unwrap();
+fn selection_prefers_the_first_matching_rule_over_a_later_catch_all() {
+    let config = parse_text(TWO_RULES_AND_CATCH_ALL).unwrap();
 
     let selection = config.select(&destination("bob", "sw1.LAN")).unwrap();
 
-    assert!(matches!(selection, Selection::Rule { index: 1, .. }));
-    assert_eq!(selection.entry().as_str(), "lan");
+    assert_eq!(selection.index, 1);
+    assert_eq!(selection.rule.entry.as_str(), "lan");
 }
 
 #[test]
-fn selection_falls_back_to_the_default_entry() {
-    let config = parse_text(TWO_RULES_AND_DEFAULT).unwrap();
+fn selection_falls_back_to_a_last_catch_all_rule() {
+    let config = parse_text(TWO_RULES_AND_CATCH_ALL).unwrap();
 
     let selection = config.select(&destination("bob", "elsewhere")).unwrap();
 
-    assert!(matches!(selection, Selection::Default(_)));
-    assert_eq!(selection.entry().as_str(), "fallback");
+    assert_eq!(selection.index, 2);
+    assert_eq!(selection.rule.entry.as_str(), "fallback");
 }
 
 #[test]
-fn selection_is_none_without_a_match_and_without_a_default() {
+fn selection_is_none_without_a_match() {
     let config = parse_text("[[host]]\nmatch = \"h\"\nentry = \"r\"\n").unwrap();
 
     assert_eq!(config.select(&destination("u", "other")), None);
@@ -346,10 +377,10 @@ fn selection_is_none_without_a_match_and_without_a_default() {
 
 #[test]
 fn binding_rules_run_from_the_first_rule_through_the_matched_one() {
-    let config = parse_text(TWO_RULES_AND_DEFAULT).unwrap();
+    let config = parse_text(TWO_RULES_AND_CATCH_ALL).unwrap();
     let matched = config.select(&destination("bob", "sw1.lan")).unwrap();
     let first = config.select(&destination("admin", "evil")).unwrap();
-    let default = config.select(&destination("bob", "elsewhere")).unwrap();
+    let last = config.select(&destination("bob", "elsewhere")).unwrap();
 
     assert_eq!(
         rule_entries(config.rules_through(&matched)),
@@ -359,32 +390,15 @@ fn binding_rules_run_from_the_first_rule_through_the_matched_one() {
         rule_entries(config.rules_through(&first)),
         [("admin@evil", "other")]
     );
-    assert_eq!(config.rules_through(&default), []);
-    assert_eq!(config.rules().len(), 2);
-}
-
-#[test]
-fn a_file_without_hosts_and_with_a_default_selects_the_default() {
-    let config = parse_text("default = \"router\"\n").unwrap();
-
-    let selection = config.select(&destination("u", "h")).unwrap();
-
-    assert_eq!(selection.entry().as_str(), "router");
+    assert_eq!(config.rules_through(&last), config.rules());
+    assert_eq!(config.rules().len(), 3);
 }
 
 #[test]
 fn the_summary_names_what_was_read() {
-    let with_default = parse_text("default = \"fb\"\n[[host]]\nmatch = \"h\"\nentry = \"r\"\n");
-    let without = parse_text("[[host]]\nmatch = \"h\"\nentry = \"r\"\n");
+    let read = parse_text("[[host]]\nmatch = \"h\"\nentry = \"r\"\n");
 
-    assert_eq!(
-        with_default.unwrap().summary(),
-        "/cfg/config.toml: 1 rules, default 'fb'"
-    );
-    assert_eq!(
-        without.unwrap().summary(),
-        "/cfg/config.toml: 1 rules, no default"
-    );
+    assert_eq!(read.unwrap().summary(), "/cfg/config.toml: 1 rules");
     assert_eq!(Config::empty(Source::NoLocation).summary(), "no location");
     assert_eq!(
         Config::empty(Source::Missing("/x/c.toml".into())).summary(),
@@ -393,17 +407,15 @@ fn the_summary_names_what_was_read() {
 }
 
 #[test]
-fn the_rule_text_has_the_header_line_and_the_pattern_or_is_default() {
+fn the_rule_text_has_the_header_line_and_the_pattern() {
     let config = parse_text(
-        "default = \"fb\"\n# c\n[[host]]\nmatch = \"a@h\"\nentry = \"r\"\n\
+        "\n# c\n[[host]]\nmatch = \"a@h\"\nentry = \"r\"\n\
          [[host]]\nmatch = \"*.lan\"\nentry = \"l\"\n",
     )
     .unwrap();
     let rule = config.select(&destination("bob", "x.lan")).unwrap();
-    let default = config.select(&destination("bob", "zzz")).unwrap();
 
     assert_eq!(config.rule_text(&rule), "/cfg/config.toml:6 *.lan");
-    assert_eq!(config.rule_text(&default), "default");
 }
 
 #[test]
@@ -515,10 +527,10 @@ fn the_1001st_entry_table_names_the_line_of_its_header() {
 #[test]
 fn the_references_of_every_table_are_given_once_in_byte_order() {
     let config = parse_text(
-        "default = \"op://V/b/f\"\n\
-         [[host]]\nmatch = \"h\"\nentry = \"op://V/c/f\"\n\
+        "[[host]]\nmatch = \"h\"\nentry = \"op://V/c/f\"\n\
          [[host]]\nmatch = \"g\"\nentry = \"native\"\n\
          [[host]]\nmatch = \"i\"\nentry = \"op://V/a/f\"\n\
+         [[entry]]\nname = \"op://V/b/f\"\n\
          [[entry]]\nname = \"op://V/B/f\"\n\
          [[entry]]\nname = \"op://V/c/f\"\n\
          [[entry]]\nname = \"other\"\n",
@@ -532,7 +544,7 @@ fn the_references_of_every_table_are_given_once_in_byte_order() {
         ["op://V/B/f", "op://V/a/f", "op://V/b/f", "op://V/c/f"]
     );
     assert!(
-        parse_text("default = \"a\"\n")
+        parse_text("[[host]]\nmatch = \"h\"\nentry = \"a\"\n")
             .unwrap()
             .references()
             .is_empty()

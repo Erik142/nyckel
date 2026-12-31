@@ -12,8 +12,7 @@ you never type its name.
 `nyckel` must be in `PATH` at that point, so put the line below the one that sets `PATH`. Then open a new
 shell.
 
-A host without a rule works as before, with your keys, your agent and the normal password prompt, unless
-your configuration has a [`default`](configuration.md#the-default-entry) entry.
+A host without a rule works as before, with your keys, your agent and the normal password prompt.
 
 ## What the line does
 
@@ -37,9 +36,9 @@ With `--no-git` the code sets nothing for `git`. Use it if your git configuratio
   kept. With `GIT_SSH` set, the code sets no git variable.
 - **An alias can win.** An existing bash or zsh alias `ssh`, `scp` or `sftp` still applies when you type
   the name. In fish the new function replaces it.
-- **A `default` entry reaches further.** With a `default`, `git`
-  and `rsync` to a host without a rule get that password if the server asks for one. This includes hosts
-  that a submodule URL names.
+- **A rule with `match = "*"` reaches further.** With such a [rule](configuration.md#hosts-without-a-rule), `git`
+  and `rsync` to a host that no earlier rule matches get its password if the server asks for one. This includes
+  hosts that a submodule URL names.
 - **Batch mode has no passwords.** `sftp -b` and `scp -B` turn password logins off in OpenSSH. For a batch
   file use `sftp -oBatchMode=no -b <file> <host>`, with that option first.
 - **Inside generic mode the outer entry counts.** Under `nyckel --pass <entry> -- <command>`, a

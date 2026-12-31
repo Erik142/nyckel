@@ -40,20 +40,22 @@ fn rule(pattern: &str, name: &str) -> Rule {
 
 // SC-188
 #[test]
-fn a_rule_and_the_default_select_their_reference_as_the_entry() {
-    let text =
-        format!("default = \"{SPACED}\"\n[[host]]\nmatch = \"admin@h\"\nentry = \"{REFERENCE}\"\n");
+fn rules_select_their_reference_as_the_entry() {
+    let text = format!(
+        "[[host]]\nmatch = \"admin@h\"\nentry = \"{REFERENCE}\"\n\
+         [[host]]\nmatch = \"*\"\nentry = \"{SPACED}\"\n"
+    );
     let config = parse_text(&text).unwrap();
 
-    let by_rule = config.select(&destination("admin", "h")).unwrap();
-    let by_default = config.select(&destination("bob", "other")).unwrap();
+    for (user, hostname, index, reference) in
+        [("admin", "h", 0, REFERENCE), ("bob", "other", 1, SPACED)]
+    {
+        let selection = config.select(&destination(user, hostname)).unwrap();
 
-    assert!(matches!(by_rule, Selection::Rule { index: 0, .. }));
-    assert_eq!(by_rule.entry().as_str(), REFERENCE);
-    assert!(by_rule.entry().source() == Source::OnePassword);
-    assert!(matches!(by_default, Selection::Default(_)));
-    assert_eq!(by_default.entry().as_str(), SPACED);
-    assert!(by_default.entry().source() == Source::OnePassword);
+        assert_eq!(selection.index, index);
+        assert_eq!(selection.rule.entry.as_str(), reference);
+        assert!(selection.rule.entry.source() == Source::OnePassword);
+    }
 }
 
 #[test]
@@ -82,8 +84,8 @@ fn an_invalid_reference_names_the_key_and_line_with_the_reference_reason() {
         "op://a//c",
     ] {
         assert_eq!(
-            rejected(&format!("default = \"{bad}\"\n")),
-            format!("{PATH}:1: 'default' is not a valid 1Password reference"),
+            rejected(&format!("[[entry]]\nname = \"{bad}\"\n")),
+            format!("{PATH}:2: 'name' is not a valid 1Password reference"),
             "{bad}"
         );
         assert_eq!(
@@ -96,7 +98,7 @@ fn an_invalid_reference_names_the_key_and_line_with_the_reference_reason() {
 
 #[test]
 fn the_reference_reason_never_holds_the_value_and_other_forms_keep_the_entry_name_reason() {
-    let message = rejected("default = \"op://secret-vault/x\"\n");
+    let message = rejected("[[host]]\nmatch = \"h\"\nentry = \"op://secret-vault/x\"\n");
     assert!(!message.contains("secret-vault"), "{message}");
     for bad in [
         "OP://Infra/router/password",
@@ -105,8 +107,8 @@ fn the_reference_reason_never_holds_the_value_and_other_forms_keep_the_entry_nam
         "a b",
     ] {
         assert_eq!(
-            rejected(&format!("default = \"{bad}\"\n")),
-            format!("{PATH}:1: 'default' is not a valid entry name"),
+            rejected(&format!("[[host]]\nmatch = \"h\"\nentry = \"{bad}\"\n")),
+            format!("{PATH}:3: 'entry' is not a valid entry name"),
             "{bad}"
         );
     }

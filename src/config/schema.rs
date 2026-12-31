@@ -10,9 +10,13 @@ use super::pattern::{self, PatternProblem};
 use super::{Entry, MAX_DESCRIPTION_LEN, MAX_ENTRY_TABLES, MAX_MATCH_LEN, MAX_RULES, Rule};
 use crate::backend::{EntryName, InvalidEntryName, Source};
 
+/// BR-67: the key gave its entry to every host without a rule. It is refused with a way out, and
+/// not as an unknown key, because files of nyckel 0.4.0 and older can have it.
+const DEFAULT_REMOVED: &str = "'default' was removed: use a last [[host]] rule with \
+     match = \"*\", or unmatched = \"pick\"";
+
 /// What a valid file holds.
 pub(super) struct Parsed {
-    pub default: Option<EntryName>,
     pub rules: Vec<Rule>,
     /// Line of each rule's `[[host]]` header, parallel to `rules` (BR-36).
     pub rule_lines: Vec<usize>,
@@ -68,7 +72,6 @@ fn key_line(table: &Table, name: &str, fallback: usize, text: &str) -> usize {
 
 fn check_schema(root: &Table, text: &str) -> Result<Parsed, SchemaError> {
     let mut parsed = Parsed {
-        default: None,
         rules: Vec::new(),
         rule_lines: Vec::new(),
         entries: Vec::new(),
@@ -76,7 +79,7 @@ fn check_schema(root: &Table, text: &str) -> Result<Parsed, SchemaError> {
     for (name, item) in root {
         let line = key_line(root, name, 1, text);
         match name {
-            "default" => parsed.default = Some(entry_name(item, "default", line)?),
+            "default" => return Err(SchemaError::at(line, DEFAULT_REMOVED)),
             "host" => (parsed.rules, parsed.rule_lines) = check_hosts(item, line, text)?,
             "entry" => parsed.entries = check_entries(item, line, text)?,
             _ => return Err(SchemaError::at(line, "unknown key")),

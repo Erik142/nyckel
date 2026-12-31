@@ -1,5 +1,5 @@
 //! Generic mode and plain `--pass`: refusals and the binding data the target receives
-//! (SC-132, SC-133, SC-152 rows 1 and 2, FR-141 to FR-143, FR-168, E-58).
+//! (SC-132, SC-133, SC-152 row 1, FR-141 to FR-143, FR-168, E-58).
 #![cfg(feature = "test-backend")]
 
 mod common;
@@ -8,8 +8,8 @@ use std::process::Output;
 
 use common::{Sandbox, stderr_of};
 
-const SC133_CONFIG: &str =
-    "default = \"fallback\"\n[[host]]\nmatch = \"*@h\"\nentry = \"router\"\n";
+const SC133_CONFIG: &str = "[[host]]\nmatch = \"*@h\"\nentry = \"router\"\n\
+     [[host]]\nmatch = \"*\"\nentry = \"fallback\"\n";
 
 fn scp_args(destination: &'static str) -> [&'static str; 6] {
     ["--pass", "router", "--", "scp", "f", destination]
@@ -90,19 +90,6 @@ fn sc152_an_entry_no_rule_names_never_starts_the_runner() {
     assert!(!target_started(&sandbox));
 }
 
-// SC-152 row 2: `default` is not a rule
-#[test]
-fn sc152_the_default_entry_does_not_bind_a_generic_mode_entry() {
-    let sandbox = Sandbox::new();
-    sandbox.write_config("default = \"router\"\n");
-    let args = ["--pass", "router", "--", "ssh-runner", "admin@good.example"];
-
-    let output = sandbox.run(&mut sandbox.nyckel(&args));
-
-    assert_eq!(output.status.code(), Some(9), "{}", stderr_of(&output));
-    assert!(!target_started(&sandbox));
-}
-
 #[test]
 fn a_broken_config_in_generic_mode_is_exit_10() {
     let sandbox = Sandbox::new();
@@ -139,7 +126,7 @@ fn sc133_generic_mode_hands_over_every_rule() {
     let env = sandbox.record_list_in("scp", "env");
     assert_eq!(
         value_of(&env, "NYCKEL_BINDING").as_deref(),
-        Some("1\nrouter\t*@h")
+        Some("1\nrouter\t*@h\nfallback\t*")
     );
 }
 
@@ -195,13 +182,16 @@ fn fr168_mapping_hands_over_the_rules_up_to_the_matched_one_only() {
 
 // SC-133 row 3
 #[test]
-fn sc133_the_default_entry_removes_the_inherited_binding() {
+fn sc133_a_last_catch_all_rule_replaces_the_inherited_binding() {
     let sandbox = Sandbox::new();
 
     run_with_stale_binding(&sandbox, &["admin@other"]);
 
     let env = sandbox.record_list("env");
-    assert_eq!(value_of(&env, "NYCKEL_BINDING"), None);
+    assert_eq!(
+        value_of(&env, "NYCKEL_BINDING").as_deref(),
+        Some("1\nrouter\t*@h\nfallback\t*")
+    );
 }
 
 // SC-133 row 4
