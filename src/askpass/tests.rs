@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use tempfile::TempDir;
 
+use super::delegation::{delegation_action, relay};
 use super::*;
 use crate::backend::WriteRequest;
 use crate::procinfo::{self, BootId};

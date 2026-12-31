@@ -138,30 +138,12 @@ impl HostCheck<'_> {
         ))
     }
 
-    /// R's own executable and arguments give the destination (BR-27 a, BR-33); the binding data
-    /// is read last (BR-32 b).
+    /// The binding data is read last (BR-32 b).
     fn destination_and_rules(&self, pid: Pid) -> Result<Resolved, String> {
-        // PID 0 and 1 are never R (a requester that died before this read leaves nyckel
-        // with parent 1): decided before anything about the process is read.
-        if pid <= 1 {
-            return Err(ArgsError::Gone.to_string());
-        }
-        let executable = self.target.executable(pid).map_err(|e| e.to_string())?;
-        let arguments = self.arguments(pid).map_err(|e| e.to_string())?;
-        let destination = self.target.resolve(&executable, &arguments[1..])?;
         Ok(Resolved {
-            destination,
+            destination: destination_of(self.target, pid)?,
             rules: self.rules()?,
         })
-    }
-
-    /// The arguments of R, at least argv[0].
-    fn arguments(&self, pid: Pid) -> Result<Vec<OsString>, ArgsError> {
-        let arguments = self.target.args(pid)?;
-        if arguments.is_empty() {
-            return Err(ArgsError::Read("unexpected argument data".to_owned()));
-        }
-        Ok(arguments)
     }
 
     fn rules(&self) -> Result<Vec<Rule>, String> {
@@ -187,6 +169,27 @@ impl HostCheck<'_> {
     }
 }
 
+/// The destination of R from its own executable and arguments (BR-27 a, BR-33).
+pub fn destination_of(target: &dyn Target, pid: Pid) -> Result<Destination, String> {
+    // PID 0 and 1 are never R (a requester that died before this read leaves nyckel
+    // with parent 1): decided before anything about the process is read.
+    if pid <= 1 {
+        return Err(ArgsError::Gone.to_string());
+    }
+    let executable = target.executable(pid).map_err(|e| e.to_string())?;
+    let arguments = arguments(target, pid).map_err(|e| e.to_string())?;
+    target.resolve(&executable, &arguments[1..])
+}
+
+/// The arguments of R, at least argv[0].
+fn arguments(target: &dyn Target, pid: Pid) -> Result<Vec<OsString>, ArgsError> {
+    let arguments = target.args(pid)?;
+    if arguments.is_empty() {
+        return Err(ArgsError::Read("unexpected argument data".to_owned()));
+    }
+    Ok(arguments)
+}
+
 /// BR-32 c: the entry, compared byte for byte, is the one the first matching rule names. An
 /// entry name that violates BR-02 is bound to nothing (E-59).
 fn is_bound(rules: &[Rule], entry: &OsStr, destination: &Destination) -> bool {
@@ -196,4 +199,4 @@ fn is_bound(rules: &[Rule], entry: &OsStr, destination: &Destination) -> bool {
 #[cfg(test)]
 mod record_tests;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

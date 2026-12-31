@@ -1,26 +1,63 @@
-//! The `fzf` picker. It gets every text on standard input, and never a secret.
+//! The `fzf` picker of `fill` and of the password prompt of a pick run. It gets every text on
+//! standard input, and never a secret.
 
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::shown;
+use crate::backend::EntryName;
+use crate::config::Config;
+use crate::display::text_one_line;
 use crate::error::Failure;
 use crate::process_guard::spawn_watched_on_terminal;
+use crate::selfpath::is_executable_file;
+pub use entries::{Offer, offer};
+
+mod entries;
 
 /// Exit statuses of `fzf` when nothing matched and when the operator left it.
 const LEFT: [Option<i32>; 2] = [Some(1), Some(130)];
 
-/// Lets the operator choose one of `items` and returns its position; `None` when the picker was
-/// left without a choice. The lines of `header` stay above the items.
+/// The first executable `name` in the absolute elements of `PATH`: an empty or relative element
+/// would resolve against the working directory.
+pub fn find_program(name: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path_var)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|candidate| is_executable_file(candidate))
+}
+
+/// The line of `entry` in the picker (FR-276). A name never has two spaces in a row, so it is
+/// clear where the description starts.
+pub fn item(entry: &EntryName, config: &Config) -> String {
+    match config.description(entry) {
+        Some(description) => format!("{entry}  {description}"),
+        None => entry.to_string(),
+    }
+}
+
+/// The form in which the picker shows a text that nyckel does not control (FR-278).
+pub fn shown(text: &str) -> String {
+    text_one_line(text).replace('\t', " ")
+}
+
+/// Runs `fzf`, a `command`, and lets the operator choose one of `items`. Returns the position of
+/// the item; `None` when the picker was left without a choice. The lines of `header` stay above
+/// the items.
 ///
 /// Each item starts with its position, which `fzf` hides and returns: the position selects,
 /// never the text shown (FR-281).
-pub fn choose(fzf: &Path, header: &[String], items: &[String]) -> Result<Option<usize>, Failure> {
+pub fn choose(
+    mut fzf: Command,
+    header: &[String],
+    items: &[String],
+) -> Result<Option<usize>, Failure> {
+    fzf.arg(format!("--header-lines={}", header.len()));
     let failed = |reason: &str| Failure::general(format!("fzf failed: {reason}"));
-    let (mut child, _watch) = spawn_watched_on_terminal(&mut command(fzf, header.len()))
-        .map_err(|e| failed(&e.to_string()))?;
+    let (mut child, _watch) =
+        spawn_watched_on_terminal(&mut fzf).map_err(|e| failed(&e.to_string()))?;
     if let Some(mut stdin) = child.stdin.take() {
         // An `fzf` that has ended already does not read this; its status tells why.
         let _ = stdin.write_all(input(header, items).as_bytes());
@@ -42,11 +79,10 @@ pub fn choose(fzf: &Path, header: &[String], items: &[String]) -> Result<Option<
 
 /// Without the `FZF_*` variables of the user: they can run commands or change the output
 /// (FR-280). No argument holds a text of an entry or of the pane (FR-279).
-fn command(fzf: &Path, header_lines: usize) -> Command {
+pub fn command(fzf: &Path) -> Command {
     let mut command = Command::new(fzf);
     command
         .args(["--delimiter=\t", "--with-nth=2.."])
-        .arg(format!("--header-lines={header_lines}"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
     for (name, _) in std::env::vars_os() {

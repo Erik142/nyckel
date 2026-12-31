@@ -6,6 +6,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::process::Stdio;
 
 use zeroize::Zeroizing;
 
@@ -158,6 +159,13 @@ impl Tty {
     /// the length limit and strips the CR of a CR LF ending.
     pub fn read_line_with_end(&mut self, line: &mut ProtectedLine) -> Result<LineEnd, ReadError> {
         read_to_lf(&mut self.file, line)
+    }
+}
+
+/// For a program that shows its questions on the terminal.
+impl From<Tty> for Stdio {
+    fn from(tty: Tty) -> Self {
+        tty.file.into()
     }
 }
 

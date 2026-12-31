@@ -9,15 +9,15 @@ use crate::binding::Requester;
 use crate::procinfo::BootId;
 use crate::secret::Secret;
 
-pub(super) const CANARY: &[u8] = b"canary-7f3a9c";
+pub(in crate::askpass) const CANARY: &[u8] = b"canary-7f3a9c";
 const ROUTER_FOR_GOOD: &str = "1\nrouter\tadmin@good";
 
 /// `ssh -G` and the process table, replaced: counts the resolutions and keeps what they got.
-pub(super) struct Fake {
+pub(in crate::askpass) struct Fake {
     args: RefCell<Option<Result<Vec<OsString>, ArgsError>>>,
     resolution: Result<Destination, String>,
-    pub(super) resolutions: Cell<u32>,
-    pub(super) executable_reads: Cell<u32>,
+    pub(in crate::askpass) resolutions: Cell<u32>,
+    pub(in crate::askpass) executable_reads: Cell<u32>,
     resolved: RefCell<Vec<(PathBuf, Vec<OsString>)>>,
 }
 
@@ -33,7 +33,7 @@ fn argv(words: &[&str]) -> Vec<OsString> {
 }
 
 impl Fake {
-    pub(super) fn resolving_to(user: &str, hostname: &str) -> Self {
+    pub(in crate::askpass) fn resolving_to(user: &str, hostname: &str) -> Self {
         Self {
             args: RefCell::new(Some(Ok(argv(&["ssh", "-p", "2222", "admin@h"])))),
             resolution: Ok(destination(user, hostname)),
@@ -43,7 +43,7 @@ impl Fake {
         }
     }
 
-    fn failing_with(cause: &str) -> Self {
+    pub(in crate::askpass) fn failing_with(cause: &str) -> Self {
         Self {
             resolution: Err(cause.to_owned()),
             ..Self::resolving_to("x", "y")
@@ -77,7 +77,7 @@ impl Target for Fake {
 
 /// Backend double that only counts reads.
 #[derive(Default)]
-pub(super) struct Reads(pub(super) Cell<u32>);
+pub(in crate::askpass) struct Reads(pub(in crate::askpass) Cell<u32>);
 
 impl Backend for Reads {
     fn exists(&self, _: &EntryName) -> Result<bool, BackendError> {
@@ -101,15 +101,15 @@ impl Backend for Reads {
     }
 }
 
-pub(super) struct World {
-    pub(super) _tmp: TempDir,
-    pub(super) dir: PathBuf,
-    pub(super) store: RecordStore,
-    pub(super) requester: Requester,
-    pub(super) lines: RefCell<Vec<String>>,
+pub(in crate::askpass) struct World {
+    pub(in crate::askpass) _tmp: TempDir,
+    pub(in crate::askpass) dir: PathBuf,
+    pub(in crate::askpass) store: RecordStore,
+    pub(in crate::askpass) requester: Requester,
+    pub(in crate::askpass) lines: RefCell<Vec<String>>,
 }
 
-pub(super) fn world() -> World {
+pub(in crate::askpass) fn world() -> World {
     let tmp = TempDir::new().unwrap();
     let pid = Pid::try_from(std::process::id()).unwrap();
     let start = procinfo::start_time(pid).unwrap();
@@ -124,7 +124,12 @@ pub(super) fn world() -> World {
 }
 
 impl World {
-    pub(super) fn check(&self, fake: &Fake, binding: Option<&str>, entry: &str) -> Verdict {
+    pub(in crate::askpass) fn check(
+        &self,
+        fake: &Fake,
+        binding: Option<&str>,
+        entry: &str,
+    ) -> Verdict {
         let log = |text: &str| self.lines.borrow_mut().push(text.to_owned());
         HostCheck {
             target: fake,
@@ -135,15 +140,19 @@ impl World {
         .run(&self.requester, OsStr::new(entry))
     }
 
-    pub(super) fn logged(&self) -> Vec<String> {
+    pub(in crate::askpass) fn logged(&self) -> Vec<String> {
         self.lines.borrow().clone()
     }
 
-    pub(super) fn pid(&self) -> Pid {
+    pub(in crate::askpass) fn pid(&self) -> Pid {
         self.requester.pid
     }
 
-    pub(super) fn release(&self, reads: &Reads, verdict: &Verdict) -> Result<(), ReleaseError> {
+    pub(in crate::askpass) fn release(
+        &self,
+        reads: &Reads,
+        verdict: &Verdict,
+    ) -> Result<(), ReleaseError> {
         let lookup_failure = match verdict {
             Verdict::RecordUnusable(cause) => Some(cause.as_str()),
             _ => None,

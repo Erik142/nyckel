@@ -1632,7 +1632,7 @@ Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T
 - Verification: the report lists each question with evidence; orchestrator copies the decisions into the status log
 - Gate: host (+ Docker)
 
-#### T-04 — Walking skeleton: `unmatched`, pick run, choose and release          [ ] todo
+#### T-04 — Walking skeleton: `unmatched`, pick run, choose and release          [x] done
 - Type: skeleton
 - Requirements: FR-294 to FR-297, FR-299, FR-302, FR-305, FR-306 (basic), BR-68, BR-69, BR-70, BR-72, E-109, D-1, D-3
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1642,11 +1642,11 @@ Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T
 - Context: thinnest path from config key to released secret, reusing `binding`, `Release` and the `fill` picker (shared, not copied). Release only after BR-72 steps 1 to 4; every other case ends in the existing delegation to the terminal or an abort.
 - SC: SC-328, SC-329, SC-330, SC-336, SC-341
 - Acceptance criteria:
-  - [ ] `"ssh"` and `"pick"` accepted; other values, types and positions give exit 10 with line and BR-68 reason
-  - [ ] Without the option an unmatched host passes through unchanged; a pick run changes only the variables of BR-70, adds no ssh option and does no backend, `fzf` or `op` lookup before a prompt
-  - [ ] The chosen entry (native and `op://`) is released once, with a release record; `default`-free rules behave as before
-  - [ ] Esc and no match lead to the terminal prompt without record or read, also with `SSH_ASKPASS` set; the next prompt opens the picker again
-  - [ ] All `fill` tests stay green
+  - [x] `"ssh"` and `"pick"` accepted; other values, types and positions give exit 10 with line and BR-68 reason
+  - [x] Without the option an unmatched host passes through unchanged; a pick run changes only the variables of BR-70, adds no ssh option and does no backend, `fzf` or `op` lookup before a prompt
+  - [x] The chosen entry (native and `op://`) is released once, with a release record; `default`-free rules behave as before
+  - [x] Esc and no match lead to the terminal prompt without record or read, also with `SSH_ASKPASS` set; the next prompt opens the picker again
+  - [x] All `fill` tests stay green
 - Verification: `cargo test --locked --features test-backend --test pick_wrapper --test pick_prompt --test config_file`; `NYCKEL_REQUIRE_TMUX=1 cargo test --locked --features test-backend --test 'fill*'`; G
 - Gate: host    Risk/notes: the `tests/pick_support` harness built here (sized pty, repeated `fzf` records, record count without lock files) serves T-06 to T-09.
 
@@ -1815,3 +1815,4 @@ Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T
 - 2026-12-31: planned (12 tasks; G0 = T-01, T-03; G1 = T-05, T-06; G2 = T-10, T-11).
 - 2026-12-31: T-01 implemented, uncommitted until T-02. Gates: fmt, clippy green; tests red only in `docs.rs` (T-02) and `old_name.rs` (allow-list).
 - 2026-12-31: T-03 done (`.scratch/spike-pick/`), no contradiction with the spec. T-04: default fzf layout, header lines fed in reverse, fzf stderr on a `/dev/tty` handle, `--bind=ctrl-z:ignore`. T-07: lock key = session ID, `flock` on a close-on-exec fd; save the terminal state while in the foreground, restore it and reset the screen after fzf dies by a signal. T-08: big enough = `C > 3 && n + 5 <= R`, header text at most `C - 3`, checked before fzf starts.
+- 2026-12-31: T-04 done, gates green (1332 tests). Not safe to release before T-07 to T-09.

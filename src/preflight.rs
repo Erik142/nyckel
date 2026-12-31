@@ -21,8 +21,8 @@ pub use checked::Checked;
 pub use op::OpCheck;
 use op::check_op;
 #[cfg(test)]
-pub(crate) use plan::HostCheck;
-pub use plan::{Choice, Plan, Purpose, Route, Trace};
+pub(crate) use plan::{Choice, HostCheck};
+pub use plan::{Plan, Purpose, Route, Trace};
 use probe::{ProbeError, probe};
 pub(crate) use probe::{kill_group, ssh_time_limit};
 

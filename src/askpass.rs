@@ -16,15 +16,23 @@ use crate::backend::{Backend, BackendError, EntryName, Source};
 use crate::binding::{self, Requester};
 use crate::classify::{Hint, PromptClass, classify};
 use crate::debug::DebugLog;
-use crate::delegate::{Request, delegate, usable_original};
+use crate::delegate::Request;
 use crate::display::{display_one_line, text_one_line};
 use crate::error::Failure;
 use crate::process_guard::{self, LINE_CAPACITY, ProtectedLine, SignalGuard};
 use crate::records::{RecordError, RecordStore};
 use crate::secret::Secret;
+use delegation::{delegate_prompt, log_exit, logged_exit, write_notice};
 use hostcheck::{HostCheck, Live, Verdict};
 
+mod delegation;
 mod hostcheck;
+mod pick;
+
+pub use pick::PICK_ENTRY;
+
+/// E-14: the requester had its one release.
+const ALREADY_RELEASED: &str = "password requested again by the same ssh process";
 
 /// Where a decision is written as a debug line (BR-35 b); a closure so tests can capture it.
 type Log<'a> = &'a dyn Fn(&str);
@@ -94,17 +102,19 @@ impl Release<'_> {
     /// be trusted to be creatable either, and nothing is created.
     fn create_record(&self, entry: &EntryName) -> Result<(), ReleaseError> {
         if let Some(cause) = self.lookup_failure {
-            return Err(abort(format!("cannot record attempt: {cause}")));
+            return Err(abort(record_failure(cause)));
         }
         self.records
             .create(self.requester.pid, &self.requester.start, entry)
             .map_err(|e| match e {
-                RecordError::AlreadyReleased => {
-                    abort("password requested again by the same ssh process")
-                }
-                RecordError::Unusable(cause) => abort(format!("cannot record attempt: {cause}")),
+                RecordError::AlreadyReleased => abort(ALREADY_RELEASED),
+                RecordError::Unusable(cause) => abort(record_failure(&cause)),
             })
     }
+}
+
+fn record_failure(cause: &str) -> String {
+    format!("cannot record attempt: {cause}")
 }
 
 /// The 1Password read (BR-46): `op` is found through the `PATH` of this process (BR-46 a) and
@@ -154,16 +164,6 @@ fn stage(secret: &Secret) -> Result<ProtectedLine, ReleaseError> {
     line.advance(bytes.len());
     line.finish_with_lf();
     Ok(line)
-}
-
-/// Ends the process with the original askpass program's status when it is not 0 (FR-51). The
-/// status is relayed silently (BR-09), which a `Failure` cannot do because it always writes a
-/// diagnostic. Nothing is buffered on our side, so exiting here loses no output.
-fn relay(status: u8) -> Result<(), Failure> {
-    match status {
-        0 => Ok(()),
-        other => std::process::exit(i32::from(other)),
-    }
 }
 
 /// The release under the signal handlers of BR-22 a. Without them nothing is created or read:
@@ -218,46 +218,6 @@ fn log_outcome(result: &Result<(), ReleaseError>, log: Log<'_>) {
     }
 }
 
-fn log_exit(failure: &Failure, log: Log<'_>) {
-    log(&format!(
-        "action: exit {}: {}",
-        failure.code,
-        text_one_line(&failure.message)
-    ));
-}
-
-/// The debug line for the delegation that `delegate` performs (BR-35 b item 6).
-fn delegation_action(orig_askpass: Option<&OsStr>, hint: Hint) -> &'static str {
-    let original = usable_original(orig_askpass).is_some();
-    match (original, hint) {
-        (true, _) => "action: delegate: original askpass",
-        (false, Hint::Notify) => "action: notify: terminal",
-        (false, _) => "action: delegate: terminal",
-    }
-}
-
-fn logged_exit(failure: Failure, log: Log<'_>) -> Failure {
-    log_exit(&failure, log);
-    failure
-}
-
-fn delegate_prompt(
-    prompt: &OsStr,
-    hint: Hint,
-    out: &mut File,
-    log: Log<'_>,
-) -> Result<(), Failure> {
-    let orig_askpass = std::env::var_os("NYCKEL_ORIG_ASKPASS");
-    let request = Request {
-        prompt,
-        hint,
-        orig_askpass: orig_askpass.as_deref(),
-    };
-    let status = delegate(&request, out).map_err(|failure| logged_exit(failure, log))?;
-    log(delegation_action(orig_askpass.as_deref(), hint));
-    relay(status)
-}
-
 /// A requester that passed BR-04 a to g, with the failure of its record lookup if any.
 #[derive(Debug)]
 struct Bound {
@@ -292,13 +252,16 @@ enum Route {
     Fail(Failure),
 }
 
+fn hardening_failure(error: &io::Error) -> String {
+    format!("cannot disable core dumps: {error}")
+}
+
 fn route(hardening: io::Result<()>, decision: Decision) -> Route {
-    let failure = |e: io::Error| format!("cannot disable core dumps: {e}");
     match (hardening, decision) {
         (Ok(()), Decision::Bound(bound)) => Route::Release(bound),
         (Ok(()), Decision::Delegate { notice }) => Route::Delegate(notice),
-        (Err(e), Decision::Bound(bound)) => Route::Abort(bound.requester, failure(e)),
-        (Err(e), Decision::Delegate { .. }) => Route::Fail(Failure::general(failure(e))),
+        (Err(e), Decision::Bound(bound)) => Route::Abort(bound.requester, hardening_failure(&e)),
+        (Err(e), Decision::Delegate { .. }) => Route::Fail(Failure::general(hardening_failure(&e))),
     }
 }
 
@@ -332,11 +295,6 @@ fn decide(class: PromptClass, check: &HostCheck<'_>, entry: &OsStr) -> Decision 
     })
 }
 
-/// The stderr line of FR-145 or FR-146; a closed stderr changes nothing.
-fn write_notice(line: &str) {
-    drop(writeln!(io::stderr(), "nyckel: {line}"));
-}
-
 fn prompt_line(class: PromptClass, prompt: &OsStr) -> String {
     let kind = match class {
         PromptClass::Password => "password",
@@ -345,17 +303,26 @@ fn prompt_line(class: PromptClass, prompt: &OsStr) -> String {
     format!("prompt: {kind} prompt: {}", display_one_line(prompt))
 }
 
+/// One prompt, and what the ways to answer it need.
+struct Question<'a> {
+    class: PromptClass,
+    request: Request<'a>,
+    records: &'a RecordStore,
+    backend: &'a dyn Backend,
+    log: Log<'a>,
+}
+
 /// Routing (FR-19, FR-20): a password prompt from the bound ssh process is released from the
 /// backend; every other prompt, and every prompt from another process, is delegated. A prompt
 /// of generic mode or of mapping mode with a matched rule is bound only to a destination that
-/// the entry is bound to (BR-32), decided before anything is created or read (FR-148).
+/// the entry is bound to (BR-32), decided before anything is created or read (FR-148). A prompt
+/// of a pick run has its own way (`pick`).
 pub fn run(entry: &OsStr, prompt: &OsStr, backend: &dyn Backend) -> Result<(), Failure> {
     // Applied before anything else, but judged only once the prompt is classified: its failure
     // means abort for a bound password prompt and exit 1 for the rest (see `Route`).
     let hardening = process_guard::limit_core_dump();
     let hint = Hint::from_env(std::env::var_os("SSH_ASKPASS_PROMPT").as_deref());
-    let mut stdout =
-        raw_stdout().map_err(|e| Failure::general(format!("cannot open stdout: {e}")))?;
+    let stdout = raw_stdout().map_err(|e| Failure::general(format!("cannot open stdout: {e}")))?;
     let records = RecordStore::from_env();
     // Every run, delegated or not (BR-10 d).
     records.purge_stale();
@@ -363,24 +330,51 @@ pub fn run(entry: &OsStr, prompt: &OsStr, backend: &dyn Backend) -> Result<(), F
     let log = |text: &str| debug.line(text);
     let class = classify(prompt, hint);
     log(&prompt_line(class, prompt));
+    let orig_askpass = std::env::var_os("NYCKEL_ORIG_ASKPASS");
+    let question = Question {
+        class,
+        request: Request {
+            prompt,
+            hint,
+            orig_askpass: orig_askpass.as_deref(),
+        },
+        records: &records,
+        backend,
+        log: &log,
+    };
+    if entry == PICK_ENTRY {
+        pick::answer(question, hardening, stdout)
+    } else {
+        answer_for_entry(&question, entry, hardening, stdout)
+    }
+}
+
+/// A prompt of a run whose entry the wrapper chose.
+fn answer_for_entry(
+    question: &Question<'_>,
+    entry: &OsStr,
+    hardening: io::Result<()>,
+    mut stdout: File,
+) -> Result<(), Failure> {
+    let log = question.log;
     let binding_data = std::env::var_os("NYCKEL_BINDING");
     let check = HostCheck {
         target: &Live,
-        records: &records,
+        records: question.records,
         binding: binding_data.as_deref(),
-        log: &log,
+        log,
     };
-    let decision = decide(class, &check, entry);
+    let decision = decide(question.class, &check, entry);
     match route(hardening, decision) {
         Route::Release(bound) => {
             let release = Release {
                 requester: &bound.requester,
-                records: &records,
-                backend,
+                records: question.records,
+                backend: question.backend,
                 lookup_failure: bound.lookup_failure.as_deref(),
-                log: &log,
+                log,
             };
-            release_to_bound(&release, entry, stdout, &log)
+            release_to_bound(&release, entry, stdout, log)
         }
         Route::Abort(requester, reason) => {
             log(&format!("action: abort: {}", text_one_line(&reason)));
@@ -390,9 +384,9 @@ pub fn run(entry: &OsStr, prompt: &OsStr, backend: &dyn Backend) -> Result<(), F
         }
         Route::Delegate(notice) => {
             notice.iter().for_each(|line| write_notice(line));
-            delegate_prompt(prompt, hint, &mut stdout, &log)
+            delegate_prompt(&question.request, &mut stdout, log)
         }
-        Route::Fail(failure) => Err(logged_exit(failure, &log)),
+        Route::Fail(failure) => Err(logged_exit(failure, log)),
     }
 }
 

@@ -63,6 +63,16 @@ struct Entry {
     description: Option<String>,
 }
 
+/// What happens with a destination that no rule matches (BR-68).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Unmatched {
+    /// `ssh` runs as it does without nyckel (BR-40).
+    #[default]
+    Ssh,
+    /// The operator chooses an entry at the password prompt (BR-69).
+    Pick,
+}
+
 /// What is known about the file after loading it.
 #[derive(Debug, PartialEq, Eq)]
 enum Source {
@@ -78,6 +88,7 @@ pub struct Config {
     /// Line of each rule's `[[host]]` header, parallel to `rules`.
     rule_lines: Vec<usize>,
     entries: Vec<Entry>,
+    pub unmatched: Unmatched,
 }
 
 /// A rule and its position in file order.
@@ -161,6 +172,7 @@ pub fn parse(bytes: &[u8], path: &Path) -> Result<Config, Failure> {
         rules: parsed.rules,
         rule_lines: parsed.rule_lines,
         entries: parsed.entries,
+        unmatched: parsed.unmatched,
     })
 }
 
@@ -171,6 +183,7 @@ impl Config {
             rules: Vec::new(),
             rule_lines: Vec::new(),
             entries: Vec::new(),
+            unmatched: Unmatched::default(),
         }
     }
 
@@ -200,9 +213,9 @@ impl Config {
         Some(Selection { index, rule })
     }
 
-    /// FR-194: the file yields no rules, so no destination can select an entry.
+    /// FR-194: no destination can select an entry or a picker (BR-69).
     pub fn selects_nothing(&self) -> bool {
-        self.rules.is_empty()
+        self.rules.is_empty() && self.unmatched == Unmatched::Ssh
     }
 
     /// BR-34, generic mode: every rule in file order.

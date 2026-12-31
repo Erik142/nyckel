@@ -7,7 +7,9 @@ use std::ffi::OsStr;
 use toml_edit::{ImDocument, Item, Table};
 
 use super::pattern::{self, PatternProblem};
-use super::{Entry, MAX_DESCRIPTION_LEN, MAX_ENTRY_TABLES, MAX_MATCH_LEN, MAX_RULES, Rule};
+use super::{
+    Entry, MAX_DESCRIPTION_LEN, MAX_ENTRY_TABLES, MAX_MATCH_LEN, MAX_RULES, Rule, Unmatched,
+};
 use crate::backend::{EntryName, InvalidEntryName, Source};
 
 /// BR-67: the key gave its entry to every host without a rule. It is refused with a way out, and
@@ -21,6 +23,7 @@ pub(super) struct Parsed {
     /// Line of each rule's `[[host]]` header, parallel to `rules` (BR-36).
     pub rule_lines: Vec<usize>,
     pub entries: Vec<Entry>,
+    pub unmatched: Unmatched,
 }
 
 /// A failed check: the reason of BR-28 g and, where there is one, its line.
@@ -75,17 +78,32 @@ fn check_schema(root: &Table, text: &str) -> Result<Parsed, SchemaError> {
         rules: Vec::new(),
         rule_lines: Vec::new(),
         entries: Vec::new(),
+        unmatched: Unmatched::default(),
     };
     for (name, item) in root {
         let line = key_line(root, name, 1, text);
         match name {
             "default" => return Err(SchemaError::at(line, DEFAULT_REMOVED)),
+            "unmatched" => parsed.unmatched = unmatched(item, line)?,
             "host" => (parsed.rules, parsed.rule_lines) = check_hosts(item, line, text)?,
             "entry" => parsed.entries = check_entries(item, line, text)?,
             _ => return Err(SchemaError::at(line, "unknown key")),
         }
     }
     Ok(parsed)
+}
+
+/// BR-68.
+fn unmatched(item: &Item, line: usize) -> Result<Unmatched, SchemaError> {
+    match item.as_str() {
+        Some("ssh") => Ok(Unmatched::Ssh),
+        Some("pick") => Ok(Unmatched::Pick),
+        Some(_) => {
+            let reason = "'unmatched' is not \"ssh\" or \"pick\"";
+            Err(SchemaError::at(line, reason))
+        }
+        None => Err(SchemaError::wrong_type(line, "unmatched")),
+    }
 }
 
 /// Line of the header of `table`; `fallback` if the parser recorded no span.

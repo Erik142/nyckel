@@ -15,6 +15,14 @@ pub struct Offer {
     pub list_failure: Option<BackendError>,
 }
 
+impl Offer {
+    /// The header line that tells why there are no native entries.
+    pub fn unlisted_line(&self) -> Option<String> {
+        let error = self.list_failure.as_ref()?;
+        Some(format!("the native entries cannot be listed: {error}"))
+    }
+}
+
 /// Puts `listed`, the answer of the native store, before the references of `config`. Fails when
 /// there is nothing to offer (E-99, E-100).
 pub fn offer(listed: Result<Vec<String>, BackendError>, config: &Config) -> Result<Offer, Failure> {

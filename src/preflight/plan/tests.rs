@@ -17,6 +17,7 @@ const ONE_RULE: &str = "[[host]]\nmatch = \"admin@h\"\nentry = \"router\"\n";
 struct FakeProbe {
     check: fn() -> Result<SshCheck, Failure>,
     resolve: fn() -> Result<Option<Destination>, Failure>,
+    asks_on_terminal: bool,
     calls: RefCell<Vec<&'static str>>,
 }
 
@@ -30,6 +31,7 @@ impl FakeProbe {
                 })
             },
             resolve: || Ok(Some(destination("admin", "h"))),
+            asks_on_terminal: true,
             calls: RefCell::new(Vec::new()),
         }
     }
@@ -52,6 +54,10 @@ impl Probe for FakeProbe {
 
     fn outer_wrapper(&self) -> Option<crate::procinfo::Pid> {
         None
+    }
+
+    fn asks_on_terminal(&self) -> bool {
+        self.asks_on_terminal
     }
 
     fn old_store(&self) -> Box<dyn Backend> {
@@ -139,7 +145,9 @@ fn mapping(env: &Env, probe: &FakeProbe, backend: &Exists) -> (Result<Plan, Fail
 fn chosen(plan: Plan) -> Choice {
     match plan.route {
         Route::Entry(choice) => choice,
-        Route::PassThrough => panic!("expected a selected entry, got pass-through"),
+        route @ (Route::PassThrough | Route::Pick) => {
+            panic!("expected a selected entry, got {route:?}")
+        }
     }
 }
 
@@ -232,6 +240,59 @@ fn a_config_without_rules_skips_ssh_g_for_a_run_but_not_for_explain() {
         ]
     );
     assert_eq!(backend.asked.get(), 0);
+}
+
+// BR-69, BR-74
+#[test]
+fn pick_without_a_matching_rule_is_a_pick_run_only_with_a_terminal() {
+    let picker: &[&str] = &[
+        "destination: admin@h",
+        "rule: none (picker)",
+        "entry: chosen at the prompt",
+        "host check: none (chosen at the prompt)",
+    ];
+    let pass_through: &[&str] = &[
+        "destination: admin@h",
+        "rule: none (pass-through)",
+        "entry: none",
+    ];
+    let other = "[[host]]\nmatch = \"root@other\"\nentry = \"x\"\n";
+    let rows = [
+        ("", true, picker),
+        (other, true, picker),
+        ("", false, pass_through),
+        (other, false, pass_through),
+    ];
+    for (rules, asks_on_terminal, lines) in rows {
+        let (_dir, env) = env_with_config(&format!("unmatched = \"pick\"\n{rules}"));
+        let backend = Exists::answering(true);
+        let probe = FakeProbe {
+            asks_on_terminal,
+            ..FakeProbe::answering()
+        };
+
+        let (planned, trace) = mapping(&env, &probe, &backend);
+
+        let route = planned.unwrap().route;
+        let picks = matches!(route, Route::Pick);
+        let passes = matches!(route, Route::PassThrough);
+        assert_eq!((picks, passes), (asks_on_terminal, !asks_on_terminal));
+        assert_eq!(trace.lines, lines);
+        assert_eq!(probe.calls(), ["check_ssh", "resolve"]);
+        assert_eq!((backend.asked.get(), trace.checked), (0, None));
+    }
+}
+
+#[test]
+fn pick_does_not_change_a_destination_with_a_rule() {
+    let (_dir, env) = env_with_config(&format!("unmatched = \"pick\"\n{ONE_RULE}"));
+    let (probe, backend) = (FakeProbe::answering(), Exists::answering(true));
+
+    let (planned, _trace) = mapping(&env, &probe, &backend);
+
+    let choice = chosen(planned.unwrap());
+    assert_eq!(choice.entry, router());
+    assert_eq!(choice.binding.as_deref(), Some("1\nrouter\tadmin@h"));
 }
 
 #[test]

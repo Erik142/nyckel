@@ -7,12 +7,13 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 
+use crate::askpass::PICK_ENTRY;
 use crate::backend::{Backend, EntryName};
 use crate::cli::{Options, Target};
 use crate::debug::DebugLog;
 use crate::display::display_one_line;
 use crate::error::{Failure, code};
-use crate::preflight::{Choice, Plan, Route};
+use crate::preflight::{Plan, Route};
 use crate::{procinfo, selfpath};
 
 const ORIG_ASKPASS_VAR: &str = "NYCKEL_ORIG_ASKPASS";
@@ -59,7 +60,8 @@ struct AskpassEnv {
 }
 
 impl AskpassEnv {
-    fn of_this_process(choice: &Choice, verbose: bool) -> Result<Self, Failure> {
+    /// `entry` is the value of `NYCKEL_ENTRY`.
+    fn of_this_process(entry: &str, binding: Option<&str>, verbose: bool) -> Result<Self, Failure> {
         let internal = |what: String| Failure::new(code::FAILURE, what);
         let askpass = std::env::current_exe()
             .and_then(std::fs::canonicalize)
@@ -72,11 +74,11 @@ impl AskpassEnv {
         let inherited = std::env::var_os("SSH_ASKPASS");
         Ok(Self {
             askpass,
-            entry: choice.entry.as_str().to_owned(),
+            entry: entry.to_owned(),
             pid,
             start,
             orig: OrigAskpass::from_inherited(inherited, selfpath::resolves_to_self),
-            binding: choice.binding.clone(),
+            binding: binding.map(str::to_owned),
             verbose,
         })
     }
@@ -106,10 +108,13 @@ impl AskpassEnv {
 }
 
 /// Program and arguments to exec for `target` (FR-56, FR-57). `plan.ssh` is the executable that
-/// passed the version check. In pass-through the ssh arguments stay exactly as given (FR-189).
+/// passed the version check. In pass-through and in a pick run the ssh arguments stay exactly as
+/// given (FR-189, FR-296).
 pub(crate) fn program_and_args(target: Target, plan: &Plan) -> (OsString, Vec<OsString>) {
     match (target, &plan.route) {
-        (Target::Ssh { args }, Route::PassThrough) => (plan.ssh.clone().into_os_string(), args),
+        (Target::Ssh { args }, Route::PassThrough | Route::Pick) => {
+            (plan.ssh.clone().into_os_string(), args)
+        }
         (Target::Ssh { args }, Route::Entry(_)) => {
             let mut full: Vec<OsString> = vec!["-o".into(), "NumberOfPasswordPrompts=1".into()];
             full.extend(args);
@@ -162,11 +167,15 @@ fn replace_process(program: &OsStr, args: &[OsString], env: Option<&AskpassEnv>)
 /// Returns only when that fails.
 fn exec_plan(plan: Plan, target: Target, options: Options, log: &DebugLog) -> Failure {
     let env = match &plan.route {
-        Route::Entry(choice) => match AskpassEnv::of_this_process(choice, options.verbose) {
-            Ok(env) => Some(env),
-            Err(failure) => return failure,
-        },
+        Route::Entry(choice) => Some((choice.entry.as_str(), choice.binding.as_deref())),
+        Route::Pick => Some((PICK_ENTRY, None)),
         Route::PassThrough => None,
+    };
+    let env =
+        env.map(|(entry, binding)| AskpassEnv::of_this_process(entry, binding, options.verbose));
+    let env = match env.transpose() {
+        Ok(env) => env,
+        Err(failure) => return failure,
     };
     let (program, args) = program_and_args(target, &plan);
     log.line(&format!("exec: {}", command_words(&program, &args)));
@@ -183,8 +192,8 @@ pub fn exec(options: Options, entry: &EntryName, target: Target, backend: &dyn B
     }
 }
 
-/// Mapping mode: the config file and `ssh -G` pick the entry (or pass-through), then this
-/// process is replaced by `ssh`. Returns only when that fails.
+/// Mapping mode: the config file and `ssh -G` decide between an entry, a pick run and
+/// pass-through, then this process is replaced by `ssh`. Returns only when that fails.
 pub fn exec_mapping(options: Options, ssh_args: Vec<OsString>, backend: &dyn Backend) -> Failure {
     let log = DebugLog::new(options.verbose);
     match Plan::mapping_for_exec(&ssh_args, backend, &log) {

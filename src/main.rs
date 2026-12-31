@@ -16,6 +16,7 @@ mod explain;
 mod fill;
 mod mgmt;
 mod migrate;
+mod picker;
 mod preflight;
 mod process_guard;
 mod procinfo;

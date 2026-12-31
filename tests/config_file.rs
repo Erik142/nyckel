@@ -1,6 +1,6 @@
 //! The config file through the binary: location (SC-120), missing file (SC-115), the checks of
-//! BR-28 (SC-116), the removed key `default` (SC-325 to SC-327) and the fallback to the old file
-//! (BR-52). Every exit-10 row also shows that nothing started after the version check: no `ssh -G`, no connecting ssh, no
+//! BR-28 (SC-116), the removed key `default` (SC-325 to SC-327), the values of `unmatched` (SC-328)
+//! and the fallback to the old file (BR-52). Every exit-10 row also shows that nothing started after the version check: no `ssh -G`, no connecting ssh, no
 //! backend operation, and no canary in stderr.
 #![cfg(feature = "test-backend")]
 
@@ -13,6 +13,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
+use common::pty::{Pty, WAIT};
 use common::tmux::Tmux;
 use common::{CANARY, OLD_NAME, Sandbox, invocations, stderr_of, stdout_of};
 
@@ -691,5 +692,44 @@ fn entry_tables_do_not_affect_other_modes() {
         assert_eq!(output.status.code(), Some(9), "{}", stderr_of(&output));
         assert_eq!(sandbox.fake_store().count("read", entry), 0, "{entry}");
         assert!(!sandbox.op_invocations().contains(&"read".to_owned()));
+    }
+}
+
+// SC-328
+#[test]
+fn unmatched_accepts_two_values() {
+    for value in ["ssh", "pick"] {
+        let sandbox = Sandbox::new();
+        sandbox.write_config(&format!("unmatched = \"{value}\"\n{RULE}"));
+
+        // Its own terminal: no run with "pick" may reach the one of the developer.
+        let mut pty = Pty::spawn(&mut sandbox.nyckel(&["admin@h"]));
+
+        let status = pty.wait_exit(WAIT).expect("the run ends");
+        assert_eq!(status.code(), Some(0), "{value}: {:?}", pty.output());
+        assert_eq!(invocations(&sandbox), ["V", "G", "connect"], "{value}");
+    }
+    let bad_value = "'unmatched' is not \"ssh\" or \"pick\"";
+    let rows = [
+        ("unmatched = \"Pick\"\n".to_owned(), 1, bad_value),
+        ("\nunmatched = \"\"\n".to_owned(), 2, bad_value),
+        (
+            "unmatched = true\n".to_owned(),
+            1,
+            "'unmatched' has the wrong type",
+        ),
+        (format!("{RULE}unmatched = \"pick\"\n"), 4, "unknown key"),
+        (
+            "[[entry]]\nname = \"router\"\nunmatched = \"pick\"\n".to_owned(),
+            3,
+            "unknown key",
+        ),
+    ];
+    for (content, line, reason) in rows {
+        let (sandbox, stderr) = rejected_with(content.as_bytes(), 0o600);
+
+        let path = sandbox.config_path();
+        let expected = format!("nyckel: {}:{line}: {reason}\n", path.display());
+        assert_eq!(stderr, expected, "{content}");
     }
 }
