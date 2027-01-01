@@ -108,8 +108,7 @@ fn the_lock_does_not_outlive_its_process() {
     let (_pty, runs) = runs_for(["h1", "h2"]);
     runs[0].start();
     let first = world.open_picker(1);
-    runs[1].start();
-    runs[1].wait_until_queued();
+    world.start_queued(&runs[1]);
     assert_eq!(world.picker_starts(), 1);
 
     let killed_at = Instant::now();
@@ -218,9 +217,7 @@ fn a_signal_at_the_prompt_after_the_picker_ends_nyckel_only() {
     assert!(pty.echo_enabled());
 }
 
-// BR-80: "state c begins before the wait for the lock". Linux does not show when the wait of a
-// password prompt begins.
-#[cfg(target_os = "macos")]
+// BR-80: "state c begins before the wait for the lock"
 #[test]
 fn a_signal_while_a_prompt_without_a_picker_waits_ends_nyckel_only() {
     let world = PickWorld::with_open_pickers(Sandbox::new());
@@ -232,9 +229,8 @@ fn a_signal_while_a_prompt_without_a_picker_waits_ends_nyckel_only() {
     runs[0].start();
     world.open_picker(1);
     std::fs::remove_file(bin.join("fzf")).unwrap();
-    runs[1].start();
 
-    signal(runs[1].wait_until_queued(), libc::SIGINT);
+    signal(world.start_queued(&runs[1]), libc::SIGINT);
 
     assert_ended_alone(&runs[1]);
     assert_eq!(pty.output(), "");

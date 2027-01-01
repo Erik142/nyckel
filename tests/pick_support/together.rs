@@ -1,7 +1,13 @@
 //! Several runs on one terminal, and an `fzf` stand-in that stays open until the test ends it.
 
 use std::cell::Cell;
+#[cfg(target_os = "linux")]
+use std::ffi::CString;
 use std::fs;
+#[cfg(target_os = "linux")]
+use std::io::Read;
+#[cfg(target_os = "linux")]
+use std::os::{fd::FromRawFd, unix::ffi::OsStrExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -65,7 +71,8 @@ impl Run {
     }
 
     /// Waits until the askpass of this run has its signal handlers and, where the system shows
-    /// the open files of another process, until it has the lock file open.
+    /// the open files of another process, until it has the lock file open. On Linux the entries
+    /// may still have to be listed then; `PickWorld::start_queued` waits for the lock there too.
     pub fn wait_until_queued(&self) -> i32 {
         let ssh = self.ssh();
         let nyckel = Cell::new(None);
@@ -84,8 +91,11 @@ impl Run {
         assert_eq!(self.record("askpass_status"), status);
     }
 
-    /// How many SIGTERMs reached a fake `ssh` with `FAKE_SSH_SIGTERM=catch`.
+    /// How many SIGTERMs reached a fake `ssh` with `FAKE_SSH_SIGTERM=catch`, once it has ended. Its
+    /// main thread notes them, and can do so after another thread has written the answer.
     pub fn sigterms(&self) -> usize {
+        let ssh = self.ssh();
+        assert!(poll_until(WAIT, || !exists(ssh)), "{:?}", self.stderr());
         self.record("sigterm_arrival").lines().count()
     }
 }
@@ -121,6 +131,33 @@ fn is_at_the_lock(nyckel: i32) -> bool {
     files
         .lines()
         .any(|file| file.contains("/tty-") && file.ends_with(".lock"))
+}
+
+/// Tells when another process opens the lock file, which Linux does not show in its `/proc`
+/// directory (see `is_at_the_lock`).
+#[cfg(target_os = "linux")]
+struct LockWatch(fs::File);
+
+#[cfg(target_os = "linux")]
+impl LockWatch {
+    fn new(lock_file: &Path) -> Self {
+        let path = CString::new(lock_file.as_os_str().as_bytes()).unwrap();
+        // SAFETY: inotify_init1 takes flags only.
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+        assert!(fd >= 0, "inotify: {}", std::io::Error::last_os_error());
+        // SAFETY: the descriptor is new and nothing else owns it.
+        let events = unsafe { fs::File::from_raw_fd(fd) };
+        // SAFETY: the descriptor is open and `path` is a NUL-terminated string.
+        let watch = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_OPEN) };
+        assert!(watch >= 0, "inotify: {}", std::io::Error::last_os_error());
+        Self(events)
+    }
+
+    fn wait_until_opened(mut self) {
+        let mut event = [0; 64];
+        let mut is_opened = || self.0.read(&mut event).is_ok_and(|count| count > 0);
+        assert!(poll_until(WAIT, &mut is_opened), "the lock is not opened");
+    }
 }
 
 pub fn exists(pid: i32) -> bool {
@@ -190,6 +227,32 @@ impl PickWorld {
             fzf: fzf.parse().unwrap(),
             nyckel: nyckel.parse().unwrap(),
         }
+    }
+
+    /// Starts `run` while another run has the terminal. Returns its nyckel once that waits for the
+    /// lock: until then it still works, for example on the list of entries.
+    pub fn start_queued(&self, run: &Run) -> i32 {
+        #[cfg(target_os = "linux")]
+        let lock = LockWatch::new(&self.lock_file());
+        run.start();
+        let nyckel = run.wait_until_queued();
+        #[cfg(target_os = "linux")]
+        lock.wait_until_opened();
+        nyckel
+    }
+
+    /// The lock file of the only terminal that is in use.
+    #[cfg(target_os = "linux")]
+    fn lock_file(&self) -> PathBuf {
+        let entries = fs::read_dir(self.sandbox.release_record_dir()).unwrap();
+        let paths = entries.flatten().map(|entry| entry.path());
+        let locks: Vec<PathBuf> = paths
+            .filter(|path| path.extension().is_some_and(|suffix| suffix == "lock"))
+            .collect();
+        let [lock] = &locks[..] else {
+            panic!("not one lock file: {locks:?}");
+        };
+        lock.clone()
     }
 
     /// Lets the open `fzf` of start number `start` do what the plan says.

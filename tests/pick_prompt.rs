@@ -533,11 +533,7 @@ fn waiting(world: &PickWorld) -> (Pty, Run, OpenPicker, i32) {
     let (pty, mut runs) = world.on_one_terminal(commands);
     runs[0].start();
     let picker = world.open_picker(1);
-    runs[1].start();
-    // The list is the last step before the lock.
-    let store = world.sandbox.fake_store();
-    assert!(poll_until(WAIT, || store.count("list", "*") == 2));
-    let nyckel = runs[1].wait_until_queued();
+    let nyckel = world.start_queued(&runs[1]);
     (pty, runs.remove(1), picker, nyckel)
 }
 
@@ -569,7 +565,7 @@ fn a_signal_in_the_picker_ends_ssh_too() {
         together::signal(picker.nyckel, number);
         assert_ended_with_ssh(&world, &pty, &run, signal);
         assert!(!exists(picker.fzf), "{status}");
-        assert!(pty.output().contains(MAIN_SCREEN), "{:?}", pty.output());
+        wait_for_count(&pty, MAIN_SCREEN, 1);
 
         let world = PickWorld::with_open_pickers(Sandbox::new());
         let (pty, run, picker, nyckel) = waiting(&world);
@@ -590,7 +586,7 @@ fn a_signal_ends_a_picker_that_ignores_sigterm() {
 
     assert_ended_with_ssh(&world, &pty, &run, SIGNALS[1]);
     assert!(!exists(picker.fzf));
-    assert!(pty.output().contains(MAIN_SCREEN), "{:?}", pty.output());
+    wait_for_count(&pty, MAIN_SCREEN, 1);
 }
 
 /// Kills `ssh`: `nyckel` and what it started have to end at once, with exit 1.
