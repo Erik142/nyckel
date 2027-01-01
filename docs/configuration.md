@@ -40,14 +40,16 @@ entry = "lab/boards"
 
 | Key | Required | Meaning |
 |---|---|---|
+| `unmatched` | no | What happens for a [host without a rule](#hosts-without-a-rule): `"ssh"` (the default) or `"pick"`. It stands above the first `[[host]]` |
 | `[[host]]` | no | One rule. At most 1000. |
 | `match` in `[[host]]` | yes | Which destinations the rule covers: a [pattern](#patterns) or an [address range](#address-ranges), 1 to 255 bytes |
 | `entry` in `[[host]]` | yes | The entry with the password: an [entry name](usage.md#store-passwords) or a [1Password reference](1password.md) |
-| `[[entry]]` | no | [Describes an entry](#descriptions-for-the-picker) for `nyckel fill`. At most 1000. |
+| `[[entry]]` | no | [Describes an entry](#descriptions-for-the-picker) for the picker. At most 1000. |
 | `name` in `[[entry]]` | yes | An [entry name](usage.md#store-passwords) or a [1Password reference](1password.md), in only one table |
 | `description` in `[[entry]]` | no | 1 to 255 bytes of text |
 
-Any other key is an error, so a typing mistake cannot switch a rule off without notice.
+Any other key is an error, so a typing mistake cannot switch a rule off without notice. This includes
+`unmatched` below a `[[host]]` or `[[entry]]` line, where TOML reads it as a key of that table.
 
 ## Which rule applies
 
@@ -99,8 +101,28 @@ A host part with a `/` is an address range: `root@10.0.5.0/24` or `2001:db8:5::/
 
 ## Hosts without a rule
 
-For a host that no rule matches, nyckel runs plain `ssh`. To give every such host one entry, put a rule with
-`match = "*"` last:
+For a host that no rule matches, nyckel runs plain `ssh`. There are two ways to change that.
+
+### Choose an entry at the prompt
+
+```toml
+unmatched = "pick"
+
+[[host]]
+match = "admin@core.switch.example.net"
+entry = "network/core-switch"
+```
+
+When `ssh` asks for the password of a host without a rule, nyckel opens a list of entries in `fzf`, and you
+choose one or type the password yourself. [The picker](usage.md#the-picker-for-a-host-without-a-rule)
+describes it. There is no host check for your choice, see
+[what this means](security-model.md#the-picker-for-a-host-without-a-rule).
+
+`unmatched = "ssh"` is the same as no key. nyckel 0.4.0 and older refuse a file with `unmatched`.
+
+### Give every other host one entry
+
+Put a rule with `match = "*"` last:
 
 ```toml
 [[host]]
@@ -108,7 +130,8 @@ match = "*"
 entry = "lab/shared"
 ```
 
-The first rule that matches wins, so a rule below this one is never used.
+The first rule that matches wins, so a rule below this one is never used. Every host then has a rule, so
+`unmatched = "pick"` has no effect.
 
 > [!CAUTION]
 > With this rule, nyckel answers the password prompt of **every** server that no earlier rule matches. The
@@ -121,8 +144,9 @@ The key `default` of nyckel 0.4.0 and older is an error now, see
 
 ## Descriptions for the picker
 
-[`nyckel fill`](usage.md#fill-a-password-into-a-tmux-pane) shows the description next to the name and
-searches both.
+The pickers of [`nyckel fill`](usage.md#fill-a-password-into-a-tmux-pane) and of
+[hosts without a rule](usage.md#the-picker-for-a-host-without-a-rule) show the description next to the name
+and search both.
 
 ```toml
 [[entry]]

@@ -12,7 +12,9 @@ you never type its name.
 `nyckel` must be in `PATH` at that point, so put the line below the one that sets `PATH`. Then open a new
 shell.
 
-A host without a rule works as before, with your keys, your agent and the normal password prompt.
+A host without a rule works as before, with your keys, your agent and the normal password prompt. With
+[`unmatched = "pick"`](configuration.md#hosts-without-a-rule) the password prompt of such a host opens the
+[picker](usage.md#the-picker-for-a-host-without-a-rule) instead.
 
 ## What the line does
 
@@ -39,6 +41,11 @@ With `--no-git` the code sets nothing for `git`. Use it if your git configuratio
 - **A rule with `match = "*"` reaches further.** With such a [rule](configuration.md#hosts-without-a-rule), `git`
   and `rsync` to a host that no earlier rule matches get its password if the server asks for one. This includes
   hosts that a submodule URL names.
+- **The picker reaches `git` and `rsync` too.** With `unmatched = "pick"`, a `git` or `rsync` run to a host
+  without a rule opens the picker on your terminal. The host can come from a submodule URL, so read the `host:`
+  line before you choose. A program that waits for the password prompt of `ssh` in a terminal, such as an
+  `expect` script, sees the picker instead. Use `command ssh` there; for `git` and `rsync`, unset
+  `GIT_SSH_COMMAND` and `RSYNC_RSH` for that program.
 - **Batch mode has no passwords.** `sftp -b` and `scp -B` turn password logins off in OpenSSH. For a batch
   file use `sftp -oBatchMode=no -b <file> <host>`, with that option first.
 - **Inside generic mode the outer entry counts.** Under `nyckel --pass <entry> -- <command>`, a
@@ -69,6 +76,9 @@ must not match the jump host itself:
 Host *.inside.example.net
     ProxyCommand nyckel --ssh -W %h:%p jump.example.net
 ```
+
+This is also the way to have a rule used for a jump host. Without it, `-J` and `ProxyJump` give a jump host a
+[picker](usage.md#jump-hosts) only with `unmatched = "pick"` and only when no rule matches the target.
 
 Do not leave out `--ssh`. A process that nyckel started has `NYCKEL_ENTRY` in its environment, and
 there `nyckel <one argument>` means "answer this prompt" and does not connect.

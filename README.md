@@ -30,9 +30,11 @@ password to OpenSSH through `SSH_ASKPASS`, the interface that OpenSSH has for th
 - **Passwords for other prompts.** [`nyckel fill`](https://github.com/Erik142/nyckel/blob/main/docs/usage.md#fill-a-password-into-a-tmux-pane)
   types a password that you pick into a tmux pane, for `sudo` and serial console logins, without a host check.
 - **Other hosts stay as they are.** Without a rule, a host gets plain `ssh`, with
-  your keys, your agent and its own prompt.
+  your keys, your agent and its own prompt. With `unmatched = "pick"` you can
+  [choose an entry at its password prompt](https://github.com/Erik142/nyckel/blob/main/docs/usage.md#the-picker-for-a-host-without-a-rule) instead.
 - **The password is bound to the host.** nyckel checks where the `ssh` process connects to before it
-  answers. The exceptions are `nyckel --pass <entry> user@host` and `nyckel fill`.
+  answers. The exceptions are `nyckel --pass <entry> user@host`, `nyckel fill` and the picker, where you
+  choose the entry and the host shown is not proof of the machine.
 - **One attempt.** A wrong password ends the connection and is not sent again.
 - **The password stays out of view.** It is never in an argument, the environment, a file or a log.
 

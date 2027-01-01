@@ -12,6 +12,9 @@ entry = "op://Infra/nas/password"
 A reference works in every place that takes an entry: after `--pass` and as `entry` of a rule. The rules and
 the host check treat it like any other entry.
 
+The [picker for a host without a rule](usage.md#the-picker-for-a-host-without-a-rule) also offers every
+reference that the configuration names, as `entry` of a rule or `name` of an `[[entry]]` table.
+
 ## Prerequisites
 
 - `op` version 2 or later, in a directory of `PATH` that is written as an absolute path.

@@ -136,7 +136,9 @@ The key `default` was removed. A configuration file that still has it stops nyck
 [exit status](command-line.md#exit-status) 10. Through the [shell setup](shell-setup.md), `ssh`, `scp`, `sftp`,
 `rsync` and `git` over SSH stop in the same way until you change the file. `command ssh` works meanwhile.
 
-This also applies to a file that you [took over from ssh-pass](#steps).
+This also applies to a file that you [took over from ssh-pass](#steps). ssh-pass reads the changed file too,
+while it is in the `ssh-pass` directory: it accepts the rule below, but refuses the key `unmatched` with
+`unknown key`. Add that key only when nothing uses ssh-pass any more.
 
 Before, above the first `[[host]]`:
 
@@ -161,3 +163,12 @@ The rule differs from `default` in two ways:
 
 See [Hosts without a rule](configuration.md#hosts-without-a-rule) before you add the rule. Leave it out if you
 do not need it.
+
+Instead of one entry for every host, you can choose at the password prompt. Write this above the first
+`[[host]]`, and add no `*` rule:
+
+```toml
+unmatched = "pick"
+```
+
+nyckel 0.4.0 and older refuse a file with `unmatched`.

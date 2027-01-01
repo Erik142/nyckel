@@ -1771,7 +1771,7 @@ Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T
 - Verification: audit report; G after fixes
 - Gate: host
 
-#### T-12 — Documentation of the picker and remaining contracts          [ ] todo
+#### T-12 — Documentation of the picker and remaining contracts          [x] done (SC-363 open, owner)
 - Type: docs
 - Requirements: FR-314, "Documentation" 1 to 8, "Contract changes"
 - Agent: docs-writer    Priority: P1    Size: M    Parallel group: -
@@ -1781,8 +1781,8 @@ Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T
 - Context: contract changes "Exceptions for pick runs", NFR-29 in `reqs/fill.md`, SC-226, SC-228 and documentation point 4 in `reqs/shell-setup.md`, documentation point 8 and A-5 in `reqs/rename-nyckel.md`, new BR-37 sentences. State that the shown host is not proof of the machine.
 - SC: SC-363 (manual, owner), SC-364
 - Acceptance criteria:
-  - [ ] Every point of "Documentation" 1 to 8 is present; no page offers `default`; `# unmatched = "pick"` of the example is parsed by a test
-  - [ ] `REQS.md` carries every item of "Contract changes"
+  - [x] Every point of "Documentation" 1 to 8 is present; no page offers `default`; `# unmatched = "pick"` of the example is parsed by a test
+  - [x] `REQS.md` carries every item of "Contract changes"
   - [ ] SC-363 is listed as an open owner check in the pull request text
 - Verification: `cargo test --locked --features test-backend --test docs --test readme_binding --test config_reference --test old_name`; inspection per SC-364; `mdbook build` if installed (not installed here)
 - Gate: host
@@ -1821,3 +1821,4 @@ Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T
 - 2026-12-31: T-08 done, gates green. Open: two T-07 signal tests flaky on Linux under load; one unexplained 2.24 s run of the_picker_ends_when_ssh_ends (limit 1 s).
 - 2027-01-01 T-09 done: gates green on macOS (1392 passed, 0 failed); new tests not run on Linux. Flaky signal/1 s tests fixed (test code only, verified on Linux). Open: flake in a_failure_after_the_choice_aborts; the FR-313 hint for a jump host leads to a delegated prompt (BR-71), decide in T-11/T-12.
 - 2027-01-01 audit fixes (M-1, M-2, L-1, jump hint; spec 3.7) staged; macOS gates green, Linux run of the new behaviour still open.
+- 2027-01-01 T-12 done, gates green (1403 passed, macOS). Open: SC-363 and the NFR-30 bench (owner), Linux run of the audit-fix behaviour, final review.

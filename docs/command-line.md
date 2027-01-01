@@ -45,16 +45,21 @@ A host with the name of a command, such as `ls`, `add`, `migrate`, `fill` or `ex
 | Line | Value |
 |---|---|
 | `destination:` | `user@hostname` from `ssh -G` |
-| `rule:` | File, line and `match` of the rule; `--pass`; or `none (pass-through)` for plain `ssh` |
+| `rule:` | File, line and `match` of the rule; `--pass`; `none (pass-through)` for plain `ssh`; or `none (picker)` |
 | `binding:` | Generic mode: a rule that names the entry, one line for each |
 | `warning:` | The pattern can match hosts in other domains, see [Patterns](configuration.md#patterns) |
-| `entry:` | The entry name, or `none` |
-| `host check:` | `each password prompt` or `none (--pass)` |
+| `entry:` | The entry name, `none`, or `chosen at the prompt` |
+| `host check:` | `each password prompt`, `none (--pass)` or `none (chosen at the prompt)` |
 | `backend:` | `macOS Keychain`, `Secret Service` or `1Password` |
 | `entry status:` | `exists`, `not found`, `locked`, `unavailable`, or `not checked (1Password)` |
 | `command:` | `--dry-run` only: the command that would run |
 
 The exit status is the one that a real run would stop with at that point, or 0.
+
+For a host that gets the [picker](usage.md#the-picker-for-a-host-without-a-rule), the report has no `backend:`
+and no `entry status:` line. Without a usable terminal it is the pass-through report, and `-v` adds
+`picker: off: no terminal` or `picker: off: SSH_ASKPASS_REQUIRE is set`. The `config:` line of `-v` ends in
+`unmatched: ssh` or `unmatched: pick` when the file was read.
 
 ## Exit status
 
@@ -74,7 +79,7 @@ when it typed the password, and also when you left the picker or answered no.
 | 8 | `add` or `set`: the password is empty, too long, has a forbidden byte, or the two answers differ. `fill`: the stored password is empty, longer than 1023 bytes or has a control character, so it is not typed |
 | 9 | Generic mode: no rule names the entry |
 | 10 | The configuration file has an error |
-| 11 | `ssh -G` failed or took longer than 5 seconds |
+| 11 | `ssh -G` failed or took longer than 5 seconds. Mapping mode runs it when the file has a rule or `unmatched = "pick"`; `explain` always does |
 | 12 | `fill`: the [pane cannot take the password](usage.md#when-nothing-is-typed), or changed |
 | 126 | The command cannot be executed |
 | 127 | The command was not found |
@@ -90,12 +95,14 @@ nyckel reads:
 | Variable | Use |
 |---|---|
 | `XDG_CONFIG_HOME`, `HOME` | [Location](configuration.md#location) of the configuration |
-| `PATH` | Finds `ssh`, `op` and the command of generic mode; for `fill` also `tmux` and `fzf` |
+| `PATH` | Finds `ssh`, `op` and the command of generic mode; `fzf` for `fill` and the picker; `tmux` for `fill` |
 | `TMUX` | `fill` only, required: names the tmux server |
-| `SSH_ASKPASS` | Your own askpass program. It gets the prompts that nyckel does not answer; without one they go to the terminal |
-| `XDG_RUNTIME_DIR`, else `TMPDIR` | Directory for the notes that a password was given to an `ssh` process. They hold no password. `fill` makes its FIFO there, or in `/tmp` without either |
+| `SSH_ASKPASS` | Your own askpass program. It gets the prompts that nyckel does not answer; without one they go to the terminal. In a run [that can show the picker](usage.md#the-other-questions), only prompts that OpenSSH marks with `SSH_ASKPASS_PROMPT` go to your program |
+| `SSH_ASKPASS_REQUIRE` | With `unmatched = "pick"`: `force` or `prefer` [turns the picker off](usage.md#when-there-is-no-picker), unless `SSH_ASKPASS` names nyckel |
+| `XDG_RUNTIME_DIR`, else `TMPDIR` | Directory for the notes that a password was given to an `ssh` process, and for the lock by which pickers take turns. Neither holds a password. Without either, nyckel uses the temporary directory of the system. `fill` makes its FIFO there, or in `/tmp` without either |
 | `DBUS_SESSION_BUS_ADDRESS` | Linux: the session bus of the Secret Service |
 
 For the program that it starts, nyckel sets `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE=force` and variables that
 start with `NYCKEL_`. They hold the entry name and the rules, never a password. Do not set them yourself.
-When no rule applies, nyckel changes nothing in the environment.
+For a host that gets the picker, `NYCKEL_ENTRY` is `?` and no rules are passed on. When no rule applies and
+there is no picker, nyckel changes nothing in the environment. `fzf` gets no `FZF_*` variable.

@@ -5,6 +5,11 @@
 #
 # nyckel uses the first rule that matches, from top to bottom. Put exact hosts above patterns.
 
+# Optional: for a host that no rule matches, choose an entry in "fzf" at the password prompt.
+# There is no host check for such a choice. The key stands above the first [[host]].
+# nyckel 0.4.0 and older refuse a file with this key.
+# unmatched = "pick"
+
 # One host. "match" is compared with the user@hostname that OpenSSH resolves, after ~/.ssh/config.
 [[host]]
 match = "admin@core.switch.example.net"
@@ -29,8 +34,8 @@ entry = "lab/boards"
 match = "backup@nas.example.net"
 entry = "op://Infra/nas/password"
 
-# Optional: what "nyckel fill" shows next to an entry. It binds nothing to a host, and the text is
-# not secret. nyckel 0.4.0 and older refuse a file with this table.
+# Optional: what the pickers of "nyckel fill" and of "unmatched" show next to an entry. It binds
+# nothing to a host, and the text is not secret. nyckel 0.4.0 and older refuse a file with this table.
 [[entry]]
 name = "lab/boards"
 description = "Lab boards, root on serial"

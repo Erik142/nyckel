@@ -1,4 +1,4 @@
-# Security inspection notes (v0.1, v0.2, v0.3 and revisions 3.1, 3.4 and 3.5)
+# Security inspection notes (v0.1, v0.2, v0.3 and revisions 3.1, 3.4, 3.5 and 3.6)
 
 Result of reading every path through which nyckel writes output, starts a process, writes a
 file, holds a secret or opens a connection. It backs the requirements that tests can only
@@ -9,15 +9,18 @@ path of the secret (FR-225), its zeroing on every abort path (FR-233, FR-234), t
 signal handler (DN-10, DN-17), the environment of `op` (BR-47) and no secret in arguments,
 environment or logs. For `nyckel fill` (revision 3.5) see "FR-270 to FR-289" below. The v0.3 rows start at "FR-225, A-18" below; the v0.1 and v0.2 rows are
 amended where v0.3 changed them. For `nyckel migrate` (revision 3.4) see "FR-259 to FR-269" below.
+For the pick run (revision 3.6) see "FR-292 to FR-318" below.
 
-Line numbers refer to the tree this document was committed with (`src/`); re-run the commands
-in "Reproduce" when the code moves. References into `tests/` name the test function; line numbers
+Line numbers in "FR-292 to FR-318" refer to commit 09798d3. Line numbers elsewhere were written for
+the trees of the earlier revisions and were not rechecked for 3.6; the function names beside them
+locate the code. Re-run the commands in "Reproduce" when the code moves. References into `tests/` name the test function; line numbers
 there move with the test work (V3-T8). The tests named here are the executable half of each item;
 the canary sweep (`tests/canary_sweep.rs`, SC-66) checks the same properties by observation.
 
 ## Where a secret exists
 
-Five kinds of process touch a stored secret:
+Five kinds of process touch a stored secret (a pick run is the first or second kind, with an entry that
+the operator chose):
 
 | Process | Secret read | Where it lives |
 |---|---|---|
@@ -42,7 +45,7 @@ Every process-spawn site in non-test code:
 
 | Site | Program and arguments | Secret? |
 |---|---|---|
-| `wrapper.rs:152-159` (`replace_process`) | `exec` of the target: the operator's own arguments, plus `-o NumberOfPasswordPrompts=1` in plain mode (`wrapper.rs:114`, `program_and_args`) | No: no secret has been read in this mode |
+| `wrapper.rs:152-159` (`replace_process`) | `exec` of the target: the operator's own arguments, plus `-o NumberOfPasswordPrompts=1` when the wrapper chose an entry, not in pass-through or a pick run (`program_and_args`) | No: no secret has been read in this mode |
 | `preflight.rs:90-93` (`verify_ssh_version`) | `<ssh> -V` | No |
 | `delegate.rs:63` (`run_original`) | original askpass with the prompt text as the only argument | No: the prompt is the server's text |
 | `destination.rs:68-72` (`query`), spawned at `:113` (`run`) | `<ssh> -G <ssh_args>`: stdin on `/dev/null`, own process group, 5 s deadline | No: the arguments are those of the ssh process being inspected (`hostcheck.rs:151`); in the mapping-mode pre-flight (`preflight/plan.rs:357`, `mapping_in`) they are the operator's own ssh arguments from the command line, and no secret has been read at that point; in askpass mode the call is in the host check, before `Release::run` reads the secret (`askpass.rs:373`, `:65` (`Release::run`)) |
@@ -61,11 +64,12 @@ reject a secret given as an argument and do not echo it (`cli.rs:261-262`, `mana
 Result: pass.
 
 The `tmux` and `fzf` sites of `fill` are in "FR-270 to FR-289" below; `tmux` in turn starts `/bin/cat`.
+The `fzf` of a pick run is in "FR-292 to FR-318".
 
 ## FR-44: no secret in the environment
 
 Variables nyckel sets: `SSH_ASKPASS` (own path), `SSH_ASKPASS_REQUIRE`, `NYCKEL_ENTRY`
-(entry name), `NYCKEL_WRAPPER_PID`, `NYCKEL_WRAPPER_START` and, conditionally,
+(entry name, or `?` in a pick run), `NYCKEL_WRAPPER_PID`, `NYCKEL_WRAPPER_START` and, conditionally,
 `NYCKEL_ORIG_ASKPASS`, `NYCKEL_BINDING` (set only when the plan has binding data, else removed;
 the encoded rules, i.e. patterns and entry names of the config, `config/binding_data.rs:1-6`) and
 `NYCKEL_VERBOSE` (`1` with `-v`, else removed) (`wrapper.rs:84-105`, `AskpassEnv::apply`). Neither of
@@ -86,6 +90,7 @@ The only files nyckel creates:
 |---|---|---|
 | release record | boot ID, LF, entry name, LF; mode 0600, 256 bytes at most | `records.rs:127-156` (`RecordStore::create`) |
 | record directory | mode 0700 | `records.rs:179-197` (`ensure_dir`, `create_dir`) |
+| lock file of a pick run, `tty-<session ID>.lock` in the record directory | empty; mode 0600, opened with `O_NOFOLLOW`; nyckel does not delete it | `RecordStore::open_lock_file` (`records.rs:177`), called from `askpass/turn.rs:75` (`lock_file`) |
 | fake backend state file | the test secret store; exists only with the `test-backend` feature | `backend/fake.rs:48-99` (`StateLock`, `load`, `save`), selected at `backend/mod.rs:214-220` (`open_service`) |
 
 No temporary file, log file, history or cache is written. Core dumps, the one remaining way a
@@ -122,6 +127,8 @@ from the pre-flight trace, whose `checked` field (`Checked`, `preflight/checked.
 exists and never reads its secret (`explain.rs:1-2`); the dry-run adds a `command:` line
 (`report.rs:86`); No `--dry-run` or `explain` path calls `backend.read`: `report.rs`, `explain.rs`, `main.rs` and `src/preflight/**` contain no `.read(` call, and the pre-flight uses only the existence check (`check_entry_exists`); the tests assert a backend read count of 0 (`tests/dry_run.rs` `assert_nothing_started`, `tests/explain_report.rs` `assert_no_secret_read`). For a reference entry `explain` and `--dry-run` start no `op` at all (`OpCheck::Lookup`, `preflight/op.rs:13-14`, FR-218); `tests/op_report.rs` asserts the canary absent from stderr (`:240`, `:283`). Prompts and the `\n` after an echo-less answer
 go to `/dev/tty` only (`delegate.rs:80-113`, `answer_on_terminal`; `mgmt/input.rs:66-73`, `ask`).
+A pick run adds the line of BR-75 on stderr (`write_notice`, `askpass/delegation.rs`), and on `/dev/tty` the
+picker and the rule of BR-76; neither holds a secret.
 
 One accepted behaviour: the standard panic hook prints a panic message to stderr. No `panic!`,
 `unwrap` or `expect` in non-test code formats secret bytes, and `panic = "unwind"` is kept so the
@@ -245,6 +252,9 @@ socket` on Linux is the next step if a stronger statement is wanted).
 
 ## FR-148, E-62: the host check comes first, and no handler exists before the release state
 
+This section is about runs whose entry the wrapper chose. A pick run has no host check and installs its
+handlers earlier, see "FR-292 to FR-318".
+
 Inspection items for the host check of BR-32 (generic mode, mapping mode with a matched rule).
 Line numbers are those of the commit that added them.
 
@@ -302,7 +312,7 @@ check and nothing else. Inspect:
    so `Plan::confirmed` (through `Run::check_entry`, the only caller of `check_entry_exists`, which asks the backend, also for
    an unlock, and of `check_op`, which looks up `op` and starts `op --version`; `plan.rs:117-136`) is not reached. `main::run` only constructs the backend value (`backend::open`, a
    unit struct for the native stores); the pass-through path calls no method on it.
-2. `wrapper::exec_plan` builds an `AskpassEnv` only for `Route::Entry`; for `Route::PassThrough`
+2. `wrapper::exec_plan` builds an `AskpassEnv` for `Route::Entry` and `Route::Pick`; for `Route::PassThrough`
    `replace_process` gets `None` and sets, changes and removes no variable (`Command` inherits the
    environment unchanged). `wrapper::program_and_args` adds no `-o NumberOfPasswordPrompts=1` for
    it. Tests: `src/wrapper/tests.rs` (`a_pass_through_exec_applies_no_askpass_environment`),
@@ -627,7 +637,7 @@ typing.
 | Program | Arguments | Standard input |
 |---|---|---|
 | `tmux` (`fill/tmux.rs`, `call`) | `-u` and `display-message`, `capture-pane` or `if-shell` with the pane ID, a format or the `cat` command | `/dev/null` |
-| `fzf` (`fill/picker.rs:45`, `command`) | delimiter, shown fields and header lines; no `FZF_*` variable | names, descriptions, pane ID, program, last line of the screen, echo state, list error; never a secret |
+| `fzf` (`picker/mod.rs:129`, `command`) | delimiter, shown fields and header lines; no `FZF_*` variable | names, descriptions, pane ID, program, last line of the screen, echo state, list error; never a secret |
 | `/bin/cat` | started by the tmux server on the FIFO | the secret, read from the FIFO |
 
 nyckel writes the secret to the FIFO only: not to stdout or stderr, a tmux buffer or a regular file. It
@@ -642,6 +652,76 @@ handler then runs. A tmux call in progress is not interrupted, so this can take 
 **Tests:** `the_secret_appears_only_in_the_pane` (`tests/canary_sweep.rs`),
 `a_signal_during_fill_leaves_nothing_behind` (`tests/fill_failures.rs`),
 `failed_hardening_or_handler_setup_ends_fill_before_any_store_access` (`fill.rs`).
+
+## FR-292 to FR-318: the pick run (revision 3.6)
+
+With `unmatched = "pick"`, a destination that no rule matches gives a password prompt a picker. This is a
+release **without a host check**: the operator decides by the host that is shown, which is what `ssh -G`
+prints and not proof of the machine.
+
+**Wrapper.** `Run::pick` (`preflight/plan.rs:119`) makes the run a pick run only if `picker_off`
+(`preflight/plan/inputs.rs:66`) finds that `/dev/tty` opens and that no `SSH_ASKPASS_REQUIRE` of `force` or
+`prefer` names another program. `exec_plan` (`wrapper.rs:168`) then sets `NYCKEL_ENTRY=?`, removes
+`NYCKEL_BINDING` and adds no argument. The wrapper does not access the backend and does not look for `fzf`.
+
+**Askpass order** (`askpass/pick.rs`). `askpass::run` takes this way for `NYCKEL_ENTRY=?` only.
+
+1. `decide` (`:124`): an other prompt goes to the terminal. A password prompt needs a requester that passes
+   BR-04 a to d and f (`bind_in_pick_run`, `binding.rs:157`). Condition e is dropped here and only here, so
+   an `ssh` that another `ssh` started is bound. The marker comes from the environment, so code that already
+   runs under the wrapper can set it; a release still needs the operator's choice.
+2. `judge` (`:138`): release record first. One that exists, or a lookup that fails, is an abort: no `ssh -G`,
+   no `fzf`.
+3. `judge_destination` (`:157`): the destination from the requester's own executable and arguments, then the
+   config file, read again. A rule that matches now leads to the normal prompt with a reason; the rule is not
+   used.
+4. `route` (`:194`): hardening and signal handlers, with the requester watched first, so that a signal ends
+   `ssh` too.
+5. `choose` (`:267`): `fzf` and the entry list, the turn at the terminal, the picker.
+6. `release` (`:328`): the requester is still the parent with the same start time, then `release_to_bound`:
+   release record, backend read, one write, as for a rule.
+
+**Text on the screen.** The prompt text is not passed to `fzf`. The host and user pass through `ascii_form`
+(`display.rs:80`), which shows everything outside U+0020 to U+007E as `\u{...}`, and are split so that no
+continuation line starts with a label (`labelled`, `picker/header.rs:49`). `Header::fitting` (`:25`) refuses
+a terminal on which they do not fit; the size is checked again after a choice. The port is not shown.
+
+**Process.**
+
+| Program | Arguments | Standard input | Secret? |
+|---|---|---|---|
+| `fzf`, first in an absolute element of `PATH` (`find_program`, `picker/mod.rs:28`) | delimiter, shown fields, header lines and `--bind=ctrl-z:ignore`; no `FZF_*` variable; no host, user or entry | host, user, entry names, descriptions, list error | No |
+
+The chosen line is identified by its position, not its text (`choose_while`, `picker/mod.rs:76`), and the
+first position is no entry. Whoever controls `PATH` of the askpass process supplies the `fzf` that chooses
+among the entries; this is the trust that `ssh` itself gets (A-02).
+
+**Typed input.** `discard_typing` (`tty.rs:170`) drops pending input and, if there was any, goes on until
+500 ms pass without a key. Residual: keys typed after that check, also while `fzf` is still loading, or
+after a pause of more than 500 ms, reach the search field. The first line protects against Enter only while
+the field is empty.
+
+**One picker per terminal.** `askpass/turn.rs`: `flock` on the lock file of the session, polled for at most
+60 s, and only while the requester is still the parent. After the limit a prompt appears without the lock.
+The lock covers pick runs only.
+
+**Signals and terminal.** `fzf` is started with `spawn_watched_on_terminal`: the handler and the end of `ssh`
+send it SIGTERM, then SIGKILL, and repair the terminal if it did not exit by itself
+(`process_guard/op_child.rs`, `process_guard/terminal.rs`).
+
+**Rule hint.** `rule_hint.rs`: written to `/dev/tty` after a release to the wrapper's own `ssh`, only when user
+and hostname have a fixed safe character set and the rule would match exactly this destination, and only if
+the lock is free at once. nyckel does not write the config file.
+
+**Record directory of another user.** On Linux without `XDG_RUNTIME_DIR` and `TMPDIR` the directory is
+`/tmp/nyckel-<uid>`, which another local user can create first. `check_dir` (`records.rs:215`) refuses it,
+and `judge` aborts: fails closed, a denial of service. The same holds for runs with a rule.
+
+**Tests:** `tests/pick_wrapper.rs`, `tests/pick_prompt.rs`, `tests/pick_lock.rs`, `tests/canary_sweep.rs`
+(SC-356).
+
+Result: pass by design for the points above; the typed-input window and the missing host check are accepted
+limits. The manual check with the real stores (SC-363) is open.
 
 ## Findings of the v0.3 inspection
 

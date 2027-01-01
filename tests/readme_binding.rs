@@ -9,7 +9,8 @@ const BR_37_SECTION: &str = r#"## Mapping mode (`nyckel user@host`)
 the first rule that matches the `user@hostname` that `ssh -G` resolves from the arguments. When no
 rule matches, nyckel runs `ssh` with your arguments and your environment unchanged and reads no
 password: `ssh` then uses your keys, your agent or its own password prompt, as it does without
-nyckel. `nyckel explain <ssh arguments>` shows which rule applies. To use nyckel for every `ssh`
+nyckel. With `unmatched = "pick"` in `config.toml` you choose an entry at the password prompt
+instead. `nyckel explain <ssh arguments>` shows which rule applies. To use nyckel for every `ssh`
 command, define a shell function that passes `--ssh`, for example in fish:
 
     function ssh; nyckel --ssh $argv; end
@@ -20,7 +21,7 @@ nyckel reads none of the arguments after `--ssh`, so `ssh -v host`, `ssh -V` and
 
 Through the function, nyckel stops with its own exit status instead of running `ssh` in these
 cases: 6 when `ssh` is not OpenSSH 8.4 or later, 10 when `config.toml` is invalid, and 11 when
-`config.toml` has a rule and `ssh -G` fails, for example for `ssh -h` or
+`config.toml` has a rule or `unmatched = "pick"` and `ssh -G` fails, for example for `ssh -h` or
 `ssh -p 22` without a host, or when `Match exec` or hostname canonicalisation takes longer than 5 s.
 
 A `match` value is a pattern such as `root@*.lab.example`, or an address range such as

@@ -18,7 +18,7 @@ No pty scraping and no expect.
 
 ## v0.2: defaults and mapping
 9. Config file (`~/.config/nyckel/config.toml`) mapping host patterns to entries. Glob on the `ssh -G`-resolved `user@hostname`, first match wins. Running `nyckel root@host` with no `--pass` uses the mapping.
-10. Global `default` entry, opt-in. Never try more than one entry per connection.
+10. Global `default` entry, opt-in (since removed; use a `match = "*"` rule or `unmatched = "pick"`). Never try more than one entry per connection.
 11. `nyckel explain user@host` shows which entry and backend would be used, without fetching the secret.
 12. `--dry-run` and `-v` (debug log of prompt classification, never values).
 
