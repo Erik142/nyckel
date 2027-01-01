@@ -102,11 +102,14 @@ fn a_word_that_is_being_typed_is_discarded_to_its_end() {
     pair.type_ahead(b"s");
     let mut typing = pair.master.try_clone().expect("dup");
     let typist = std::thread::spawn(move || {
+        let mut last_key = Instant::now();
         for key in [b"e", b"c", b"r", b"e", b"t", b"\n"] {
             sleep(Duration::from_millis(150));
+            // Taken before the write: the key can be seen before this thread runs again.
+            last_key = Instant::now();
             typing.write_all(key).expect("type");
         }
-        Instant::now()
+        last_key
     });
 
     pair.tty.discard_typing(&|| true).expect("discard");
