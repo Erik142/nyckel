@@ -25,6 +25,7 @@ const KEY_PAUSE: Duration = Duration::from_millis(70);
 /// faster than this cannot run the test.
 const LONGEST_PAUSE: Duration = Duration::from_millis(400);
 const ATTEMPTS: usize = 5;
+const CTRL_Z: &str = "\u{1a}";
 
 fn start_file(world: &PickWorld) -> PathBuf {
     world.sandbox.records_dir().join("start")
@@ -107,20 +108,29 @@ fn keys_typed_while_the_picker_opens_choose_nothing() {
     panic!("no attempt typed without a pause of {LONGEST_PAUSE:?}");
 }
 
-/// A run that discards what is typed: the operator has typed `a` and goes on.
-fn discarding(world: &PickWorld) -> (Pty, Run) {
+fn password_run(world: &PickWorld) -> Command {
     let mut cmd = world.nyckel(&["admin@h"], PASSWORD_PROMPT);
     cmd.env("FAKE_SSH_SIGTERM", "catch");
-    let (mut pty, mut runs) = world.on_one_terminal(vec![cmd]);
+    cmd
+}
+
+/// A run that discards what is typed: the operator has typed `a` and goes on.
+fn discarding(world: &PickWorld) -> (Pty, Run) {
+    let (mut pty, mut runs) = world.on_one_terminal(vec![password_run(world)]);
+    let run = runs.remove(0);
+    start_while_typing(&mut pty, &run);
+    (pty, run)
+}
+
+fn start_while_typing(pty: &mut Pty, run: &Run) {
     pty.send("a");
-    wait_for_count(&pty, "a", 1);
-    runs[0].start();
+    wait_for_count(pty, "a", 1);
+    run.start();
     assert!(poll_until(WAIT, || {
         pty.send("a");
         !pty.is_canonical()
     }));
     assert!(!pty.echo_enabled());
-    (pty, runs.remove(0))
 }
 
 // FR-304, FR-312: every way out restores the terminal
@@ -136,6 +146,51 @@ fn a_signal_while_keys_are_discarded_restores_the_terminal() {
     assert!(pty.is_canonical());
     assert!(pty.echo_enabled());
     assert_eq!(world.picker_starts(), 0);
+    world.assert_no_read();
+}
+
+// FR-312: the shell has the terminal back, and its line editor has switched both flags off
+#[test]
+fn a_signal_to_a_stopped_run_leaves_the_terminal_to_the_shell() {
+    let world = PickWorld::with_open_pickers(Sandbox::new());
+    let (mut pty, run) = world.as_shell_job(password_run(&world));
+    start_while_typing(&mut pty, &run);
+    pty.send(CTRL_Z);
+    run.wait_for("stopped");
+    let nyckel = run.wait_until_queued();
+
+    signal(nyckel, libc::SIGTERM);
+    for stopped in [nyckel, run.ssh()] {
+        signal(stopped, libc::SIGCONT);
+    }
+
+    run.assert_unanswered("exit 143");
+    // Not `sigterms`: a shell that reads does not always reap the job, so `ssh` seems to exist.
+    let sigterms = || run.record("sigterm_arrival").lines().count();
+    assert!(poll_until(WAIT, || sigterms() == 1));
+    assert!(!pty.is_canonical());
+    assert!(!pty.echo_enabled());
+    assert_eq!(world.picker_starts(), 0);
+    world.assert_no_read();
+}
+
+// FR-317, BR-79: the size counts right before the picker opens
+#[test]
+fn a_terminal_that_shrinks_while_keys_are_discarded_opens_no_picker() {
+    let world = PickWorld::with_open_pickers(Sandbox::new());
+    let (mut pty, run) = discarding(&world);
+
+    pty.resize(5, 80);
+    let has_opened = || world.picker_starts() > 0;
+    let is_asked = || pty.output().contains(PASSWORD_PROMPT);
+    assert!(poll_until(WAIT, || is_asked() || has_opened()));
+    assert!(!has_opened(), "the picker opened on 5 lines");
+    pty.send("one-off\n");
+
+    assert_eq!(run.wait_for("answer"), "one-off");
+    let reason = "the terminal is too small to show the destination";
+    let line = format!("nyckel: no picker: {reason}; prompt delegated");
+    assert_eq!(run.stderr(), [line]);
     world.assert_no_read();
 }
 

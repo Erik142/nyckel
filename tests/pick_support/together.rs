@@ -285,4 +285,18 @@ impl PickWorld {
         shell.args(["-c", &script]);
         (Pty::spawn(&mut shell), runs)
     }
+
+    /// Prepares `cmd` as a job of an interactive shell. Once Ctrl-Z has stopped it, the shell has
+    /// the terminal back, sets it as its line editor would, and writes the record `stopped`.
+    pub fn as_shell_job(&self, cmd: Command) -> (Pty, Run) {
+        let dir = self.sandbox.records_dir().join("job");
+        let mut script = String::from("PATH=/usr/bin:/bin; stty rows 24 cols 80\n");
+        script += "exec 2>/dev/null\n";
+        script += &run_when_started(cmd, &dir);
+        script += "\nstty -icanon -echo\n";
+        script += &format!(": > '{}/stopped'\nread -r _\n", dir.display());
+        let mut shell = self.sandbox.command("/bin/sh");
+        shell.args(["-ic", &script]);
+        (Pty::spawn(&mut shell), Run { dir })
+    }
 }

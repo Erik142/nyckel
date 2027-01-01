@@ -41,7 +41,7 @@ static REGION_LEN: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS]
 static ECHO_FD: AtomicI32 = AtomicI32::new(-1);
 /// The terminal's `c_lflag` from before they were switched off.
 static ECHO_ORIGINAL: AtomicU64 = AtomicU64::new(0);
-/// PID of the bound requester while a release runs (BR-22 a); 0 when none.
+/// PID of the bound requester while a signal has to end it too (`RequesterWatch`); 0 when none.
 static REQUESTER_PID: AtomicI32 = AtomicI32::new(0);
 /// Its pidfd where the kernel has one; -1 when none.
 static REQUESTER_PIDFD: AtomicI32 = AtomicI32::new(-1);
@@ -195,8 +195,9 @@ impl Drop for EchoWatch {
 }
 
 /// Makes the handler end the bound requester `pid` with SIGTERM before askpass exits, for as
-/// long as the watch lives. Used in the release state only: ssh waits for askpass, and when
-/// askpass dies of a signal without an answer, ssh sends an empty password (C-07) and so
+/// long as the watch lives: during a release, and in a pick run from before the handlers are
+/// installed until nyckel exits or goes on to the normal prompt (BR-80). ssh waits for askpass,
+/// and when askpass dies of a signal without an answer, ssh sends an empty password (C-07) and so
 /// breaks the one-attempt rule (A-04). Residual risk: this is SIGTERM only, with no SIGKILL
 /// escalation as in the abort action (BR-13 f); an ssh process that ignores SIGTERM goes on
 /// with the empty answer.
@@ -364,16 +365,18 @@ extern "C" fn on_signal(signal: libc::c_int) {
     // Nothing refills the buffer: the reading thread is the one running this handler.
     zero_registered_regions();
     record(Step::Zeroed);
-    // Then the watched child (`op read`; `fzf` and `tmux` in `fill`) ends and is reaped, so none
-    // outlives us and ssh never meets it (FR-234, DN-17), and the terminal is put back (FR-312);
-    // only then does R get its SIGTERM.
+    // Then the watched child (`op read`, `fzf` or `tmux`) ends and is reaped, so none outlives us
+    // and ssh never meets it (FR-234, DN-17), and the terminal is put back (FR-312); only then does
+    // R get its SIGTERM.
     if op_child::kill_and_wait() {
         record(Step::OpEnded);
+    }
+    if restore_echo() {
+        record(Step::TerminalRestored);
     }
     if terminate_requester() {
         record(Step::RequesterSignalled);
     }
-    restore_echo();
     write_notice(signal);
     // SAFETY: `_exit` is async-signal-safe and does not run destructors or flush buffers.
     unsafe { libc::_exit(exit_status(signal)) }
@@ -396,7 +399,8 @@ fn passed_to_owner(signal: libc::c_int) -> bool {
 enum Step {
     Zeroed = 1,
     OpEnded = 2,
-    RequesterSignalled = 3,
+    TerminalRestored = 3,
+    RequesterSignalled = 4,
 }
 
 /// Release builds record nothing.
@@ -454,22 +458,28 @@ fn zero_registered_regions() {
     std::sync::atomic::fence(Ordering::SeqCst);
 }
 
-/// Async-signal-safe: `tcgetattr` and `tcsetattr` are plain system calls.
-fn restore_echo() {
+/// Async-signal-safe: `tcgetpgrp`, `getpgrp`, `tcgetattr` and `tcsetattr` are plain system calls.
+/// True when the flags were set.
+fn restore_echo() -> bool {
     let fd = ECHO_FD.load(Ordering::SeqCst);
     if fd < 0 {
-        return;
+        return false;
+    }
+    // Not when the shell has the terminal back, after Ctrl-Z: it has made its own settings then.
+    // SAFETY: both calls take and return integers only.
+    if unsafe { libc::tcgetpgrp(fd) != libc::getpgrp() } {
+        return false;
     }
     // SAFETY: all-zero is a valid `termios`; `tcgetattr` fills it in.
     let mut termios: libc::termios = unsafe { std::mem::zeroed() };
     // SAFETY: `termios` is a valid out-pointer.
     if unsafe { libc::tcgetattr(fd, &mut termios) } != 0 {
-        return;
+        return false;
     }
     let original = ECHO_ORIGINAL.load(Ordering::SeqCst) as libc::tcflag_t;
     termios.c_lflag = (termios.c_lflag & !INPUT_FLAGS) | (original & INPUT_FLAGS);
     // SAFETY: `termios` is a valid in-pointer.
-    unsafe { libc::tcsetattr(fd, libc::TCSANOW, &termios) };
+    unsafe { libc::tcsetattr(fd, libc::TCSANOW, &termios) == 0 }
 }
 
 /// Async-signal-safe: one `write` of a static text to stderr; a failed write is ignored.

@@ -200,8 +200,10 @@ entry = "network/switches"
 ```
 
 nyckel does not know whether the password was right, and it never writes the configuration file. It shows no
-rule for a jump host, while another run uses the terminal, or when no rule would match exactly this user and
-host, for example a host with a zone such as `fe80::1%en0`.
+rule for a jump host, while another run for a host without a rule has [its turn](#several-questions-at-once) at
+the terminal, or when no rule would match exactly this user and host, for example a host with a zone such as
+`fe80::1%en0`. Other programs on the terminal do not count: the rule can appear between the lines of a plain
+`ssh`, of a run with a rule, or of a prompt that was shown after the wait of 60 seconds.
 
 ## One ssh run with an entry that you name
 

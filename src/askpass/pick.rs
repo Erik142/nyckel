@@ -301,13 +301,14 @@ impl Question<'_> {
         let items: Vec<String> = iter::once(TYPE_IT_LINE.to_owned()).chain(entries).collect();
         let failed = |e: io::Error| format!("fzf failed: {e}");
         let terminal = Tty::open().map_err(failed)?;
-        let size = terminal.size().map_err(|_| TOO_SMALL)?;
-        let header = Header::fitting(&due.destination, offer, size).ok_or(TOO_SMALL)?;
         let is_wanted = || turn::parent() == self.asker;
         terminal.discard_typing(&is_wanted).map_err(failed)?;
         if !is_wanted() {
             return Ok(Choice::Ended);
         }
+        // Not before the discard, which lasts as long as the operator types.
+        let size = terminal.size().map_err(|_| TOO_SMALL)?;
+        let header = Header::fitting(&due.destination, offer, size).ok_or(TOO_SMALL)?;
         let _watch = terminal.watch().map_err(failed)?;
         let mut fzf = picker::command(fzf);
         // Not the stderr of ssh, which can be a file (FR-303). A stopped `fzf` would leave ssh and

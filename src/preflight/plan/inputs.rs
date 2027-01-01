@@ -80,9 +80,12 @@ impl Probe for Live {
     }
 }
 
-/// The values of `SSH_ASKPASS_REQUIRE` with which `ssh` uses askpass although it has a terminal.
+/// The values of `SSH_ASKPASS_REQUIRE` with which `ssh` uses askpass although it has a terminal. It
+/// ignores their case.
 fn prefers_askpass(require: Option<&OsStr>) -> bool {
-    require.is_some_and(|value| value == "force" || value == "prefer")
+    require.is_some_and(|value| {
+        value.eq_ignore_ascii_case("force") || value.eq_ignore_ascii_case("prefer")
+    })
 }
 
 #[cfg(test)]
@@ -98,6 +101,10 @@ mod tests {
             (Some("never"), false),
             (Some("prefer"), true),
             (Some("force"), true),
+            (Some("Prefer"), true),
+            (Some("FORCE"), true),
+            (Some("Never"), false),
+            (Some("force "), false),
         ];
         for (value, expected) in rows {
             assert_eq!(

@@ -1822,3 +1822,7 @@ Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T
 - 2027-01-01 T-09 done: gates green on macOS (1392 passed, 0 failed); new tests not run on Linux. Flaky signal/1 s tests fixed (test code only, verified on Linux). Open: flake in a_failure_after_the_choice_aborts; the FR-313 hint for a jump host leads to a delegated prompt (BR-71), decide in T-11/T-12.
 - 2027-01-01 audit fixes (M-1, M-2, L-1, jump hint; spec 3.7) staged; macOS gates green, Linux run of the new behaviour still open.
 - 2027-01-01 T-12 done, gates green (1403 passed, macOS). Open: SC-363 and the NFR-30 bench (owner), Linux run of the audit-fix behaviour, final review.
+- 2027-01-01 final review: qa-verifier CONDITIONAL (46 pass, 0 fail; E2E and SC-363 open at that time), code-reviewer 0 blocker/major, security re-check 0 above low; review fixes done. Open: SC-363 and NFR-30 bench (owner); BR-72 step 6 still lists size before discard (code follows BR-79).
+
+### Metrics
+size: feature | difficulty: D3 | tasks: 12 | review findings: 0 blockers, 0 majors, minors fixed or listed in the PR | tokens: n/a

@@ -1,8 +1,8 @@
-//! The `op read` child in the release state (FR-234, DN-17): its PID is published to the signal
-//! handler, which ends the child after zeroing the buffers and before it signals R (FR-246), so
-//! that no `op` outlives nyckel. `fill` watches its `tmux` and `fzf` children in the same way
-//! (FR-289); there is never more than one child at a time.
-//! Only `op read` is published; the `op --version` child is left to end by itself (A-77).
+//! The child that must not outlive nyckel: `op read` in the release state (FR-234, DN-17), `fzf` in
+//! the picker of a pick run (FR-312), `tmux` and `fzf` in `fill` (FR-289). Its PID is published to
+//! the signal handler, which ends the child after zeroing the buffers and before it signals R
+//! (FR-246). There is never more than one such child at a time.
+//! The `op --version` child is not published; it is left to end by itself (A-77).
 
 use std::io;
 use std::os::unix::process::CommandExt;

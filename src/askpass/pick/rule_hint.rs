@@ -12,8 +12,8 @@ use crate::display::display_one_line;
 use crate::records::RecordStore;
 use crate::tty::Tty;
 
-/// Writes the rule to the terminal. ssh has its answer, so a terminal that cannot be used changes
-/// nothing.
+/// Writes the rule to the terminal. ssh goes on with its answer only when nyckel exits, so this
+/// waits for nothing, and a terminal that cannot be used changes nothing.
 pub fn show_rule(due: &Due, entry: &EntryName, records: &RecordStore) {
     // No rule is used for an `ssh` that another one started, as for a jump host (BR-71).
     if due.requester.pid != due.requester.wrapper {

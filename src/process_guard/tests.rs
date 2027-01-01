@@ -28,10 +28,10 @@ fn in_child(child: impl FnOnce()) -> ChildResult {
     let pid = unsafe { libc::fork() };
     assert!(pid >= 0, "fork failed");
     if pid == 0 {
-        // SAFETY: valid descriptors from `pipe`. An own group lets the watchdog end the child
-        // together with the processes it forks.
+        // SAFETY: valid descriptors from `pipe`. An own session has an own group, which lets the
+        // watchdog end the child together with the processes it forks.
         unsafe {
-            libc::setpgid(0, 0);
+            libc::setsid();
             libc::dup2(writer.as_raw_fd(), libc::STDERR_FILENO);
             libc::close(reader.as_raw_fd());
         }
@@ -164,6 +164,17 @@ fn sigint_uses_the_configured_status_and_other_signals_do_not() {
     assert_eq!(exited_with(&sigterm), Some(143));
 }
 
+/// Gives this process, a forked child, `terminal` as its controlling terminal, with its group in
+/// the foreground. Async-signal-safe.
+fn take_terminal(terminal: libc::c_int) {
+    // SAFETY: TIOCSCTTY takes an integer; `_exit` is async-signal-safe.
+    unsafe {
+        if libc::ioctl(terminal, libc::TIOCSCTTY as _, 0) != 0 {
+            libc::_exit(6);
+        }
+    }
+}
+
 #[test]
 fn signal_restores_a_changed_echo_state() {
     let (mut master, mut slave) = (0, 0);
@@ -179,6 +190,7 @@ fn signal_restores_a_changed_echo_state() {
     };
     assert_eq!(rc, 0);
     let result = in_child(|| {
+        take_terminal(slave);
         // SAFETY: all-zero is a valid termios; slave is an open terminal.
         let mut termios: libc::termios = unsafe { std::mem::zeroed() };
         unsafe { libc::tcgetattr(slave, &mut termios) };

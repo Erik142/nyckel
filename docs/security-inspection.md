@@ -90,7 +90,7 @@ The only files nyckel creates:
 |---|---|---|
 | release record | boot ID, LF, entry name, LF; mode 0600, 256 bytes at most | `records.rs:127-156` (`RecordStore::create`) |
 | record directory | mode 0700 | `records.rs:179-197` (`ensure_dir`, `create_dir`) |
-| lock file of a pick run, `tty-<session ID>.lock` in the record directory | empty; mode 0600, opened with `O_NOFOLLOW`; nyckel does not delete it | `RecordStore::open_lock_file` (`records.rs:177`), called from `askpass/turn.rs:75` (`lock_file`) |
+| lock file of a pick run, `tty-<session ID>.lock` in the record directory | empty; mode 0600, opened with `O_NOFOLLOW`; nyckel does not delete it, so one is left for each session (see "FR-292 to FR-318" below) | `RecordStore::open_lock_file` (`records.rs:177`), called from `askpass/turn.rs:75` (`lock_file`) |
 | fake backend state file | the test secret store; exists only with the `test-backend` feature | `backend/fake.rs:48-99` (`StateLock`, `load`, `save`), selected at `backend/mod.rs:214-220` (`open_service`) |
 
 No temporary file, log file, history or cache is written. Core dumps, the one remaining way a
@@ -192,14 +192,18 @@ verified by unit tests of the signal path plus this reading:
    3.1, FR-246): atomics and volatile stores to zero every registered buffer (`:392-406`);
    `op_child::kill_and_wait` (`process_guard/op_child.rs:91-110`, v0.3: ends a running `op read` child,
    see "DN-10, DN-17, FR-233, FR-234" below; it does nothing when no child is published);
-   `terminate_requester` (`:230-256`), which reads `REQUESTER_PID`, calls `getppid`, and, when the
+   `restore_echo`, `tcgetattr`/`tcsetattr` to restore ECHO and ICANON (FR-71, FR-304), only while
+   `tcgetpgrp` names the group of nyckel, so that the settings of a shell that has the terminal back
+   stay; `terminate_requester`, which reads `REQUESTER_PID`, calls `getppid`, and, when the
    parent is the requester, sends SIGTERM with `syscall(SYS_pidfd_send_signal)` (Linux, when a pidfd
-   is held) or `kill`; `tcgetattr`/`tcsetattr` to restore ECHO (`:409-424`, FR-71), one `write` of a
+   is held) or `kill`; one `write` of a
    fixed notice (`:427-436`), then `_exit(128+n)` (`:341`, `:383-389`, FR-72). It writes nothing
    to stdout. Security review (v0.2): async-signal-safe and approved; `getppid`, `kill` and
    `pidfd_send_signal` are plain system calls and every other step is an atomic or volatile store
    or a direct `write`. The v0.2 approval covers the steps other than `kill_and_wait`, which is
-   reviewed in the v0.3 section; revision 3.1 only moved the zeroing to the front. Residuals: the window between `getppid` and `kill` in which the requester
+   reviewed in the v0.3 section; revision 3.1 only moved the zeroing to the front. Revision 3.6
+   moved `restore_echo` before `terminate_requester` and added the check of the foreground group
+   (`tcgetpgrp` and `getpgrp`, both on the POSIX async-signal-safe list). Residuals: the window between `getppid` and `kill` in which the requester
    can exit and its PID be reused (A-16; a held pidfd on Linux narrows it, `kill` on macOS does not);
    SIGTERM only, with no SIGKILL escalation; and `getppid` returns 0 across a PID namespace
    boundary, where the requester is not signalled at all (fail safe).
@@ -388,16 +392,18 @@ Result: pass.
    someone else: it would not be our child, `waitpid` fails) is never signalled; `kill(pid, SIGKILL)` to the
    `op` process only (`:99`, A-78); then `waitpid` + `nanosleep(10 ms)` for at most 2000 ms (`REAP_WAIT`,
    `process_guard/reap.rs:7`; `:101-108`).
-3. `terminate_requester` (`process_guard.rs:230-256`): SIGTERM to R, only while `getppid() == R`.
-4. `restore_echo` (`:409-424`).
+3. `restore_echo`: ECHO and ICANON as they were before nyckel changed them, only while
+   `tcgetpgrp(fd) == getpgrp()`. Before step 4 since revision 3.6 (FR-312), because R goes on at once.
+4. `terminate_requester`: SIGTERM to R, only while `getppid() == R`.
 5. `write_notice` (`:427-436`), one `write` of a fixed text.
 6. `_exit(128 + n)` (SIGINT: the configured status, `exit_status`, `:383-389`).
 
-Test builds only: `record` (`:365-381`; a no-op in other builds, `:355`) logs steps 1 to 3 into a page
+Test builds only: `record` (`:365-381`; a no-op in other builds, `:355`) logs steps 1 to 4 into a page
 that a test shares (`STEP_LOG`); production code never sets it.
 
 Async-signal-safety: the calls are `waitpid`, `kill`, `clock_gettime` (`op_child.rs:125`),
-`nanosleep`, `getppid`, `pidfd_send_signal` via `syscall`, `tcgetattr`, `tcsetattr`, `write` and `_exit`;
+`nanosleep`, `getppid`, `pidfd_send_signal` via `syscall`, `tcgetpgrp`, `getpgrp`, `tcgetattr`, `tcsetattr`,
+`write` and `_exit`;
 all are on the POSIX async-signal-safe list or plain system calls. The rest is atomic loads and
 volatile stores. No allocation, no lock, no `std` I/O. The arithmetic is on small values
 (`monotonic_ms`, `op_child.rs:119-132`; `128 + signal`, `process_guard.rs:387`). The state is
@@ -413,7 +419,8 @@ SIGTERM to R and the exit by up to 2000 ms, but no longer the zeroing.
 
 Tests: `process_guard/tests.rs` (`the_handler_zeroes_the_buffer_before_it_ends_the_op_child`, SC-206;
 `the_handler_zeroes_the_buffer_before_it_signals_the_requester`, SC-212: step log zero, SIGKILL to `op`,
-SIGTERM to R, and `op` already reaped when R gets SIGTERM), `tests/op_read_signals.rs` (SIGHUP, SIGINT,
+SIGTERM to R, and `op` already reaped when R gets SIGTERM;
+`the_handler_restores_the_terminal_before_it_signals_the_requester`), `tests/op_read_signals.rs` (SIGHUP, SIGINT,
 SIGQUIT, SIGTERM; `op_is_gone_before_the_sigterm_reaches_ssh`, `:182`), `process_guard/op_child/tests.rs`
 (`a_running_child_is_killed_and_reaped`, `:13`; `a_child_that_was_already_reaped_is_not_signalled`, `:27`).
 
@@ -661,7 +668,7 @@ prints and not proof of the machine.
 
 **Wrapper.** `Run::pick` (`preflight/plan.rs:119`) makes the run a pick run only if `picker_off`
 (`preflight/plan/inputs.rs:66`) finds that `/dev/tty` opens and that no `SSH_ASKPASS_REQUIRE` of `force` or
-`prefer` names another program. `exec_plan` (`wrapper.rs:168`) then sets `NYCKEL_ENTRY=?`, removes
+`prefer`, in any case as for `ssh`, names another program. `exec_plan` (`wrapper.rs:168`) then sets `NYCKEL_ENTRY=?`, removes
 `NYCKEL_BINDING` and adds no argument. The wrapper does not access the backend and does not look for `fzf`.
 
 **Askpass order** (`askpass/pick.rs`). `askpass::run` takes this way for `NYCKEL_ENTRY=?` only.
@@ -676,9 +683,11 @@ prints and not proof of the machine.
    config file, read again. A rule that matches now leads to the normal prompt with a reason; the rule is not
    used.
 4. `route` (`:194`): hardening and signal handlers, with the requester watched first, so that a signal ends
-   `ssh` too.
+   `ssh` too. Residual: a signal to nyckel alone during steps 1 to 3, mostly the time of `ssh -G`, ends nyckel
+   before that; `ssh` is not signalled and sends an empty password (C-07). No secret is in memory and the
+   terminal is unchanged then. Runs with a rule have the same gap (A-41).
 5. `choose` (`:267`): `fzf` and the entry list, the turn at the terminal, the picker.
-6. `release` (`:328`): the requester is still the parent with the same start time, then `release_to_bound`:
+6. `release` (`:329`): the requester is still the parent with the same start time, then `release_to_bound`:
    release record, backend read, one write, as for a rule.
 
 **Text on the screen.** The prompt text is not passed to `fzf`. The host and user pass through `ascii_form`
@@ -703,11 +712,14 @@ the field is empty.
 
 **One picker per terminal.** `askpass/turn.rs`: `flock` on the lock file of the session, polled for at most
 60 s, and only while the requester is still the parent. After the limit a prompt appears without the lock.
-The lock covers pick runs only.
+The lock covers pick runs only. Residual: the empty `tty-<session ID>.lock` files accumulate, one for each
+session with a pick run, until the system clears the directory. nyckel does not delete them, because another
+process may wait for the lock.
 
 **Signals and terminal.** `fzf` is started with `spawn_watched_on_terminal`: the handler and the end of `ssh`
 send it SIGTERM, then SIGKILL, and repair the terminal if it did not exit by itself
-(`process_guard/op_child.rs`, `process_guard/terminal.rs`).
+(`process_guard/op_child.rs`, `process_guard/terminal.rs`). A signal while typed input is discarded restores
+ECHO and ICANON (`restore_echo`), but not on a terminal that the shell has taken back after Ctrl-Z.
 
 **Rule hint.** `rule_hint.rs`: written to `/dev/tty` after a release to the wrapper's own `ssh`, only when user
 and hostname have a fixed safe character set and the rule would match exactly this destination, and only if
@@ -717,8 +729,8 @@ the lock is free at once. nyckel does not write the config file.
 `/tmp/nyckel-<uid>`, which another local user can create first. `check_dir` (`records.rs:215`) refuses it,
 and `judge` aborts: fails closed, a denial of service. The same holds for runs with a rule.
 
-**Tests:** `tests/pick_wrapper.rs`, `tests/pick_prompt.rs`, `tests/pick_lock.rs`, `tests/canary_sweep.rs`
-(SC-356).
+**Tests:** `tests/pick_wrapper.rs`, `tests/pick_prompt.rs`, `tests/pick_lock.rs`, `tests/pick_typing.rs`,
+`tests/pick_routes.rs`, `tests/canary_sweep.rs` (SC-356).
 
 Result: pass by design for the points above; the typed-input window and the missing host check are accepted
 limits. The manual check with the real stores (SC-363) is open.
