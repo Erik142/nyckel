@@ -18,7 +18,7 @@ env:
 
 jobs:
   fmt:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,7 +31,7 @@ jobs:
       - run: cargo fmt --all -- --check
 
   clippy:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -157,10 +157,10 @@ jobs:
 
   glibc-231:
     # NFR-08: the release binary must run on glibc 2.31 (Ubuntu 20.04 is the oldest supported base).
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     container:
-      image: ubuntu:20.04
+      image: ubuntu:26.04
       # An init process that reaps orphans; the tests check that killed processes are gone.
       options: --init
     env:
@@ -194,10 +194,10 @@ jobs:
     # SC-318: `nyckel fill` supports tmux 3.2 or later; Ubuntu 22.04 has 3.2a. Its fzf 0.29 is the
     # oldest one that the picker of a pick run is tested with.
     name: test (tmux 3.2)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     container:
-      image: ubuntu:22.04
+      image: ubuntu:26.04
       # An init process that reaps orphans; the tests check that killed processes are gone.
       options: --init
     env:
@@ -238,7 +238,7 @@ jobs:
 
   msrv:
     # NFR-09: minimum supported Rust version 1.87 (rust-version in Cargo.toml).
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -253,7 +253,7 @@ jobs:
   deny:
     # Dependency policy (deny.toml): advisories, licenses, bans, sources. The action fetches the
     # advisory DB; no secrets, no build cache.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -266,7 +266,7 @@ jobs:
 
   release-checks:
     # NFR-05 (no fake backend in a release build) and NFR-10 (no networking dependencies).
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

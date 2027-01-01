@@ -43,7 +43,7 @@ jobs:
     uses: ./.github/workflows/nightly.yml
 
   version:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -153,7 +153,7 @@ jobs:
   release:
     needs: [version, build]
     if: "!cancelled() && needs.build.result == 'success' && needs.version.outputs.release == 'true'"
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: write # tag and GitHub release
@@ -181,7 +181,7 @@ jobs:
   gate:
     if: always()
     needs: [version, ci, e2e, native, openssh-8-4, build, release]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - name: every job succeeded
