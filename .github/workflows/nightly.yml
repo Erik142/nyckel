@@ -3,7 +3,8 @@ name: nightly
 # Nightly, pre-release and on-demand (NFR-14): build OpenSSH 8.4p1 from source (spike S3 decision:
 # static OpenSSL 1.1.1w, see docs/decisions/openssh-84-build.md), run SC-78..SC-85, SC-142,
 # SC-143, SC-154, SC-155, SC-175 (real `ssh -G` address output, C-21) and SC-176 (pass-through)
-# with it, and SC-85 (prompt fixture recording) with the distribution's client too.
+# and SC-357..SC-362 (pick runs) with it, and SC-85 (prompt fixture recording) with the
+# distribution's client too.
 # build.yml calls this workflow before it tags a release. No secrets are used.
 
 on:
@@ -51,7 +52,7 @@ jobs:
       # NYCKEL_E2E_CLIENT=openssh-8.4p1|distro declares which client is first on PATH (the
       # test checks `ssh -V`); NYCKEL_E2E_RECORD_DIR is where SC-85 writes prompt fixtures.
       # The 8.4p1 client is found first on PATH via E2E_OPENSSH84_BIN.
-      - name: SC-78..SC-85, SC-142, SC-143, SC-154, SC-155, SC-175, SC-176 with OpenSSH 8.4p1
+      - name: SC-78..SC-85, SC-142, SC-143, SC-154, SC-155, SC-175, SC-176, SC-357..SC-362 with OpenSSH 8.4p1
         env:
           NYCKEL_E2E: "1"
           NYCKEL_E2E_CLIENT: openssh-8.4p1
