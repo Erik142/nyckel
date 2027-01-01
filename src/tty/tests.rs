@@ -68,6 +68,70 @@ fn the_size_is_that_of_the_terminal() {
     assert!(no_terminal.size().is_err());
 }
 
+/// The flags of the terminal, and whether it holds input that nothing has read.
+fn state(pair: &Pair) -> (InputFlags, bool) {
+    let flags = get_attributes(pair.tty.file.as_raw_fd()).unwrap().c_lflag;
+    let flags = InputFlags {
+        canonical: flags & libc::ICANON != 0,
+        echo: flags & libc::ECHO != 0,
+    };
+    (flags, pair.tty.has_typed_input().unwrap())
+}
+
+const AS_BEFORE: InputFlags = InputFlags {
+    canonical: true,
+    echo: true,
+};
+
+// FR-304
+#[test]
+fn nothing_typed_is_no_reason_to_wait() {
+    let pair = pair();
+    let started_at = Instant::now();
+
+    pair.tty.discard_typing(&|| true).expect("discard");
+
+    assert!(started_at.elapsed() < QUIET_TIME);
+    assert_eq!(state(&pair), (AS_BEFORE, false));
+}
+
+// FR-304: an incomplete line counts, and the keys that follow within the quiet time go with it
+#[test]
+fn a_word_that_is_being_typed_is_discarded_to_its_end() {
+    let mut pair = pair();
+    pair.type_ahead(b"s");
+    let mut typing = pair.master.try_clone().expect("dup");
+    let typist = std::thread::spawn(move || {
+        for key in [b"e", b"c", b"r", b"e", b"t", b"\n"] {
+            sleep(Duration::from_millis(150));
+            typing.write_all(key).expect("type");
+        }
+        Instant::now()
+    });
+
+    pair.tty.discard_typing(&|| true).expect("discard");
+
+    let last_key = typist.join().expect("typist");
+    assert!(last_key.elapsed() >= QUIET_TIME - POLL_STEP);
+    assert_eq!(state(&pair), (AS_BEFORE, false));
+    let echoed = String::from_utf8_lossy(&pair.echoed()).into_owned();
+    assert!(!echoed.contains('t'), "{echoed:?}");
+}
+
+#[test]
+fn discarding_ends_when_it_is_no_longer_wanted() {
+    let mut pair = pair();
+    pair.type_ahead(b"s");
+    let started_at = Instant::now();
+    let rounds = std::cell::Cell::new(0);
+
+    let is_wanted = || rounds.replace(rounds.get() + 1) < 3;
+    pair.tty.discard_typing(&is_wanted).expect("discard");
+
+    assert!(started_at.elapsed() < QUIET_TIME);
+    assert_eq!(state(&pair), (AS_BEFORE, false));
+}
+
 #[test]
 fn echo_on_shows_the_typed_answer() {
     let mut pair = pair();

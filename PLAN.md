@@ -1739,7 +1739,7 @@ Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T
 - Verification: `cargo test --locked --features test-backend --test pick_prompt --test canary_sweep --test prompt_routing --test release_binding`; `cargo test --locked --features test-backend --bin nyckel binding`; G
 - Gate: host
 
-#### T-10 — End to end with real OpenSSH, CI and latency          [ ] todo
+#### T-10 — End to end with real OpenSSH, CI and latency          [x] done (CONDITIONAL: CI not run)
 - Type: slice
 - Requirements: FR-299, FR-305, FR-309, NFR-19, NFR-30, NFR-31, D-3, E-113
 - Agent: implementer    Priority: P0    Size: M    Parallel group: G2
@@ -1749,16 +1749,16 @@ Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T
 - Context: tests run nyckel on a pty with a stand-in `fzf`. A new server (port 2204) needs public-key authentication for a passphrase key (SC-359, SC-362) and a second question `Verification code: ` (small PAM module or equivalent); add it to `run.sh`, `entrypoint.sh`, `probe.sh`. In `ci.yml` the `tmux-32` job also runs `--test 'pick_*'`. Product defects go back to `implementer` with their own `src` scope.
 - SC: SC-357, SC-358, SC-359, SC-360, SC-361, SC-362
 - Acceptance criteria:
-  - [ ] `ssh` and `scp -S nyckel` log one accepted and no failed password; a wrong choice gives exactly one failed attempt on both servers
-  - [ ] Host key, passphrase and verification code are answered on the terminal without a picker; three tries remain after Esc
-  - [ ] `-J` logs one accepted password on each server; key login and `BatchMode=yes` never start `fzf`
-  - [ ] Passes with the distribution client; `nightly.yml` covers 8.4p1 (report as not run until CI has run)
-  - [ ] `scripts/bench.sh` measures NFR-30 (100 entries, 50 runs); the owner runs it, not the agent
-  - [ ] Actions stay pinned by SHA, `permissions` unchanged
+  - [x] `ssh` and `scp -S nyckel` log one accepted and no failed password; a wrong choice gives exactly one failed attempt on both servers
+  - [x] Host key, passphrase and verification code are answered on the terminal without a picker; three tries remain after Esc
+  - [x] `-J` logs one accepted password on each server; key login and `BatchMode=yes` never start `fzf`
+  - [x] Passes with the distribution client; `nightly.yml` covers 8.4p1 (report as not run until CI has run)
+  - [x] `scripts/bench.sh` measures NFR-30 (100 entries, 50 runs); the owner runs it, not the agent
+  - [x] Actions stay pinned by SHA, `permissions` unchanged
 - Verification: Gate E2E; `bash -n scripts/bench.sh`; `actionlint`; G
 - Gate: host (+ Docker), CI
 
-#### T-11 — Security audit of the whole diff          [ ] todo
+#### T-11 — Security audit of the whole diff          [x] done (audit: 0 critical, 0 high; 2 medium, 1 low being fixed)
 - Type: security
 - Requirements: FR-301, FR-304, FR-308, FR-309, FR-316, BR-71, BR-72, BR-73, BR-80
 - Agent: security-auditor    Priority: P0    Size: S    Parallel group: G2
@@ -1820,3 +1820,4 @@ Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T
 - 2026-12-31: T-07 done, gates green (1364 tests, macOS; pick tests also on ubuntu:22.04 per implementer). FR-304 pulled forward from T-08. ci.yml tmux-32 job does not run pick_* yet (T-10).
 - 2026-12-31: T-08 done, gates green. Open: two T-07 signal tests flaky on Linux under load; one unexplained 2.24 s run of the_picker_ends_when_ssh_ends (limit 1 s).
 - 2027-01-01 T-09 done: gates green on macOS (1392 passed, 0 failed); new tests not run on Linux. Flaky signal/1 s tests fixed (test code only, verified on Linux). Open: flake in a_failure_after_the_choice_aborts; the FR-313 hint for a jump host leads to a delegated prompt (BR-71), decide in T-11/T-12.
+- 2027-01-01 audit fixes (M-1, M-2, L-1, jump hint; spec 3.7) staged; macOS gates green, Linux run of the new behaviour still open.

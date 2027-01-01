@@ -1,7 +1,7 @@
 ## Feature: Pick an entry for a host without a rule, and remove `default`
 status:            approved
 priority:          must
-version:           3.6
+version:           3.7
 
 Revision 3.6 of `REQS.md`. BR, FR, E, SC, A and C terms not defined here are those of `REQS.md` and `reqs/fill.md`. "Pick run" is a mapping-mode run that meets BR-69. R is the `ssh` process that asks. "Picker" is the `fzf` list of `nyckel fill`. "Destination" is the user and the hostname that `ssh -G` prints. "Normal prompt" is the terminal branch of delegation, whatever `SSH_ASKPASS` says: nyckel shows the prompt of `ssh` on `/dev/tty` in display form, reads one line and gives it to `ssh` (FR-27, FR-28, FR-53, FR-68, FR-73; E-22, E-23, E-46).
 
@@ -48,7 +48,7 @@ Password prompt in a pick run
 - FR-301 [Must]: The picker shall not show any part of the prompt text.
 - FR-302 [Must]: The picker shall offer the entries of BR-59, shown and chosen as FR-276, FR-278 to FR-281 and FR-291 say.
 - FR-303 [Must]: nyckel shall draw the picker on `/dev/tty` also when its stderr is not a terminal.
-- FR-304 [Must]: nyckel shall discard terminal input that was typed before the picker opened.
+- FR-304 [Must]: nyckel shall discard terminal input that was typed before the picker opened. If such input is pending, it shall go on discarding until no key has arrived for 500 ms, and only then open the picker. With nothing pending it adds no delay. Every way out, a signal included, restores the terminal.
 - FR-305 [Must]: When the operator has chosen an entry, nyckel shall release its secret once, by steps 4 and 5 of BR-24 and FR-21.
 - FR-306 [Must]: If the operator leaves the picker or chooses its first line (FR-315), then nyckel shall show the normal prompt without a release record and without a backend read.
 - FR-307 [Must]: If the picker cannot be shown (E-111), then nyckel shall write the line of BR-75 and show the normal prompt.
@@ -57,7 +57,7 @@ Password prompt in a pick run
 - FR-310 [Must]: While a pick run uses a terminal for a picker or a prompt, every other pick run on that terminal shall wait before it uses it, for at most 60 s (BR-73).
 - FR-311 [Must]: If R ends while nyckel waits for the lock or shows the picker, then nyckel shall end the picker and exit 1 within 1 s, without a backend read.
 - FR-312 [Must]: If a handled signal (BR-20) arrives while nyckel waits for the lock for a picker or shows the picker, then nyckel shall end `fzf`, restore the terminal, send SIGTERM to R and exit with 128 + signal number (BR-80).
-- FR-313 [Could]: After a release in a pick run, nyckel shall write the rule of BR-76 to `/dev/tty`.
+- FR-313 [Could]: After a release in a pick run to the `ssh` that is the wrapper's own process, nyckel shall write the rule of BR-76 to `/dev/tty`. An `ssh` below it, as for a jump host, gets no rule. The rule is not written while another pick run uses the terminal (FR-310), and nyckel does not wait for that.
 - FR-315 [Must]: The picker shall have `(type the password yourself)` as its first line, preselected when the picker opens.
 - FR-316 [Must]: The picker shall show the hostname and the user in the form of BR-78.
 - FR-317 [Must]: If the terminal is too small for the lines of FR-300 (BR-79), then nyckel shall not offer the picker (E-111).
@@ -118,7 +118,7 @@ BR-75: `nyckel: no picker: <reason>; prompt delegated`, one line on stderr in di
 | `fzf` missing, or it ends with a status other than 0, 1 and 130 | `fzf not found in PATH`, `fzf failed: <status>` |
 | Nothing to offer; store not listable and no reference | `no entries to choose from`; the backend text |
 
-BR-76: the text is `nyckel: if this password was right, this rule in <path> skips the picker:`, then `[[host]]`, `match = "<user>@<hostname>"` and `entry = "<entry>"` on a line each. It is written only if user and hostname consist of `A-Z a-z 0-9 . _ - + : @`, so that the rule matches exactly this destination.
+BR-76: after the release, nyckel makes one attempt, without waiting, to take the lock of BR-73, and holds it while it writes; if the lock is taken, nothing is written. The text is `nyckel: if this password was right, this rule in <path> skips the picker:`, then `[[host]]`, `match = "<user>@<hostname>"` and `entry = "<entry>"` on a line each. It is written only if user and hostname consist of `A-Z a-z 0-9 . _ - + : @`, so that the rule matches exactly this destination.
 
 BR-77: abort lines of a pick run (BR-13 a) name the chosen entry. Before a choice, and for FR-308 and E-118, the part `(entry '<entry>')` is left out.
 
@@ -133,7 +133,7 @@ BR-80: signals in a pick run.
 | waits for the lock for a picker, shows the picker, releases | a | 130 | 128 + n (FR-72) | yes (FR-94) |
 | waits for the lock for a prompt of another kind, shows any prompt on the terminal | c | 1 (FR-90) | 128 + n (FR-119) | no |
 
-Both write the line of BR-20 c. When the picker was left, state a ends and state c begins. State c begins before the wait for the lock.
+Both write the line of BR-20 c. In state a a signal reaches R from the moment the handlers are installed until nyckel ends, without a gap. When the picker was left, state a ends and state c begins. State c begins before the wait for the lock.
 
 ### Inputs and outputs
 
@@ -200,6 +200,9 @@ Password prompt (`tests/pick_prompt.rs`)
 - SC-349 `failed_hardening_or_handlers_abort_before_the_picker` (E-115): unit test with injected steps, as SC-315: for an R without a release record and for one with, Then abort with the reason of E-42 or E-45, and no picker.
 - SC-350 `a_signal_in_the_picker_ends_ssh_too` (FR-312, E-116): For SIGINT, SIGTERM and SIGHUP, while waiting for the lock and in the picker: Then R gets SIGTERM and no answer, `fzf` has ended, echo is on, the status is 128 + signal number, and there is no read.
 - SC-351 `the_picker_ends_when_ssh_ends` (FR-311, E-117): Given R is killed while the picker is open, and in turn while nyckel waits, Then nyckel and `fzf` have ended within 1 s, and there is no read.
+- SC-375 `keys_typed_while_the_picker_opens_choose_nothing` (FR-304): Given the real `fzf` in tmux, When a word and Enter are typed with pauses under 500 ms that begin before the picker opens, Then the query is empty, there is no read and no release record.
+- SC-376 `no_rule_is_written_over_another_picker` (FR-310, FR-313): Given two pick runs on one terminal and a read of the first that blocks until the second picker is open, When the read ends, Then no rule is written.
+- SC-377 `a_jump_host_gets_no_rule` (FR-313): Given `-J jump target` with a choice for both, Then the rule is written once, for the target.
 - SC-352 `the_rule_after_a_choice_matches_the_host` (FR-313, BR-76): When the rule from the terminal is added to the config file, Then `explain` for the same arguments names it. Given the hostname `fe80::1%en0`, Then no rule is written. The config file is unchanged in both.
 - SC-365 `a_stray_enter_never_releases` (FR-315, FR-306): Given the real `fzf` and one store entry, Rows: Enter once in the picker; Enter twice in quick succession; Enter twice in the first of two queued pickers, then Enter in the second. Then there is no read and no release record for any `ssh`. When Up and Enter are pressed, Then the entry is released.
 - SC-366 `hidden_characters_in_the_destination_are_visible` (FR-316, BR-78): Given U+0085, U+202E, U+200B, U+3164 and the Cyrillic U+0430 in the hostname and in the user, Then the picker input shows each as `\u{...}` and holds none of them.
@@ -242,7 +245,7 @@ Manual and inspection
 | Requirement | Method |
 |---|---|
 | FR-292 to FR-298 | test: SC-325 to SC-335 |
-| FR-299 to FR-309, FR-311 to FR-313, FR-315 to FR-317 | test: SC-336 to SC-352, SC-356 to SC-362, SC-365 to SC-369, SC-372 to SC-374; demonstration: SC-363 |
+| FR-299 to FR-309, FR-311 to FR-313, FR-315 to FR-317 | test: SC-336 to SC-352, SC-356 to SC-362, SC-365 to SC-369, SC-372 to SC-377; demonstration: SC-363 |
 | FR-310, FR-318 | test: SC-353 to SC-355, SC-370, SC-371; demonstration: SC-363 |
 | FR-314 | inspection: SC-364 |
 | NFR-30 | analysis (`scripts/bench.sh`) |

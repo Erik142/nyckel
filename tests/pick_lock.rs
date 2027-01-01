@@ -8,10 +8,10 @@ mod pick_support;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use common::Sandbox;
 use common::pty::{WAIT, poll_until};
+use common::{CANARY, Sandbox};
 use pick_support::together::{Run, exists, signal};
-use pick_support::{PASSWORD_PROMPT, Pick, PickWorld, wait_for_count};
+use pick_support::{OTHER_SECRET, PASSWORD_PROMPT, Pick, PickWorld, wait_for_count};
 
 const HOST_KEY_PROMPT: &str = "Are you sure you want to continue connecting (yes/no)? ";
 const LOCK_LIMIT: &str = "NYCKEL_TEST_LOCK_TIMEOUT_MS";
@@ -95,6 +95,34 @@ fn another_question_waits_for_the_open_picker() {
         assert_eq!(runs[1].stderr(), [""; 0]);
         assert_eq!(world.picker_starts(), 1);
     }
+}
+
+// SC-376
+#[test]
+fn no_rule_is_written_over_another_picker() {
+    let world = PickWorld::with_open_pickers(Sandbox::new());
+    let store = world.sandbox.fake_store();
+    let entries = store.configure().entry("other", OTHER_SECRET);
+    entries.fault("read", "router", "block").save();
+    world.plan(&[Pick::Entry("router"), Pick::Entry("other")]);
+    let commands = ["h1", "h2"].map(|host| run_for(&world, host, PASSWORD_PROMPT));
+    let (pty, runs) = world.on_one_terminal(commands.into());
+    runs[0].start();
+    world.open_picker(1);
+    world.start_queued(&runs[1]);
+    world.end_picker(1);
+    world.open_picker(2);
+
+    store.release_read();
+    assert_answered(&runs[0], CANARY);
+
+    // The second run has the terminal for itself, so its rule is there, and it comes last.
+    world.end_picker(2);
+    assert_answered(&runs[1], OTHER_SECRET);
+    wait_for_count(&pty, "entry = \"other\"", 1);
+    let output = pty.output();
+    assert_eq!(output.matches("skips the picker").count(), 1, "{output:?}");
+    assert!(output.contains("match = \"admin@h2\""), "{output:?}");
 }
 
 // SC-355

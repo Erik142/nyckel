@@ -10,6 +10,7 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::iter;
+use std::mem;
 use std::path::{Path, PathBuf};
 
 use super::delegation::{delegate_prompt, logged_exit, write_notice};
@@ -29,7 +30,7 @@ use crate::destination::Destination;
 use crate::display::text_one_line;
 use crate::error::{Failure, code};
 use crate::picker::{self, Choice, Header, Offer};
-use crate::process_guard::{self, SignalGuard};
+use crate::process_guard::{self, RequesterWatch, SignalGuard};
 use crate::procinfo;
 use crate::records::RecordLookup;
 use crate::tty::Tty;
@@ -68,12 +69,20 @@ enum Decision {
     Pick(Due),
 }
 
+/// What a signal does from step 4 of BR-72 on: it ends nyckel, and the requester too, which would
+/// send an empty password (C-07).
+struct OnSignal {
+    /// `None` when they could not be installed.
+    _handlers: Option<SignalGuard>,
+    requester: RequesterWatch,
+}
+
 /// Where the prompt goes once hardening and the signal handlers are judged (BR-72 step 4).
 enum Route {
     /// With the handlers, unless the program of `SSH_ASKPASS` gets the prompt.
     Prompt(Option<String>, Option<SignalGuard>),
-    Abort(Requester, String),
-    Pick(Due, Option<SignalGuard>),
+    Abort(Requester, String, OnSignal),
+    Pick(Due, OnSignal),
     /// Exit 1 before anything is asked, and without the line of BR-75 (E-44, E-46).
     Fail(Failure),
 }
@@ -183,25 +192,40 @@ impl Question<'_> {
     /// Step 4 of BR-72: a failure of `hardening` or `install` means exit 1 on the way to a prompt,
     /// and else an abort, also in place of the abort of step 1.
     fn route(&self, decision: Decision, hardening: io::Result<()>, install: Install<'_>) -> Route {
-        let sigint_status = match &decision {
-            // The program of SSH_ASKPASS runs without the handlers.
-            Decision::Prompt(_) if usable_original(self.request.orig_askpass).is_some() => None,
-            Decision::Prompt(_) => Some(code::FAILURE),
-            Decision::Abort(..) | Decision::Pick(_) => Some(process_guard::SIGINT_STATUS),
-        };
-        let handlers = hardening.map_err(|e| hardening_failure(&e)).and_then(|()| {
+        let set_up = |sigint_status: Option<u8>| {
+            hardening.map_err(|e| hardening_failure(&e))?;
             let guard = sigint_status.map(install).transpose();
             guard.map_err(|e| process_guard::install_failure(&e))
-        });
-        match (decision, handlers) {
-            (Decision::Prompt(reason), Ok(handlers)) => Route::Prompt(reason, handlers),
-            (Decision::Prompt(_), Err(failure)) => Route::Fail(Failure::general(failure)),
-            (Decision::Pick(due), Ok(handlers)) => Route::Pick(due, handlers),
-            (Decision::Abort(requester, reason), Ok(_)) => Route::Abort(requester, reason),
-            (
-                Decision::Abort(requester, _) | Decision::Pick(Due { requester, .. }),
-                Err(failure),
-            ) => Route::Abort(requester, failure),
+        };
+        // The watch is first: a signal that finds the handlers finds the requester too (BR-80).
+        let watch = |r: &Requester| process_guard::watch_requester(r.pid, r.raw_pidfd());
+        let on_signal = |_handlers, requester| OnSignal {
+            _handlers,
+            requester,
+        };
+        match decision {
+            Decision::Prompt(reason) => {
+                // The program of SSH_ASKPASS runs without the handlers.
+                let on_terminal = usable_original(self.request.orig_askpass).is_none();
+                match set_up(on_terminal.then_some(code::FAILURE)) {
+                    Ok(handlers) => Route::Prompt(reason, handlers),
+                    Err(failure) => Route::Fail(Failure::general(failure)),
+                }
+            }
+            Decision::Abort(requester, reason) => {
+                let watch = watch(&requester);
+                match set_up(Some(process_guard::SIGINT_STATUS)) {
+                    Ok(handlers) => Route::Abort(requester, reason, on_signal(handlers, watch)),
+                    Err(failure) => Route::Abort(requester, failure, on_signal(None, watch)),
+                }
+            }
+            Decision::Pick(due) => {
+                let watch = watch(&due.requester);
+                match set_up(Some(process_guard::SIGINT_STATUS)) {
+                    Ok(handlers) => Route::Pick(due, on_signal(handlers, watch)),
+                    Err(failure) => Route::Abort(due.requester, failure, on_signal(None, watch)),
+                }
+            }
         }
     }
 
@@ -210,21 +234,21 @@ impl Question<'_> {
             Route::Prompt(reason, _guard) => {
                 self.prompt(reason, Terminal::NotAskedFor, &mut stdout)
             }
-            Route::Abort(requester, reason) => self.abort(&requester, &reason, stdout),
-            Route::Pick(due, _guard) => self.pick(&due, stdout),
+            Route::Abort(requester, reason, _on_signal) => self.abort(&requester, &reason, stdout),
+            Route::Pick(due, on_signal) => self.pick(due, on_signal, stdout),
             Route::Fail(failure) => Err(logged_exit(failure, self.log)),
         }
     }
 
-    fn pick(&self, due: &Due, mut stdout: File) -> Result<(), Failure> {
-        let requester = &due.requester;
-        // A signal now has to end ssh too, which would send an empty password (C-07).
-        let watch = process_guard::watch_requester(requester.pid, requester.raw_pidfd());
-        let (reason, terminal) = match self.choose(due) {
+    fn pick(&self, due: Due, on_signal: OnSignal, mut stdout: File) -> Result<(), Failure> {
+        let (reason, terminal) = match self.choose(&due) {
             Outcome::Chose(entry) => {
                 let shown = text_one_line(entry.as_str());
                 (self.log)(&format!("picker: chose '{shown}'"));
-                return self.release(due, &entry, stdout);
+                let released = self.release(&due, &entry, stdout);
+                // ssh reads the exit status too, so this has to last until nyckel has ended.
+                mem::forget((due, on_signal));
+                return released;
             }
             Outcome::AskerEnded => return Err(self.asker_ended()),
             Outcome::Left(turn) => {
@@ -235,7 +259,7 @@ impl Question<'_> {
         };
         // From here on a signal ends nyckel only, as at every prompt (BR-80).
         process_guard::set_sigint_status(code::FAILURE);
-        drop(watch);
+        drop(on_signal.requester);
         self.prompt(reason, terminal, &mut stdout)
     }
 
@@ -279,16 +303,17 @@ impl Question<'_> {
         let terminal = Tty::open().map_err(failed)?;
         let size = terminal.size().map_err(|_| TOO_SMALL)?;
         let header = Header::fitting(&due.destination, offer, size).ok_or(TOO_SMALL)?;
-        // In the background this stops nyckel until the operator brings it to the front, so the
-        // state kept next is not that of the shell.
-        terminal.discard_typed_input().map_err(failed)?;
+        let is_wanted = || turn::parent() == self.asker;
+        terminal.discard_typing(&is_wanted).map_err(failed)?;
+        if !is_wanted() {
+            return Ok(Choice::Ended);
+        }
         let _watch = terminal.watch().map_err(failed)?;
         let mut fzf = picker::command(fzf);
         // Not the stderr of ssh, which can be a file (FR-303). A stopped `fzf` would leave ssh and
         // nyckel waiting for it.
         fzf.arg("--bind=ctrl-z:ignore")
             .stderr(Tty::open().map_err(failed)?);
-        let is_wanted = || turn::parent() == self.asker;
         let choice = picker::choose_while(fzf, &header.fzf_lines(), &items, &is_wanted);
         match choice.map_err(|f| f.message)? {
             // The operator may have chosen without the whole destination in sight.
@@ -313,9 +338,7 @@ impl Question<'_> {
             log: self.log,
         };
         release_to_bound(&release, OsStr::new(entry.as_str()), stdout, self.log)?;
-        // ssh still waits for the end of nyckel, so a signal has to end it too (C-07).
-        let _watch = process_guard::watch_requester(requester.pid, requester.raw_pidfd());
-        show_rule(due, entry);
+        rule_hint::show_rule(due, entry, self.records);
         Ok(())
     }
 
@@ -356,15 +379,6 @@ impl Question<'_> {
         // Our copy of stdout goes first, so that the abort closes the last one (BR-13 b).
         drop(stdout);
         abort_connection(requester, None, reason)
-    }
-}
-
-/// FR-313. ssh has its answer, so a terminal that cannot be written to changes nothing.
-fn show_rule(due: &Due, entry: &EntryName) {
-    let location = due.config_location.as_deref();
-    let hint = location.and_then(|path| rule_hint::rule_hint(&due.destination, entry, path));
-    if let (Some(hint), Ok(mut terminal)) = (hint, Tty::open()) {
-        drop(terminal.write_all(hint.as_bytes()));
     }
 }
 

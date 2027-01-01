@@ -177,7 +177,7 @@ fn delegated(verdict: Verdict) -> String {
 
 #[test]
 fn no_check_is_due_for_the_wrapper_itself_without_binding_data() {
-    // BR-32 a: plain `--pass` and the default entry (R is W, the variable is removed).
+    // BR-32 a: plain `--pass` (R is W, the variable is removed).
     let (world, fake) = (world(), Fake::resolving_to("admin", "evil"));
 
     let verdict = world.check(&fake, None, "router");

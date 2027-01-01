@@ -28,6 +28,8 @@ pub const LINE_CAPACITY: usize = 1024;
 /// Registered buffers that can be live at once. Production needs two (the answers of
 /// `add`/`set`, FR-35); the rest is headroom for unit tests that run in parallel.
 const SLOTS: usize = 64;
+/// The flags of a terminal that `tty` switches off while it reads or discards what is typed.
+const INPUT_FLAGS: libc::tcflag_t = libc::ECHO | libc::ICANON;
 /// Exit status for SIGINT when a caller does not choose another one (E-29, E-38).
 pub const SIGINT_STATUS: u8 = 130;
 
@@ -35,9 +37,9 @@ const SIGNALS: [libc::c_int; 4] = [libc::SIGHUP, libc::SIGINT, libc::SIGTERM, li
 
 static REGION_PTR: [AtomicPtr<u8>; SLOTS] = [const { AtomicPtr::new(std::ptr::null_mut()) }; SLOTS];
 static REGION_LEN: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS];
-/// Terminal whose ECHO flag the handler restores; -1 when none.
+/// Terminal whose `INPUT_FLAGS` the handler restores; -1 when none.
 static ECHO_FD: AtomicI32 = AtomicI32::new(-1);
-/// The terminal's `c_lflag` from before echo was disabled.
+/// The terminal's `c_lflag` from before they were switched off.
 static ECHO_ORIGINAL: AtomicU64 = AtomicU64::new(0);
 /// PID of the bound requester while a release runs (BR-22 a); 0 when none.
 static REQUESTER_PID: AtomicI32 = AtomicI32::new(0);
@@ -169,12 +171,13 @@ impl Drop for ProtectedLine {
     }
 }
 
-/// Makes the handler restore the ECHO flag of terminal `fd` (FR-71). Dropping the watch ends it.
+/// Makes the handler restore the `INPUT_FLAGS` of terminal `fd` (FR-71, FR-304). Dropping the
+/// watch ends it.
 pub struct EchoWatch {
     fd: libc::c_int,
 }
 
-/// `original_lflag` is the terminal's `c_lflag` from before echo was disabled.
+/// `original_lflag` is the terminal's `c_lflag` from before a flag was switched off.
 pub fn watch_echo(fd: libc::c_int, original_lflag: libc::tcflag_t) -> EchoWatch {
     #[allow(
         clippy::useless_conversion,
@@ -197,19 +200,31 @@ impl Drop for EchoWatch {
 /// breaks the one-attempt rule (A-04). Residual risk: this is SIGTERM only, with no SIGKILL
 /// escalation as in the abort action (BR-13 f); an ssh process that ignores SIGTERM goes on
 /// with the empty answer.
-pub struct RequesterWatch;
+///
+/// A watch can live inside another one: dropping it puts back what was watched before.
+pub struct RequesterWatch {
+    previous_pid: libc::pid_t,
+    previous_pidfd: libc::c_int,
+}
 
 pub fn watch_requester(pid: libc::pid_t, pidfd: Option<libc::c_int>) -> RequesterWatch {
-    REQUESTER_PIDFD.store(pidfd.unwrap_or(-1), Ordering::SeqCst);
-    REQUESTER_PID.store(pid, Ordering::SeqCst);
-    RequesterWatch
+    RequesterWatch {
+        previous_pidfd: REQUESTER_PIDFD.swap(pidfd.unwrap_or(-1), Ordering::SeqCst),
+        previous_pid: REQUESTER_PID.swap(pid, Ordering::SeqCst),
+    }
 }
 
 impl Drop for RequesterWatch {
     fn drop(&mut self) {
-        REQUESTER_PID.store(0, Ordering::SeqCst);
-        REQUESTER_PIDFD.store(-1, Ordering::SeqCst);
+        REQUESTER_PID.store(self.previous_pid, Ordering::SeqCst);
+        REQUESTER_PIDFD.store(self.previous_pidfd, Ordering::SeqCst);
     }
+}
+
+/// The PID of the process that the handler ends; 0 for none.
+#[cfg(test)]
+pub(crate) fn watched_requester() -> libc::pid_t {
+    REQUESTER_PID.load(Ordering::SeqCst)
 }
 
 /// Blocks the four handled signals in the calling thread. The abort action (BR-13) runs with
@@ -452,7 +467,7 @@ fn restore_echo() {
         return;
     }
     let original = ECHO_ORIGINAL.load(Ordering::SeqCst) as libc::tcflag_t;
-    termios.c_lflag = (termios.c_lflag & !libc::ECHO) | (original & libc::ECHO);
+    termios.c_lflag = (termios.c_lflag & !INPUT_FLAGS) | (original & INPUT_FLAGS);
     // SAFETY: `termios` is a valid in-pointer.
     unsafe { libc::tcsetattr(fd, libc::TCSANOW, &termios) };
 }

@@ -137,12 +137,21 @@ impl Pty {
 
     /// Whether the terminal currently echoes typed characters (ECHO flag of the line discipline).
     pub fn echo_enabled(&self) -> bool {
+        self.local_flags() & libc::ECHO != 0
+    }
+
+    fn local_flags(&self) -> libc::tcflag_t {
         // SAFETY: termios is a plain C struct; all-zero is valid and tcgetattr fills it in.
         let mut termios: libc::termios = unsafe { std::mem::zeroed() };
         // SAFETY: the descriptor is open and `termios` is a valid out-pointer.
         let rc = unsafe { libc::tcgetattr(self.master.as_raw_fd(), &mut termios) };
         assert_eq!(rc, 0, "tcgetattr: {}", std::io::Error::last_os_error());
-        termios.c_lflag & libc::ECHO != 0
+        termios.c_lflag
+    }
+
+    /// Whether the terminal hands over whole lines (ICANON flag), as a shell leaves it.
+    pub fn is_canonical(&self) -> bool {
+        self.local_flags() & libc::ICANON != 0
     }
 
     /// Everything the process wrote to the terminal so far, including echoed input.

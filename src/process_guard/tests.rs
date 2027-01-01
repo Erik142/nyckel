@@ -209,6 +209,26 @@ fn signal_restores_a_changed_echo_state() {
     assert_ne!(termios.c_lflag & libc::ECHO, 0, "echo was not restored");
 }
 
+// BR-80: the release has a watch of its own inside that of the pick run
+#[test]
+fn the_end_of_an_inner_watch_leaves_the_outer_one() {
+    let result = in_child(|| {
+        let watched = || (watched_requester(), REQUESTER_PIDFD.load(Ordering::SeqCst));
+        let outer = watch_requester(7, Some(3));
+        let inner = watch_requester(7, None);
+        let during = watched();
+        drop(inner);
+        let after_inner = watched();
+        drop(outer);
+        let all = [during, after_inner, watched()];
+        let expected = [(7, -1), (7, 3), (0, -1)];
+        // SAFETY: `_exit` is async-signal-safe.
+        unsafe { libc::_exit(if all == expected { 0 } else { 3 }) };
+    });
+
+    assert_eq!(exited_with(&result), Some(0));
+}
+
 #[test]
 fn handler_zeroing_reaches_a_protected_line_and_drop_unregisters_it() {
     // Built before the fork; the child works on its private copy of the registry, so

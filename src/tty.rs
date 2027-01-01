@@ -7,10 +7,15 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::Stdio;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
 
-use crate::process_guard::{self, EchoWatch, ProtectedLine, TerminalWatch};
+use crate::process_guard::{self, EchoWatch, POLL_STEP, ProtectedLine, TerminalWatch};
+
+/// So long after the last key the operator has stopped typing (FR-304).
+const QUIET_TIME: Duration = Duration::from_millis(500);
 
 /// Terminal echo while an answer is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +43,8 @@ impl std::fmt::Display for ReadError {
     }
 }
 
-/// Echo switched off on a terminal; the original state returns on drop.
+/// Echo, and line editing where asked for, switched off on a terminal; the original state returns
+/// on drop.
 pub struct EchoOff {
     fd: RawFd,
     original: libc::termios,
@@ -46,10 +52,11 @@ pub struct EchoOff {
 }
 
 impl EchoOff {
-    fn disable(fd: RawFd) -> io::Result<Self> {
+    /// `flags` are of `c_lflag`: `ECHO` or `ICANON`, which the signal handler restores.
+    fn disable(fd: RawFd, flags: libc::tcflag_t) -> io::Result<Self> {
         let original = get_attributes(fd)?;
         let mut quiet = original;
-        quiet.c_lflag &= !libc::ECHO;
+        quiet.c_lflag &= !flags;
         // Registered before the change: a signal between the two steps then restores echo
         // (FR-71). Restoring an unchanged flag is harmless, so no window is left.
         let _watch = process_guard::watch_echo(fd, original.c_lflag);
@@ -143,7 +150,7 @@ impl Tty {
     pub fn quiet(&self, echo: Echo) -> io::Result<Option<EchoOff>> {
         match echo {
             Echo::On => Ok(None),
-            Echo::Off => EchoOff::disable(self.file.as_raw_fd()).map(Some),
+            Echo::Off => EchoOff::disable(self.file.as_raw_fd(), libc::ECHO).map(Some),
         }
     }
 
@@ -155,6 +162,46 @@ impl Tty {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+
+    /// `discard_typed_input` for an operator who may be in the middle of a word: when something was
+    /// typed, it goes on until no key has come for `QUIET_TIME`. Nothing of it is shown. Ends early
+    /// when `is_wanted` no longer holds.
+    pub fn discard_typing(&self, is_wanted: &dyn Fn() -> bool) -> io::Result<()> {
+        let fd = self.file.as_raw_fd();
+        // In the background this stops nyckel until the operator brings it to the front, so the
+        // state kept next is not that of the shell. It changes nothing and keeps what was typed.
+        // SAFETY: tcflow takes no pointers; the descriptor is open.
+        if unsafe { libc::tcflow(fd, libc::TCOON) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // Without line editing, a line that is not complete yet counts as typed too.
+        let _off = EchoOff::disable(fd, libc::ECHO | libc::ICANON)?;
+        let mut last_key = None;
+        while is_wanted() && !self.is_quiet(&mut last_key)? {
+            sleep(POLL_STEP);
+        }
+        Ok(())
+    }
+
+    /// Discards what is typed by now. True when that is nothing, and `last_key` is long ago.
+    fn is_quiet(&self, last_key: &mut Option<Instant>) -> io::Result<bool> {
+        if self.has_typed_input()? {
+            self.discard_typed_input()?;
+            *last_key = Some(Instant::now());
+            return Ok(false);
+        }
+        Ok(last_key.is_none_or(|key| key.elapsed() >= QUIET_TIME))
+    }
+
+    /// Not `poll`, which does not support `/dev/tty` on macOS.
+    fn has_typed_input(&self) -> io::Result<bool> {
+        let mut count: libc::c_int = 0;
+        // SAFETY: the descriptor is open and `count` is a valid out-pointer.
+        if unsafe { libc::ioctl(self.file.as_raw_fd(), libc::FIONREAD, &mut count) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(count > 0)
     }
 
     pub fn size(&self) -> io::Result<Size> {

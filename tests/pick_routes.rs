@@ -105,6 +105,25 @@ fn a_jump_host_gets_its_own_picker() {
     world.assert_original_askpass_unused();
 }
 
+// SC-377
+#[test]
+fn a_jump_host_gets_no_rule() {
+    let world = PickWorld::new(Sandbox::new());
+    world.plan(&[Pick::Entry("router"), Pick::Entry("other")]);
+    let mut pty = world.on_terminal_with_stderr(&through_jump_host(&world, "h", "jump"));
+
+    finish(&mut pty);
+
+    let path = world.sandbox.config_path();
+    let intro = format!(
+        "nyckel: if this password was right, this rule in {}",
+        path.display()
+    );
+    let rule = "[[host]]\nmatch = \"admin@h\"\nentry = \"other\"\n";
+    let expected = format!("{intro} skips the picker:\n{rule}");
+    assert_eq!(pty.output().replace("\r\n", "\n"), expected);
+}
+
 // SC-347, first row
 #[test]
 fn a_jump_host_with_a_rule_gets_the_normal_prompt() {

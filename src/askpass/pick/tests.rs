@@ -1,6 +1,8 @@
+use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use super::*;
 use crate::askpass::Log;
@@ -176,6 +178,9 @@ fn the_debug_lines_tell_why_no_picker_is_due() {
     }
 }
 
+/// Every test that gets a route with a watched requester holds this: the process has one watch.
+static WATCH_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 /// The result of hardening, and the reason that has to follow from it with `failing_install`.
 type Setup = (fn() -> io::Result<()>, &'static str);
 const FAILED_SETUPS: [Setup; 2] = [
@@ -215,15 +220,40 @@ fn failed_hardening_or_handlers_abort_before_the_picker() {
         let world = world();
         let decision = decision(&world, has_record);
         let reads = Reads::default();
+        let _one = WATCH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
         let route =
             question(&world, &reads, &|_| {}).route(decision, hardening(), &failing_install);
 
-        let Route::Abort(requester, given) = route else {
+        let Route::Abort(requester, given, _) = route else {
             panic!("expected an abort: {reason}, record: {has_record}");
         };
         assert_eq!(requester.pid, world.pid());
         assert_eq!(given, reason, "record: {has_record}");
+    }
+}
+
+// BR-80: no signal finds the handlers without the process that they have to end
+#[test]
+fn the_requester_is_watched_before_the_handlers_are_there() {
+    for has_record in [false, true] {
+        let world = world();
+        let decision = decision(&world, has_record);
+        let reads = Reads::default();
+        let _one = WATCH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let watched = Cell::new(None);
+        let install = |status| {
+            watched.set(Some(process_guard::watched_requester()));
+            failing_install(status)
+        };
+
+        let route = question(&world, &reads, &|_| {}).route(decision, Ok(()), &install);
+
+        assert_eq!(watched.get(), Some(world.pid()), "record: {has_record}");
+        // And until the abort ends.
+        assert_eq!(process_guard::watched_requester(), world.pid());
+        drop(route);
+        assert_eq!(process_guard::watched_requester(), 0);
     }
 }
 

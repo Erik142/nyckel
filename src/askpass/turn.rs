@@ -13,7 +13,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use crate::procinfo::Pid;
-use crate::records::RecordStore;
+use crate::records::{RecordError, RecordStore};
 
 /// The longest wait (D-9): half of the time that an OpenSSH server gives a login.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -65,12 +65,21 @@ pub fn wait(records: &RecordStore, asker: Pid) -> Result<Turn, NoTurn> {
     wait_for(records, asker, limit())
 }
 
-fn wait_for(records: &RecordStore, asker: Pid, limit: Duration) -> Result<Turn, NoTurn> {
+/// The turn, if no other run has it now.
+pub fn take_if_free(records: &RecordStore) -> Option<Turn> {
+    let file = lock_file(records).ok()?;
+    matches!(try_lock(&file), Ok(true)).then_some(Turn(file))
+}
+
+/// The lock file of this terminal.
+fn lock_file(records: &RecordStore) -> Result<File, RecordError> {
     // SAFETY: getsid takes a PID, 0 for this process; it cannot fail for that one.
     let session = unsafe { libc::getsid(0) };
-    let file = records
-        .open_lock_file(&format!("tty-{session}.lock"))
-        .map_err(|e| NoTurn::Unusable(e.to_string()))?;
+    records.open_lock_file(&format!("tty-{session}.lock"))
+}
+
+fn wait_for(records: &RecordStore, asker: Pid, limit: Duration) -> Result<Turn, NoTurn> {
+    let file = lock_file(records).map_err(|e| NoTurn::Unusable(e.to_string()))?;
     let deadline = Instant::now() + limit;
     loop {
         // First, so that no picker opens for an `ssh` that has ended.
@@ -129,12 +138,14 @@ mod tests {
         let turn = wait_for(&store, parent(), SHORT).unwrap();
         let second = wait_for(&store, parent(), SHORT);
         assert_eq!(second.unwrap_err(), NoTurn::TimedOut);
+        assert!(take_if_free(&store).is_none());
         store.purge_stale();
         let after_purge = wait_for(&store, parent(), SHORT);
         assert_eq!(after_purge.unwrap_err(), NoTurn::TimedOut);
 
         drop(turn);
         wait_for(&store, parent(), SHORT).unwrap();
+        take_if_free(&store).unwrap();
     }
 
     // FR-311

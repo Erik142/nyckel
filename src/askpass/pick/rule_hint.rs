@@ -3,14 +3,38 @@
 
 use std::path::Path;
 
+use super::super::turn;
+use super::Due;
 use crate::backend::EntryName;
 use crate::config;
 use crate::destination::Destination;
 use crate::display::display_one_line;
+use crate::records::RecordStore;
+use crate::tty::Tty;
+
+/// Writes the rule to the terminal. ssh has its answer, so a terminal that cannot be used changes
+/// nothing.
+pub fn show_rule(due: &Due, entry: &EntryName, records: &RecordStore) {
+    // No rule is used for an `ssh` that another one started, as for a jump host (BR-71).
+    if due.requester.pid != due.requester.wrapper {
+        return;
+    }
+    let location = due.config_location.as_deref();
+    let Some(hint) = location.and_then(|path| rule_hint(&due.destination, entry, path)) else {
+        return;
+    };
+    // Held while writing, and not over the picker or the prompt of another run (FR-310).
+    let Some(_turn) = turn::take_if_free(records) else {
+        return;
+    };
+    if let Ok(mut terminal) = Tty::open() {
+        drop(terminal.write_all(hint.as_bytes()));
+    }
+}
 
 /// What the operator can add to the file at `config` so that `entry` is used for `destination`.
 /// `None` when no such rule would match exactly this destination.
-pub fn rule_hint(destination: &Destination, entry: &EntryName, config: &Path) -> Option<String> {
+fn rule_hint(destination: &Destination, entry: &EntryName, config: &Path) -> Option<String> {
     let Destination { user, hostname } = destination;
     // No wildcard, and nothing that would need an escape in TOML or on the terminal.
     let is_plain = |c: char| c.is_ascii_alphanumeric() || "._-+:@".contains(c);
