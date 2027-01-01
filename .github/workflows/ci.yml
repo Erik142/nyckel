@@ -54,6 +54,10 @@ jobs:
     name: test (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      # About 80 test binaries each link on their own; without debuginfo they link faster. A panic
+      # still reports its file and line.
+      CARGO_PROFILE_TEST_DEBUG: "0"
     strategy:
       fail-fast: false
       matrix:
@@ -126,7 +130,8 @@ jobs:
           # root raises it; the soft limit stays 0.
           off() { sudo unshare --net -- prlimit --core=0:unlimited setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
             env "PATH=$PATH" "HOME=$HOME" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
-            "NYCKEL_REQUIRE_SHELLS=$NYCKEL_REQUIRE_SHELLS" "NYCKEL_REQUIRE_TMUX=$NYCKEL_REQUIRE_TMUX" "$@"; }
+            "NYCKEL_REQUIRE_SHELLS=$NYCKEL_REQUIRE_SHELLS" "NYCKEL_REQUIRE_TMUX=$NYCKEL_REQUIRE_TMUX" \
+            "CARGO_PROFILE_TEST_DEBUG=$CARGO_PROFILE_TEST_DEBUG" "CARGO_INCREMENTAL=$CARGO_INCREMENTAL" "$@"; }
           # Sanity: the sandbox really has no route out.
           if off bash -c 'exec 3<>/dev/tcp/1.1.1.1/53' 2>/dev/null; then
             echo "network is reachable inside the sandbox" >&2; exit 1
