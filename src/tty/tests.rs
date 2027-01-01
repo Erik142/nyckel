@@ -20,6 +20,18 @@ impl Pair {
         self.master.write_all(input).expect("type");
     }
 
+    /// Waits until the terminal has taken what was typed. Linux does that after the write has
+    /// returned; the echo on the master side shows that it is done.
+    fn wait_for_echo(&self) {
+        let mut echo = libc::pollfd {
+            fd: self.master.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `echo` is one valid entry and the descriptor is open.
+        assert_eq!(unsafe { libc::poll(&mut echo, 1, 5000) }, 1, "no echo");
+    }
+
     fn echo_on(&self) -> bool {
         let termios = get_attributes(self.tty.file.as_raw_fd()).expect("tcgetattr");
         termios.c_lflag & libc::ECHO != 0
@@ -100,6 +112,7 @@ fn nothing_typed_is_no_reason_to_wait() {
 fn a_word_that_is_being_typed_is_discarded_to_its_end() {
     let mut pair = pair();
     pair.type_ahead(b"s");
+    pair.wait_for_echo();
     let mut typing = pair.master.try_clone().expect("dup");
     let typist = std::thread::spawn(move || {
         let mut last_key = Instant::now();
@@ -125,6 +138,7 @@ fn a_word_that_is_being_typed_is_discarded_to_its_end() {
 fn discarding_ends_when_it_is_no_longer_wanted() {
     let mut pair = pair();
     pair.type_ahead(b"s");
+    pair.wait_for_echo();
     let started_at = Instant::now();
     let rounds = std::cell::Cell::new(0);
 
