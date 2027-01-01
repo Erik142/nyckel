@@ -4,6 +4,7 @@
 //!
 //! Order for a password prompt (BR-72): release record, destination of the requester, config
 //! file, hardening and signal handlers, list of entries, turn at the terminal, picker, release.
+//! After the release the operator sees the rule that skips the picker (FR-313).
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -33,6 +34,8 @@ use crate::procinfo;
 use crate::records::RecordLookup;
 use crate::tty::Tty;
 
+mod rule_hint;
+
 /// `NYCKEL_ENTRY` of a pick run (BR-70); not a valid entry name.
 pub const PICK_ENTRY: &str = "?";
 
@@ -51,6 +54,8 @@ struct Due {
     requester: Requester,
     destination: Destination,
     config: Config,
+    /// The file that `config` is from.
+    config_location: Option<PathBuf>,
 }
 
 /// What steps 1 to 3 of BR-72 decided.
@@ -111,7 +116,7 @@ impl Question<'_> {
         if self.class == PromptClass::Other {
             return Decision::Prompt(None);
         }
-        match binding::bind() {
+        match binding::bind_in_pick_run() {
             Ok(requester) => self.judge(requester, &Live, config::location_from_env().as_deref()),
             Err(unbound) => {
                 (self.log)(&unbound.to_string());
@@ -171,6 +176,7 @@ impl Question<'_> {
             requester,
             destination,
             config,
+            config_location: config_location.map(Path::to_owned),
         })
     }
 
@@ -218,7 +224,7 @@ impl Question<'_> {
             Outcome::Chose(entry) => {
                 let shown = text_one_line(entry.as_str());
                 (self.log)(&format!("picker: chose '{shown}'"));
-                return self.release(requester, &entry, stdout);
+                return self.release(due, &entry, stdout);
             }
             Outcome::AskerEnded => return Err(self.asker_ended()),
             Outcome::Left(turn) => {
@@ -294,12 +300,8 @@ impl Question<'_> {
     }
 
     /// Step 7 of BR-72.
-    fn release(
-        &self,
-        requester: &Requester,
-        entry: &EntryName,
-        stdout: File,
-    ) -> Result<(), Failure> {
+    fn release(&self, due: &Due, entry: &EntryName, stdout: File) -> Result<(), Failure> {
+        let requester = &due.requester;
         if !is_still_parent(requester) {
             return Err(self.asker_ended());
         }
@@ -310,7 +312,11 @@ impl Question<'_> {
             lookup_failure: None,
             log: self.log,
         };
-        release_to_bound(&release, OsStr::new(entry.as_str()), stdout, self.log)
+        release_to_bound(&release, OsStr::new(entry.as_str()), stdout, self.log)?;
+        // ssh still waits for the end of nyckel, so a signal has to end it too (C-07).
+        let _watch = process_guard::watch_requester(requester.pid, requester.raw_pidfd());
+        show_rule(due, entry);
+        Ok(())
     }
 
     /// The normal prompt, after the line of BR-75 if a picker was due.
@@ -350,6 +356,15 @@ impl Question<'_> {
         // Our copy of stdout goes first, so that the abort closes the last one (BR-13 b).
         drop(stdout);
         abort_connection(requester, None, reason)
+    }
+}
+
+/// FR-313. ssh has its answer, so a terminal that cannot be written to changes nothing.
+fn show_rule(due: &Due, entry: &EntryName) {
+    let location = due.config_location.as_deref();
+    let hint = location.and_then(|path| rule_hint::rule_hint(&due.destination, entry, path));
+    if let (Some(hint), Ok(mut terminal)) = (hint, Tty::open()) {
+        drop(terminal.write_all(hint.as_bytes()));
     }
 }
 

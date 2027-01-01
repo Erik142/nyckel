@@ -10,10 +10,14 @@
 //! - a check that no test file runs nyckel outside the guard.
 //!
 //! `fill` types the secret into a tmux pane, so it has a sweep of its own (SC-316), which also
-//! looks at the running processes and at what the tmux server keeps.
+//! looks at the running processes and at what the tmux server keeps. So has the picker of a pick run
+//! (SC-356, `picker`), which needs a terminal.
 #![cfg(feature = "test-backend")]
 
 mod common;
+mod pick_support;
+#[path = "canary_sweep/picker.rs"]
+mod picker;
 #[path = "release/support.rs"]
 mod support;
 

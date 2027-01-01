@@ -54,7 +54,8 @@
 //!   variable is removed otherwise).
 //! - `FAKE_SSH_SIGTERM...`: what SIGTERM does (see `fake_ssh_sigterm.rs`).
 //! - `FAKE_SSH_CHILD=<program>`: run a child first and wait for it; with
-//!   `FAKE_SSH_CHILD_VIA_SH=1` as `/bin/sh -c "<program>; true"`. The child's environment is
+//!   `FAKE_SSH_CHILD_VIA_SH=1` as `/bin/sh -c "<program>; true"`. Its arguments are `CHILD_ARGS`,
+//!   or those in `FAKE_SSH_CHILD_ARGS`, separated by spaces. The child's environment is
 //!   ours without `FAKE_SSH_CHILD*`, and every `FAKE_SSH_CHILD_<X>` replaces `FAKE_SSH_<X>`.
 //! - `FAKE_SSH_ORPHAN=1`: exit right after starting the first askpass, without waiting.
 //! - `FAKE_SSH_CLOSE_PIPE_BEFORE_READ=1`: close the askpass pipe before reading it, then
@@ -96,7 +97,7 @@ use support::env_flag;
 
 const DEFAULT_VERSION: &str = "OpenSSH_10.6p1, OpenSSL 4.1.0 23 Oct 2026";
 const CHILD_PREFIX: &str = "FAKE_SSH_CHILD_";
-/// Arguments of the child (like ssh's own `ProxyCommand` helper); never `-V`.
+/// Usual arguments of the child (like ssh's own `ProxyCommand` helper); never `-V`.
 const CHILD_ARGS: &str = "-W child-host:22";
 
 /// One askpass run to perform: the prompt and the value of `SSH_ASKPASS_PROMPT`.
@@ -143,14 +144,15 @@ fn shell_quote(value: &OsStr) -> String {
 /// Runs `FAKE_SSH_CHILD` and waits for it. The child is one more fake-ssh, configured through
 /// the `FAKE_SSH_CHILD_<X>` variables.
 fn run_child(program: &OsStr) -> Result<(), String> {
+    let args = env::var("FAKE_SSH_CHILD_ARGS").unwrap_or_else(|_| CHILD_ARGS.into());
     let mut command = if env_flag("FAKE_SSH_CHILD_VIA_SH") {
         let mut sh = Command::new("/bin/sh");
         sh.arg("-c")
-            .arg(format!("{} {CHILD_ARGS}; true", shell_quote(program)));
+            .arg(format!("{} {args}; true", shell_quote(program)));
         sh
     } else {
         let mut direct = Command::new(program);
-        direct.args(CHILD_ARGS.split(' '));
+        direct.args(args.split(' '));
         direct
     };
     for (key, value) in env::vars_os() {

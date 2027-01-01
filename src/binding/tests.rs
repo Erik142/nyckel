@@ -185,6 +185,38 @@ fn the_first_failing_condition_is_named_in_letter_order() {
     assert_eq!(failed(&stale, 99, &wrapper), Some(Condition::F));
 }
 
+// BR-71
+#[test]
+fn only_condition_e_does_not_count_in_a_pick_run() {
+    let wrapper = claim(10, "100");
+    let start = |table: &Table, requester, claim: &Claim| {
+        let start = start_time_at_any_level(table, requester, claim);
+        start.map(|start| start.as_str().to_owned())
+    };
+    let nested = Table::default()
+        .with(10, "ssh", 1)
+        .with(11, "sh", 10)
+        .with(12, "ssh", 11)
+        .with(13, "git", 12);
+    for requester in [10, 12] {
+        assert_eq!(start(&nested, requester, &wrapper), Ok("100".to_owned()));
+    }
+
+    let unrelated = Table::default()
+        .with(1, "init", 1)
+        .with(10, "ssh", 1)
+        .with(20, "ssh", 1);
+    let rows = [
+        (&nested, 13, &wrapper, Condition::A),
+        (&unrelated, 20, &wrapper, Condition::C),
+        (&nested, 12, &claim(10, "101"), Condition::D),
+        (&nested, 99, &wrapper, Condition::F),
+    ];
+    for (table, requester, claim, condition) in rows {
+        assert_eq!(start(table, requester, claim), Err(condition));
+    }
+}
+
 #[test]
 fn an_unbound_requester_reads_as_the_debug_line_of_br35() {
     let unbound = Unbound {

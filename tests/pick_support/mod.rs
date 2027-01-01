@@ -62,7 +62,8 @@ PLAN
 if [ "$kind" = exit ]; then exit "$value"; fi
 awk -F '\t' -v entry="$value" \
     '$1 != "" && ($2 == entry || index($2, entry "  ") == 1) { print; found = 1 }
-    END { exit !found }' "$dir/$n/stdin"
+    END { exit !found }' "$dir/$n/stdin" > "$dir/$n/stdout" || exit
+cat "$dir/$n/stdout"
 "#;
 
 /// A sandbox with the config `PICK_CONFIG`, the entries `router` (the canary) and `other`, and
@@ -204,9 +205,14 @@ impl PickWorld {
 
     /// The lines that `fzf` got at start number `start`.
     pub fn picker_input(&self, start: usize) -> Vec<String> {
-        let path = self.fzf_dir().join(start.to_string()).join("stdin");
-        let text = fs::read_to_string(path).unwrap();
+        let text = self.picker_record(start, "stdin");
         text.lines().map(str::to_owned).collect()
+    }
+
+    /// `argv`, `env`, `stdin` or, after a choice, `stdout` of `fzf` at start number `start`.
+    pub fn picker_record(&self, start: usize, name: &str) -> String {
+        let path = self.fzf_dir().join(start.to_string()).join(name);
+        fs::read_to_string(path).unwrap()
     }
 
     /// The names of the release records; other files in the directory do not count.

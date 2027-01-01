@@ -5,7 +5,7 @@
 //! if the operating system agrees: the requester is an executable named `ssh`, the wrapper is
 //! reached through at most 64 parent steps without another `ssh` on the way, and the wrapper's
 //! start time still matches (so a reused PID is not the wrapper). Anything unreadable means
-//! "not bound" (BR-04 f).
+//! "not bound" (BR-04 f). Only in a pick run may another `ssh` be on the way (BR-71).
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -149,6 +149,19 @@ impl fmt::Display for Unbound {
 /// Binds the process that started this askpass run (its parent) to the wrapper named in the
 /// environment (BR-04 a to f; the host check of g is `askpass::hostcheck`).
 pub fn bind() -> Result<Requester, Unbound> {
+    bind_by(bound_start_time)
+}
+
+/// `bind` without BR-04 e, for a pick run only (BR-71): an `ssh` that another `ssh` started for a
+/// jump host is bound too, because the operator sees its host and decides.
+pub fn bind_in_pick_run() -> Result<Requester, Unbound> {
+    bind_by(start_time_at_any_level)
+}
+
+/// `start_time` checks the requester against the claim and returns its start time.
+fn bind_by(
+    start_time: fn(&Os, Pid, &Claim) -> Result<StartTime, Condition>,
+) -> Result<Requester, Unbound> {
     // SAFETY: getppid cannot fail and takes no arguments.
     let requester = unsafe { libc::getppid() };
     let unbound = |condition| Unbound {
@@ -156,7 +169,7 @@ pub fn bind() -> Result<Requester, Unbound> {
         condition,
     };
     let claim = Claim::of_environment().ok_or(unbound(Condition::B))?;
-    let start = bound_start_time(&Os, requester, &claim).map_err(unbound)?;
+    let start = start_time(&Os, requester, &claim).map_err(unbound)?;
     capture(requester, claim.pid, start).ok_or(unbound(Condition::F))
 }
 
@@ -188,6 +201,29 @@ fn bound_start_time(
     requester: Pid,
     claim: &Claim,
 ) -> Result<StartTime, Condition> {
+    if is_below_another_ssh(procs, requester, claim)? {
+        return Err(Condition::E);
+    }
+    procs.start_time(requester).map_err(|_| Condition::F)
+}
+
+/// `bound_start_time` without condition e.
+fn start_time_at_any_level(
+    procs: &impl Processes,
+    requester: Pid,
+    claim: &Claim,
+) -> Result<StartTime, Condition> {
+    is_below_another_ssh(procs, requester, claim)?;
+    procs.start_time(requester).map_err(|_| Condition::F)
+}
+
+/// Applies BR-04 a, c, d and f; what is left is whether an `ssh` is on the way from the requester
+/// to the wrapper, which condition e forbids.
+fn is_below_another_ssh(
+    procs: &impl Processes,
+    requester: Pid,
+    claim: &Claim,
+) -> Result<bool, Condition> {
     let name = procs.executable_name(requester).map_err(|_| Condition::F)?;
     if !is_ssh(&name) {
         return Err(Condition::A);
@@ -201,10 +237,7 @@ fn bound_start_time(
     if wrapper_start.as_str() != claim.start {
         return Err(Condition::D);
     }
-    if ssh_on_the_way {
-        return Err(Condition::E);
-    }
-    procs.start_time(requester).map_err(|_| Condition::F)
+    Ok(ssh_on_the_way)
 }
 
 fn is_ssh(name: &OsStr) -> bool {

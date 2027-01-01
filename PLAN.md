@@ -1721,7 +1721,7 @@ Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T
 - Verification: `NYCKEL_REQUIRE_TMUX=1 cargo test --locked --features test-backend --test pick_prompt`; `cargo test --locked --features test-backend --bin nyckel picker`; G; T32 extended with `--test 'pick_*'`
 - Gate: host (+ Docker)
 
-#### T-09 — Other prompts, jump hosts, rule hint, secrecy sweep          [ ] todo
+#### T-09 — Other prompts, jump hosts, rule hint, secrecy sweep          [x] done
 - Type: slice (security)
 - Requirements: FR-301, FR-309, FR-313, BR-71, BR-76, D-4, D-6
 - Agent: implementer    Priority: P0    Size: M    Parallel group: -
@@ -1731,11 +1731,11 @@ Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T
 - Context: spec BR-71. The relaxation of BR-04 e applies only to `NYCKEL_ENTRY=?`. `fake-ssh` needs a knob for the arguments of its child (today fixed to `-W child-host:22`, with no destination).
 - SC: SC-345, SC-346, SC-347, SC-352, SC-356
 - Acceptance criteria:
-  - [ ] Host key, passphrase, verification code and new password get the terminal prompt; `confirm` and `none` go to `SSH_ASKPASS`; no `fzf`
-  - [ ] Jump host and target each get a picker and their own secret once; a jump host with a rule, or behind a matched target, gets no picker and no read
-  - [ ] The written rule, added to the file, is named by `explain`; none for `fe80::1%en0`, a hostname with `@` or an over-long pattern; the file is unchanged
-  - [ ] No secret in arguments, environment, input or output of `fzf`, stderr, terminal or any regular file; positive control at `ssh`
-  - [ ] Rule and generic runs keep BR-04 e (existing tests unchanged)
+  - [x] Host key, passphrase, verification code and new password get the terminal prompt; `confirm` and `none` go to `SSH_ASKPASS`; no `fzf`
+  - [x] Jump host and target each get a picker and their own secret once; a jump host with a rule, or behind a matched target, gets no picker and no read
+  - [x] The written rule, added to the file, is named by `explain`; none for `fe80::1%en0`, a hostname with `@` or an over-long pattern; the file is unchanged
+  - [x] No secret in arguments, environment, input or output of `fzf`, stderr, terminal or any regular file; positive control at `ssh`
+  - [x] Rule and generic runs keep BR-04 e (existing tests unchanged)
 - Verification: `cargo test --locked --features test-backend --test pick_prompt --test canary_sweep --test prompt_routing --test release_binding`; `cargo test --locked --features test-backend --bin nyckel binding`; G
 - Gate: host
 
@@ -1819,3 +1819,4 @@ Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T
 - 2026-12-31: T-05 and T-06 done and merged, gates green (1349 tests). The first picker line (FR-315) was pulled forward from T-08.
 - 2026-12-31: T-07 done, gates green (1364 tests, macOS; pick tests also on ubuntu:22.04 per implementer). FR-304 pulled forward from T-08. ci.yml tmux-32 job does not run pick_* yet (T-10).
 - 2026-12-31: T-08 done, gates green. Open: two T-07 signal tests flaky on Linux under load; one unexplained 2.24 s run of the_picker_ends_when_ssh_ends (limit 1 s).
+- 2027-01-01 T-09 done: gates green on macOS (1392 passed, 0 failed); new tests not run on Linux. Flaky signal/1 s tests fixed (test code only, verified on Linux). Open: flake in a_failure_after_the_choice_aborts; the FR-313 hint for a jump host leads to a delegated prompt (BR-71), decide in T-11/T-12.
