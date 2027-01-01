@@ -60,7 +60,7 @@ BR-57: arguments. `fill` takes `--pane <pane_id>` once and `--no-enter` at most 
 
 BR-58: `[[entry]]`, at most 1000 tables. `name` is required: an entry name (BR-42). `description` is optional: a string of 1 to 255 bytes; control characters are allowed and shown per FR-278. An unknown key, a wrong type, a missing or invalid `name`, an empty or longer `description`, or a second table with the same `name` is exit 10 with file, line and reason (BR-28 g). No message quotes a value.
 
-BR-59: offered entries. First the names from `Backend::list` that are valid native names, then every `op://` reference in `entry` of `[[host]]`, `default` and `name` of `[[entry]]`. Each group is in ascending byte order, each name once. A native `[[entry]]` that the store does not have is not offered.
+BR-59: offered entries. First the names from `Backend::list` that are valid native names, then every `op://` reference in `entry` of `[[host]]` and `name` of `[[entry]]` (changed in 3.6: the key `default` was removed). Each group is in ascending byte order, each name once. A native `[[entry]]` that the store does not have is not offered.
 
 BR-60: conditions of the target pane, all taken from one tmux call, before the picker opens and again directly before typing. Any value other than the one named refuses, also an empty one.
 
@@ -148,7 +148,7 @@ Refusals (`tests/fill_refusals.rs`)
 - SC-292 `a_relay_is_reported_as_not_checkable` (FR-283, FR-284, BR-61): For each relay name, Given a program of that name: with `ICANON` off and `ECHO` off, `ICANON` off and `ECHO` on, or `ICANON` on and `ECHO` off, Then the picker shows `cannot be checked over <command>` and not `hidden`, no question appears, and the secret is typed. With both on, Then the picker shows `NOT hidden`, a question appears, and the secret is typed only after `y`. Given a program named `screen` in raw mode, Then the picker shows `NOT hidden` and a question appears.
 
 Picker (`tests/fill_picker.rs`)
-- SC-293 `the_picker_lists_native_entries_and_every_reference` (BR-59): Given store entries, an invalid stored name, and references in `[[host]]`, `default` and `[[entry]]`, one of them twice, Then the list is exactly the one of BR-59 with the descriptions.
+- SC-293 `the_picker_lists_native_entries_and_every_reference` (BR-59): Given store entries, an invalid stored name, and references in `[[host]]` and `[[entry]]`, one of them twice, Then the list is exactly the one of BR-59 with the descriptions.
 - SC-294 `the_picker_shows_the_pane_context` (FR-277): Given `boot ok`, `router login:` and empty lines on the screen, Then the picker input names the pane ID, the foreground command and `router login:`.
 - SC-295 `shown_text_has_no_control_characters` (FR-278): Given ESC, TAB, LF, C1 and bidi characters in a description, and ESC in the last line, Then the picker input has one line for each entry and none of these characters.
 - SC-296 `fzf_gets_texts_on_stdin_only` (FR-279, FR-280): Given `FZF_DEFAULT_OPTS`, `FZF_DEFAULT_OPTS_FILE`, `FZF_DEFAULT_COMMAND` and `FZF_API_KEY`, Then `fzf` sees no `FZF_*` variable, and its arguments hold no name, description or pane text.
@@ -203,7 +203,7 @@ Verification: test for FR-270 to FR-289 and FR-291 (SC-278 to SC-317, SC-322 to 
 
 ### Constraints / NFRs
 - NFR-28 [Must]: Typing starts at most 2 s after the second check of BR-60 began; otherwise nyckel types nothing (E-104). In this time the limit of 2 s takes precedence over the 5 s of E-96.
-- NFR-29 [Must]: No new crate. `tmux` and `fzf` are needed by `fill` only; no other mode looks for them.
+- NFR-29 [Must]: No new crate. `fzf` is needed by `fill` and by pick runs (changed in 3.6, `pick-unmatched.md`); `tmux` by `fill` only.
 - The `Backend` trait and `Secret` are reused. Askpass and its one-attempt rules (FR-23, BR-05, BR-13, BR-24) do not change.
 - Verified on tmux 3.8 (macOS): `pipe-pane -I` types into exactly the target pane, also with synchronize-panes, in copy mode and with input disabled, and logs only its command; it replaces an existing pipe. tmux expands `#` formats and `%` time sequences in that command, so a path with an unescaped `#` or `%` fails (BR-63). `display-popup -EE`, started by `run-shell -C`, keeps the popup open when the command fails.
 - The commits use `feat:` without `!` or a `BREAKING CHANGE:` footer (`docs/contributing.md`).

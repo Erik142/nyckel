@@ -75,6 +75,19 @@ pub fn text_one_line(text: &str) -> String {
     display_one_line(OsStr::new(text))
 }
 
+/// The form of BR-78, for a text that has to tell which host asks: only the characters U+0020 to
+/// U+007E stay, so nothing is invisible and no other letter passes for an ASCII one.
+pub fn ascii_form(text: &str) -> String {
+    let mut shown = String::new();
+    for ch in text.chars() {
+        match ch {
+            ' '..='~' => shown.push(ch),
+            _ => shown.extend(ch.escape_unicode()),
+        }
+    }
+    shown
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +133,24 @@ mod tests {
     fn text_values_are_shown_in_one_line_display_form() {
         // BR-21 h: path, pattern, user, hostname and cause all pass through this form.
         assert_eq!(text_one_line("a\u{1b}b\nc\u{9b}d"), "a^[b^Jc?d");
+    }
+
+    // BR-78
+    #[test]
+    fn the_ascii_form_shows_every_other_character_as_its_code_point() {
+        let rows = [
+            (" azAZ09.-_@:~", " azAZ09.-_@:~"),
+            ("\u{0}\u{1f}\u{7f}", r"\u{0}\u{1f}\u{7f}"),
+            ("\t\n\r", r"\u{9}\u{a}\u{d}"),
+            ("\u{80}\u{85}\u{a0}", r"\u{80}\u{85}\u{a0}"),
+            ("\u{200b}\u{202e}\u{3164}", r"\u{200b}\u{202e}\u{3164}"),
+            ("p\u{430}ypal", r"p\u{430}ypal"),
+            ("e\u{301}\u{fffd}", r"e\u{301}\u{fffd}"),
+            ("\u{e0041}\u{10ffff}", r"\u{e0041}\u{10ffff}"),
+        ];
+        for (text, expected) in rows {
+            assert_eq!(ascii_form(text), expected, "{text:?}");
+        }
     }
 
     /// BR-21 i: the Cf code points of Unicode 17.0, kept apart from the implementation's table.

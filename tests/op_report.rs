@@ -71,9 +71,9 @@ fn explain_and_dry_run_of_a_rule_report_1password_without_starting_op() {
     }
 }
 
-// SC-192 row 3, and the default entry (BR-36 item 6)
+// SC-192 row 3, and a catch-all rule
 #[test]
-fn a_spaced_reference_and_the_default_report_the_same_rows() {
+fn a_spaced_reference_and_a_catch_all_rule_report_the_same_rows() {
     let (sandbox, output) = run_with(|_| (), &["--dry-run", "--pass", SPACED, "admin@h"]);
     assert_report(
         &sandbox,
@@ -85,17 +85,14 @@ fn a_spaced_reference_and_the_default_report_the_same_rows() {
         ),
     );
 
-    let (sandbox, output) = run_with(
-        |s| s.write_config(&format!("default = \"{REFERENCE}\"\n")),
-        &["explain", "bob@x"],
-    );
+    let (sandbox, output) = run_with(|s| s.catch_all_config(REFERENCE), &["explain", "bob@x"]);
     assert_report(
         &sandbox,
         &output,
         0,
         &format!(
-            "destination: bob@x\nrule: default\nentry: {REFERENCE}\nhost check: none (default \
-             entry)\n{TAIL}"
+            "destination: bob@x\nrule: <P>:1 *\nentry: {REFERENCE}\nhost check: each password \
+             prompt\n{TAIL}"
         ),
     );
 }

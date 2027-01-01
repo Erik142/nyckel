@@ -19,7 +19,7 @@ use crate::destination::{self, Destination};
 use crate::display::{display_one_line, text_one_line};
 use crate::procinfo::args::{self, ArgsError};
 use crate::procinfo::{self, Pid};
-use crate::records::{RecordLookup, RecordStore};
+use crate::records::{RecordError, RecordLookup, RecordStore};
 
 const NO_BINDING_DATA: &str = "no binding data";
 
@@ -88,23 +88,12 @@ impl HostCheck<'_> {
         }
         // The lookup is the first thing that happens (BR-32 g): a failure must not be followed
         // by an `ssh -G` that costs up to 5 s for a prompt that is aborted anyway.
-        match self.records.lookup(requester.pid, &requester.start) {
-            Ok(RecordLookup::Found) => {
-                (self.log)("release record: exists");
-                Verdict::Bound
-            }
-            Err(error) => {
-                let cause = error.to_string();
-                (self.log)(&format!(
-                    "release record: lookup failed: {}",
-                    text_one_line(&cause)
-                ));
-                Verdict::RecordUnusable(cause)
-            }
-            Ok(RecordLookup::Absent) => {
-                (self.log)("release record: none");
-                self.judge(requester, entry)
-            }
+        let lookup = self.records.lookup(requester.pid, &requester.start);
+        (self.log)(&record_line(&lookup));
+        match lookup {
+            Ok(RecordLookup::Found) => Verdict::Bound,
+            Err(error) => Verdict::RecordUnusable(error.to_string()),
+            Ok(RecordLookup::Absent) => self.judge(requester, entry),
         }
     }
 
@@ -119,7 +108,7 @@ impl HostCheck<'_> {
     /// BR-32 c: bound, or not bound with the line of FR-145.
     fn compare(&self, pid: Pid, entry: &OsStr, resolved: &Resolved) -> Verdict {
         let Resolved { destination, rules } = resolved;
-        self.log_destination(pid, destination, rules);
+        (self.log)(&destination_line(pid, destination, rules));
         if is_bound(rules, entry, destination) {
             return Verdict::Bound;
         }
@@ -131,60 +120,82 @@ impl HostCheck<'_> {
 
     /// BR-32 d: the line of FR-146.
     fn undeterminable(&self, pid: Pid, cause: &str) -> Verdict {
+        (self.log)(&undeterminable_line(pid, cause));
         let cause = text_one_line(cause);
-        (self.log)(&format!("destination of {pid}: undeterminable: {cause}"));
         Verdict::Delegate(format!(
             "cannot determine the destination of ssh process {pid}: {cause}; prompt delegated"
         ))
     }
 
-    /// R's own executable and arguments give the destination (BR-27 a, BR-33); the binding data
-    /// is read last (BR-32 b).
+    /// The binding data is read last (BR-32 b).
     fn destination_and_rules(&self, pid: Pid) -> Result<Resolved, String> {
-        // PID 0 and 1 are never R (a requester that died before this read leaves nyckel
-        // with parent 1): decided before anything about the process is read.
-        if pid <= 1 {
-            return Err(ArgsError::Gone.to_string());
-        }
-        let executable = self.target.executable(pid).map_err(|e| e.to_string())?;
-        let arguments = self.arguments(pid).map_err(|e| e.to_string())?;
-        let destination = self.target.resolve(&executable, &arguments[1..])?;
         Ok(Resolved {
-            destination,
+            destination: destination_of(self.target, pid)?,
             rules: self.rules()?,
         })
-    }
-
-    /// The arguments of R, at least argv[0].
-    fn arguments(&self, pid: Pid) -> Result<Vec<OsString>, ArgsError> {
-        let arguments = self.target.args(pid)?;
-        if arguments.is_empty() {
-            return Err(ArgsError::Read("unexpected argument data".to_owned()));
-        }
-        Ok(arguments)
     }
 
     fn rules(&self) -> Result<Vec<Rule>, String> {
         let value = self.binding.ok_or(NO_BINDING_DATA)?;
         binding_data::decode(value.as_bytes()).map_err(|e| e.to_string())
     }
+}
 
-    fn log_destination(&self, pid: Pid, destination: &Destination, rules: &[Rule]) {
-        let first = rules
-            .iter()
-            .enumerate()
-            .find(|(_, rule)| rule.matches(destination));
-        let outcome = match first {
-            Some((index, rule)) => format!(
-                "rule {} '{}' names '{}'",
-                index + 1,
-                text_one_line(rule.pattern()),
-                rule.entry
-            ),
-            None => "no rule matches".to_owned(),
-        };
-        (self.log)(&format!("destination of {pid}: {destination}: {outcome}"));
+/// The debug line of BR-35 b item 3.
+pub fn record_line(lookup: &Result<RecordLookup, RecordError>) -> String {
+    let outcome = match lookup {
+        Ok(RecordLookup::Found) => "exists".to_owned(),
+        Ok(RecordLookup::Absent) => "none".to_owned(),
+        Err(error) => format!("lookup failed: {}", text_one_line(&error.to_string())),
+    };
+    format!("release record: {outcome}")
+}
+
+/// The debug line of BR-35 b item 4 for a known destination.
+pub fn destination_line(pid: Pid, destination: &Destination, rules: &[Rule]) -> String {
+    let first = rules
+        .iter()
+        .enumerate()
+        .find(|(_, rule)| rule.matches(destination));
+    let outcome = match first {
+        Some((index, rule)) => format!(
+            "rule {} '{}' names '{}'",
+            index + 1,
+            text_one_line(rule.pattern()),
+            rule.entry
+        ),
+        None => "no rule matches".to_owned(),
+    };
+    format!("destination of {pid}: {destination}: {outcome}")
+}
+
+/// The debug line of BR-35 b item 4 when the destination or the rules are unknown.
+pub fn undeterminable_line(pid: Pid, cause: &str) -> String {
+    format!(
+        "destination of {pid}: undeterminable: {}",
+        text_one_line(cause)
+    )
+}
+
+/// The destination of R from its own executable and arguments (BR-27 a, BR-33).
+pub fn destination_of(target: &dyn Target, pid: Pid) -> Result<Destination, String> {
+    // PID 0 and 1 are never R (a requester that died before this read leaves nyckel
+    // with parent 1): decided before anything about the process is read.
+    if pid <= 1 {
+        return Err(ArgsError::Gone.to_string());
     }
+    let executable = target.executable(pid).map_err(|e| e.to_string())?;
+    let arguments = arguments(target, pid).map_err(|e| e.to_string())?;
+    target.resolve(&executable, &arguments[1..])
+}
+
+/// The arguments of R, at least argv[0].
+fn arguments(target: &dyn Target, pid: Pid) -> Result<Vec<OsString>, ArgsError> {
+    let arguments = target.args(pid)?;
+    if arguments.is_empty() {
+        return Err(ArgsError::Read("unexpected argument data".to_owned()));
+    }
+    Ok(arguments)
 }
 
 /// BR-32 c: the entry, compared byte for byte, is the one the first matching rule names. An
@@ -196,4 +207,4 @@ fn is_bound(rules: &[Rule], entry: &OsStr, destination: &Destination) -> bool {
 #[cfg(test)]
 mod record_tests;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

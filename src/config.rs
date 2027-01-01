@@ -63,6 +63,16 @@ struct Entry {
     description: Option<String>,
 }
 
+/// What happens with a destination that no rule matches (BR-68).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Unmatched {
+    /// `ssh` runs as it does without nyckel (BR-40).
+    #[default]
+    Ssh,
+    /// The operator chooses an entry at the password prompt (BR-69).
+    Pick,
+}
+
 /// What is known about the file after loading it.
 #[derive(Debug, PartialEq, Eq)]
 enum Source {
@@ -74,29 +84,18 @@ enum Source {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Config {
     source: Source,
-    default: Option<EntryName>,
     rules: Vec<Rule>,
     /// Line of each rule's `[[host]]` header, parallel to `rules`.
     rule_lines: Vec<usize>,
     entries: Vec<Entry>,
+    pub unmatched: Unmatched,
 }
 
-/// The outcome of BR-29.
+/// A rule and its position in file order.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Selection<'a> {
-    /// The first rule that matches; `index` is its position in file order.
-    Rule { index: usize, rule: &'a Rule },
-    /// No rule matches and the file defines `default`.
-    Default(&'a EntryName),
-}
-
-impl Selection<'_> {
-    pub fn entry(&self) -> &EntryName {
-        match self {
-            Self::Rule { rule, .. } => &rule.entry,
-            Self::Default(entry) => entry,
-        }
-    }
+pub struct Selection<'a> {
+    pub index: usize,
+    pub rule: &'a Rule,
 }
 
 /// BR-25: `$XDG_CONFIG_HOME/nyckel/config.toml` if that variable is an absolute path, else
@@ -170,10 +169,10 @@ pub fn parse(bytes: &[u8], path: &Path) -> Result<Config, Failure> {
         .map_err(|error| file_failure(path, error.line, &error.reason))?;
     Ok(Config {
         source: Source::Read(path.to_owned()),
-        default: parsed.default,
         rules: parsed.rules,
         rule_lines: parsed.rule_lines,
         entries: parsed.entries,
+        unmatched: parsed.unmatched,
     })
 }
 
@@ -181,10 +180,10 @@ impl Config {
     fn empty(source: Source) -> Self {
         Self {
             source,
-            default: None,
             rules: Vec::new(),
             rule_lines: Vec::new(),
             entries: Vec::new(),
+            unmatched: Unmatched::default(),
         }
     }
 
@@ -198,7 +197,7 @@ impl Config {
     pub fn references(&self) -> Vec<&EntryName> {
         let of_rules = self.rules.iter().map(|rule| &rule.entry);
         let of_tables = self.entries.iter().map(|table| &table.name);
-        let all = of_rules.chain(&self.default).chain(of_tables);
+        let all = of_rules.chain(of_tables);
         let mut references: Vec<&EntryName> = all
             .filter(|entry| entry.source() == backend::Source::OnePassword)
             .collect();
@@ -207,24 +206,16 @@ impl Config {
         references
     }
 
-    /// BR-29: the first matching rule, else the default entry, else nothing.
+    /// BR-29: the first matching rule.
     pub fn select(&self, destination: &Destination) -> Option<Selection<'_>> {
-        let first_match = self
-            .rules
-            .iter()
-            .enumerate()
-            .find(|(_, rule)| rule.matches(destination));
-        match (first_match, &self.default) {
-            (Some((index, rule)), _) => Some(Selection::Rule { index, rule }),
-            (None, Some(entry)) => Some(Selection::Default(entry)),
-            (None, None) => None,
-        }
+        let mut rules = self.rules.iter().enumerate();
+        let (index, rule) = rules.find(|(_, rule)| rule.matches(destination))?;
+        Some(Selection { index, rule })
     }
 
-    /// FR-194: the file yields no rules and no default entry, so no destination can select an
-    /// entry.
+    /// FR-194: no destination can select an entry or a picker (BR-69).
     pub fn selects_nothing(&self) -> bool {
-        self.rules.is_empty() && self.default.is_none()
+        self.rules.is_empty() && self.unmatched == Unmatched::Ssh
     }
 
     /// BR-34, generic mode: every rule in file order.
@@ -232,50 +223,44 @@ impl Config {
         &self.rules
     }
 
-    /// BR-34, mapping mode: the rules up to and including the matched rule. The default entry
-    /// has no binding data (FR-143).
+    /// BR-34, mapping mode: the rules up to and including the matched rule.
     pub fn rules_through(&self, selection: &Selection<'_>) -> &[Rule] {
-        match selection {
-            Selection::Rule { index, .. } => &self.rules[..=*index],
-            Selection::Default(_) => &[],
-        }
+        &self.rules[..=selection.index]
     }
 
-    /// BR-35 a 2: what was read, for the `config:` debug line (after its prefix).
+    /// BR-35 a 2 and BR-74: what was read, for the `config:` debug line (after its prefix).
     pub fn summary(&self) -> String {
         let shown = |path: &Path| display::display_one_line(path.as_os_str());
         match &self.source {
             Source::NoLocation => "no location".to_owned(),
             Source::Missing(path) => format!("{}: not found", shown(path)),
             Source::Read(path) => {
-                let default = self.default.as_ref().map_or_else(
-                    || "no default".to_owned(),
-                    |entry| format!("default '{entry}'"),
-                );
-                format!("{}: {} rules, {default}", shown(path), self.rules.len())
+                let unmatched = match self.unmatched {
+                    Unmatched::Ssh => "ssh",
+                    Unmatched::Pick => "pick",
+                };
+                let rules = self.rules.len();
+                format!("{}: {rules} rules, unmatched: {unmatched}", shown(path))
             }
         }
     }
 
-    /// BR-36 `rule:` value: `<path>:<line> <pattern>` or `default`.
+    /// BR-36 `rule:` value: `<path>:<line> <pattern>`.
     pub fn rule_text(&self, selection: &Selection<'_>) -> String {
-        match (selection, &self.source) {
-            (Selection::Rule { index, rule }, Source::Read(path)) => format!(
-                "{}:{} {}",
-                display::display_one_line(path.as_os_str()),
-                self.rule_lines[*index],
-                display::text_one_line(rule.pattern()),
-            ),
-            _ => "default".to_owned(),
-        }
+        let Source::Read(path) = &self.source else {
+            unreachable!("only a file that was read has rules")
+        };
+        format!(
+            "{}:{} {}",
+            display::display_one_line(path.as_os_str()),
+            self.rule_lines[selection.index],
+            display::text_one_line(selection.rule.pattern()),
+        )
     }
 
     /// BR-36 item 3: the `warning:` line of the selected rule, if FR-171 requires one.
     pub fn warning_text(&self, selection: &Selection<'_>) -> Option<String> {
-        let Selection::Rule { rule, .. } = selection else {
-            return None;
-        };
-        let pattern = rule.pattern();
+        let pattern = selection.rule.pattern();
         pattern::needs_wildcard_warning(pattern).then(|| {
             let host = pattern.rsplit_once('@').map_or(pattern, |(_, host)| host);
             format!(

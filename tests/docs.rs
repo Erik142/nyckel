@@ -105,15 +105,25 @@ fn the_example_config_selects_the_entries_that_its_comments_describe() {
     assert_explained(&example(), &rows);
 }
 
+// SC-364, FR-314
 #[test]
-fn the_default_line_of_the_example_works_when_the_comment_sign_is_removed() {
-    let commented = "\n# default = ";
-    let text = example();
-    assert_eq!(text.matches(commented).count(), 1);
+fn the_commented_unmatched_line_of_the_example_turns_the_picker_on() {
+    let (commented, active) = ("# unmatched = \"pick\"\n", "unmatched = \"pick\"\n");
+    let example = example();
+    assert_eq!(example.matches(commented).count(), 1, "{commented}");
+    let sandbox = Sandbox::new();
+    sandbox.write_config(&example.replacen(commented, active, 1));
+    let store_file = sandbox.fake_store();
+    let store = store_file.configure().entry("network/core-switch", "x");
+    store.save();
 
-    let config = text.replace(commented, "\ndefault = ");
+    // A destination with a rule, so that nothing looks for a terminal.
+    let args = ["-v", "explain", "admin@core.switch.example.net"];
+    let output = sandbox.run(&mut sandbox.nyckel(&args));
 
-    assert_explained(&config, &[("u@other.example", "default", "lab/shared")]);
+    let stderr = stderr_of(&output);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains(" rules, unmatched: pick\n"), "{stderr}");
 }
 
 /// The contents of the fenced `toml` blocks of a page.
@@ -132,8 +142,8 @@ fn every_toml_block_of_the_documentation_is_a_valid_config() {
             let sandbox = Sandbox::new();
             sandbox.write_config(block);
 
-            // An invalid file is exit 10; no rule of the blocks matches this destination, and an
-            // entry that is only a `default` is missing from the store (exit 3).
+            // An invalid file is exit 10. Only a catch-all rule matches this destination, and its
+            // entry is missing from the store (exit 3).
             let output = sandbox.run(&mut sandbox.nyckel(&["explain", "u@unknown.invalid"]));
 
             let shown = format!("{}: {block}{}", document.display(), stderr_of(&output));

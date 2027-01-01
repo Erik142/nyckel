@@ -24,6 +24,20 @@ const CLIENT_PROGRAMS: [&str; 2] = ["ssh", "scp"];
 /// The servers' logs are shared, so two tests must not run against them at once.
 static ONE_TEST_AT_A_TIME: Mutex<()> = Mutex::new(());
 
+/// Links the client programs found on the caller's `PATH` into `bin` (NFR-12, NFR-20), in the place
+/// of a fake with the same name.
+pub fn link_client_programs(bin: &Path) {
+    let found = CLIENT_PROGRAMS
+        .iter()
+        .filter_map(|name| find_in_path(name).map(|real| (bin.join(name), real)));
+    for (link, real) in found {
+        if link.exists() {
+            fs::remove_file(&link).expect("remove the fake");
+        }
+        symlink(real, link).expect("link the client program");
+    }
+}
+
 pub struct World {
     pub env: E2eEnv,
     root: TempDir,
@@ -46,18 +60,8 @@ impl World {
             fs::create_dir(world.path(dir)).unwrap();
         }
         op_guard::register_sandbox(world.root.path());
-        world.link_client_programs();
+        link_client_programs(&world.path("bin"));
         world
-    }
-
-    /// Links the client programs found on the caller's `PATH` into `bin/` (NFR-12, NFR-20).
-    fn link_client_programs(&self) {
-        let found = CLIENT_PROGRAMS
-            .iter()
-            .filter_map(|name| find_in_path(name).map(|real| (name, real)));
-        for (name, real) in found {
-            symlink(real, self.path("bin").join(name)).expect("link the client program");
-        }
     }
 
     /// Installs the fake `op` into this world's `bin/` (SC-202): `op` resolves to it and

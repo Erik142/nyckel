@@ -6,12 +6,12 @@
 const BR_37_SECTION: &str = r#"## Mapping mode (`nyckel user@host`)
 
 `nyckel [ssh arguments]` picks the password entry from the `[[host]]` rules in `config.toml`:
-the first rule that matches the `user@hostname` that `ssh -G` resolves from the arguments, or else
-the `default` entry. When there is neither, nyckel runs `ssh` with your arguments and your
-environment unchanged and reads no password: `ssh` then uses your keys, your agent or its own
-password prompt, as it does without nyckel. `nyckel explain <ssh arguments>` shows which rule
-applies. To use nyckel for every `ssh` command, define a shell function that passes `--ssh`,
-for example in fish:
+the first rule that matches the `user@hostname` that `ssh -G` resolves from the arguments. When no
+rule matches, nyckel runs `ssh` with your arguments and your environment unchanged and reads no
+password: `ssh` then uses your keys, your agent or its own password prompt, as it does without
+nyckel. With `unmatched = "pick"` in `config.toml` you choose an entry at the password prompt
+instead. `nyckel explain <ssh arguments>` shows which rule applies. To use nyckel for every `ssh`
+command, define a shell function that passes `--ssh`, for example in fish:
 
     function ssh; nyckel --ssh $argv; end
 
@@ -21,7 +21,7 @@ nyckel reads none of the arguments after `--ssh`, so `ssh -v host`, `ssh -V` and
 
 Through the function, nyckel stops with its own exit status instead of running `ssh` in these
 cases: 6 when `ssh` is not OpenSSH 8.4 or later, 10 when `config.toml` is invalid, and 11 when
-`config.toml` has a rule or a `default` and `ssh -G` fails, for example for `ssh -h` or
+`config.toml` has a rule or `unmatched = "pick"` and `ssh -G` fails, for example for `ssh -h` or
 `ssh -p 22` without a host, or when `Match exec` or hostname canonicalisation takes longer than 5 s.
 
 A `match` value is a pattern such as `root@*.lab.example`, or an address range such as
@@ -41,11 +41,10 @@ Any other `ssh` process does not get the password; its prompt goes to your origi
 `SSH_ASKPASS` or to the terminal. When nyckel checks a destination and it is not bound, or
 cannot be determined, nyckel prints a line that says so. The `ssh` processes that `ProxyJump`
 or `ProxyCommand` starts for a hop never get the password, and nyckel prints no line for them.
-nyckel refuses to start (exit 9) when no rule names `<entry>`. The `default` entry is not used
-in generic mode; add a rule with `match = "*"` to bind an entry to every host that no earlier rule
-matches. `nyckel user@host` without `--pass` checks the destination of its `ssh` process in the
-same way when a rule, not `default`, selected the entry; if that rule is `match = "*"`, every host
-that no earlier rule matches passes the check.
+nyckel refuses to start (exit 9) when no rule names `<entry>`. Add a rule with `match = "*"` to
+bind an entry to every host that no earlier rule matches. `nyckel user@host` without `--pass`
+checks the destination of its `ssh` process in the same way when a rule selected the entry; if
+that rule is `match = "*"`, every host that no earlier rule matches passes the check.
 
 Write exact hostnames, or suffix patterns that start with `*.`, such as `*.corp.example`. A `*`
 that is not followed by `.` also matches other domains: `10.0.0.*` matches

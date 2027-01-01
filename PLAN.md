@@ -1538,3 +1538,291 @@ spec rounds: 2 | tokens: n/a
 - Security lows: echo state not re-read right before the write; FIFO reopen without O_NOFOLLOW/fstat; CI image and rustup not pinned; security-model.md "two exceptions" wording.
 - Test/code hygiene: tmux-32 job does not run canary_sweep; DN-10 and an askpass cross-thread signal test; third copy of the check-and-copy secret code; files over 400 lines.
 - SC-319 manual check (release-blocking); CI run needs a push.
+
+## Plan: Pick an entry for a host without a rule, and remove `default`          spec: reqs/pick-unmatched.md (v3.6, approved)   planned: 2026-12-31   status: planned
+D3. Branch `feat/pick-unmatched`. The planner committed nothing and touched only this section.
+
+### Assumptions / open risks
+- **One `feat!:` commit** holds T-01 and T-02. All later commits are `feat:`, `test:`, `docs:` or `ci:` without `!` or `BREAKING CHANGE:`. The pull request is merged with a merge commit, not squashed.
+- Between T-02 and T-04 the BR-67 message names `unmatched = "pick"`, which is not yet accepted. Nothing is released from that state.
+- **`fzf` behaviour is unverified** (A-4, first line preselected, header width, restore on SIGTERM, typed-ahead Enter). T-03 retires this before the skeleton. If a finding contradicts the spec, stop and ask the owner.
+- **Controlling terminal (BR-73):** `/dev/tty` has one inode for all terminals. Planned lock key: the session ID (`getsid(0)`), one controlling terminal per session. File name `tty-<sid>.lock`, so `purge_stale` keeps it. "No release record" in tests must not count lock files.
+- **Lock API:** MSRV 1.87 has no `File::lock`; use `libc::flock` with `LOCK_NB` polling.
+- **BR-76:** write no rule when the hostname holds `@` (the pattern is split at the last `@`, so the rule would not match) or `<user>@<hostname>` is over 255 bytes (invalid pattern).
+- **BR-74, `-v` wrapper with BR-69 d or e false:** `picker: off: ...` is followed by the pass-through lines, not the three picker lines. If d and e both fail, name d.
+- **BR-79:** the FR-291 reason line also counts toward the height, else fewer than three list lines fit.
+- **BR-75** has no reason for a failed `tcflush`: use `fzf failed: <cause>`. After any E-111 line the signal state is c, as after a left picker.
+- **Display spoofing (not required by the spec):** a continuation line of a long hostname could read like `user: ...`. Indent continuation lines so they cannot be taken for a label (T-08).
+- **Accepted:** FR-313 writes the rule after the lock has ended (BR-72 step 7), so a queued picker can cover it. An `fzf` whose nyckel got SIGKILL stays until it is closed, next to the next picker (SC-355).
+- **Test safety:** every test with `unmatched = "pick"` runs on its own pseudo-terminal or in a `setsid` child, never on the developer's terminal. A new pty has size 0 x 0, which BR-79 refuses: set the size before nyckel can ask. `R` must not be the session leader (killing it would send SIGHUP to nyckel).
+- **`fzf` on PATH:** CI has `/usr/bin/fzf`; rows without `fzf` need a restricted `PATH`.
+- **Size limit:** `src/askpass.rs` is at 400 lines. New code goes in `src/askpass/pick.rs` and further modules.
+
+### Definition of Done (all tasks)
+- Tests first and seen failing; one test per SC, named as in the spec; no skipped or weakened tests; no new crate (NFR-31); no new warnings; no secret in arguments, environment, logs or commits.
+- Gate **F**: `cargo fmt --all -- --check`
+- Gate **CL**: `cargo clippy --locked --all-targets --features test-backend -- -D warnings && cargo clippy --locked --all-targets -- -D warnings`
+- Gate **GL**: `cargo clippy --locked --all-targets --features test-backend --target x86_64-unknown-linux-gnu -- -D warnings`
+- Gate **T**: `NYCKEL_REQUIRE_TMUX=1 NYCKEL_REQUIRE_SHELLS="bash zsh fish" cargo test --locked --features test-backend --no-fail-fast`
+- Gate **M**: `cargo +1.87.0 check --locked --all-targets --features test-backend`
+- **G** = F, CL, GL, T, M. Every code task passes G.
+- Gate **T32**: the steps of job `tmux-32` of `.github/workflows/ci.yml` in `docker run --rm --init -v "$PWD":/src:ro -w /src ubuntu:22.04` (tmux 3.2a, fzf 0.29).
+- Gate **E2E**: `e2e/run.sh up && eval "$(e2e/run.sh env)" && NYCKEL_E2E=1 cargo test --locked --features test-backend --test e2e -- --ignored --test-threads=1 pick_; e2e/run.sh down` (the full run, with the resolver entry, is `e2e.yml` and `nightly.yml`).
+- CI only: `cargo deny check`, glibc 2.31, macOS sandbox, network namespace, NFR-05 and NFR-10 release checks.
+- Never on this machine: `cargo test -- --ignored` without `--test e2e`, `NYCKEL_NATIVE_TESTS`, `scripts/bench.sh`. No push without the owner's order.
+- Closing gate: final `qa-verifier` and `code-reviewer` over the whole diff; `security-auditor` is T-11.
+
+### Execution order
+Removal first: T-01, T-02 (one commit). Walking skeleton of the picker: T-04.
+T-01, T-03 (G0) -> T-02 -> T-04 -> {T-05, T-06} (G1) -> T-07 -> T-08 -> T-09 -> {T-10, T-11} (G2) -> T-12.
+Parallel tasks use separate worktrees. T-07 to T-09 share `src/askpass/**` and `tests/pick_prompt.rs`: sequential.
+Critical path: T-01 -> T-02 -> T-04 -> T-06 -> T-07 -> T-08 -> T-09 -> T-10 -> T-12.
+
+### Tasks
+#### T-01 — Remove `default`: parser, selection, reports, tests          [x] done
+- Type: slice
+- Requirements: FR-292, FR-293, BR-67, BR-59 (`fill`), E-108
+- Agent: implementer    Priority: P0    Size: M    Parallel group: G0
+- Difficulty: D3 — breaking public config contract and the path that selects a password
+- Depends on: none
+- Files owned: `src/config.rs`, `src/config/**`, `src/preflight/**`, `src/wrapper/tests.rs`, `tests/{config_file,config_reference,mapping_selection,mapping_debug,explain_report,generic_binding,generic_debug,pass_through_report,pass_through_failures,op_report,op_preflight,mgmt_reference,fill,fill_picker,fill_failures,docs,readme_binding}.rs`, `tests/shell_setup_support/**`, `docs/usage.md` (BR-37 section only), `docs/config.example.toml`, `scripts/bench.sh` (comments), any other test that fails only because of `default`    Must not touch: `src/askpass*`, `src/fill*` behaviour, `REQS.md`, other `docs/**`
+- Context: spec "Removal of default" and "Contract changes". `Selection::Default`, `HostCheck::DefaultEntry`, `rule: default` and `no default` go; the `config:` line is `config: <path>: <n> rules` until T-05. Where a test needs only an unmatched entry, a last rule `match = "*"` replaces `default`.
+- SC: SC-325, SC-326, SC-327
+- Acceptance criteria:
+  - [x] A file with `default` of any type gives exit 10 with the BR-67 text, file and line, without the value, in bare, `explain`, `--pass` generic and `fill` runs, and for the old `ssh-pass` file; no target starts
+  - [x] `nyckel --pass router admin@h` still connects with such a file
+  - [x] `fill` offers references from `[[host]]` and `[[entry]]` only (SC-293 updated)
+  - [x] BR-37 in `docs/usage.md` and `tests/readme_binding.rs` has no `default`: status 11 `has a rule`, the generic-mode sentences as in the spec, without the `unmatched` sentence (T-12)
+  - [x] No test asserts less than before for rules, host check or binding
+- Verification: `cargo test --locked --features test-backend --test config_file --test mapping_selection --test docs --test readme_binding`; G
+- Gate: host    Risk/notes: many test files; do not commit, T-02 joins the same commit.
+
+#### T-02 — Removal: documentation and `REQS.md` contract          [x] done
+- Type: docs
+- Requirements: FR-314 (removal part), spec "Contract changes" (removal), "Documentation" 2, 6 (partly)
+- Agent: docs-writer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D2 — many IDs to change in a 3300-line file
+- Depends on: T-01
+- Files owned: `REQS.md`, `docs/configuration.md`, `docs/upgrading.md`, `docs/troubleshooting.md`, `docs/command-line.md`, `docs/security-model.md`, `docs/1password.md`, `docs/README.md`, `docs/getting-started.md`, `README.md`    Must not touch: `src/**`, `tests/**`, `reqs/**`
+- Context: edit `REQS.md` by search, never read it whole. Retire FR-139, A-31 except `--pass` over rules, BR-29 step 2, SC-123; change the IDs listed under "Texts without `default`" and "Criteria that use `default`".
+- SC: none (the documentation inspection belongs to T-12)
+- Acceptance criteria:
+  - [ ] `rg -n 'default = |rule: default|no default|default entry|default_entry' REQS.md README.md docs` finds only history, revision lines, the upgrading section and BR-67
+  - [ ] `docs/upgrading.md` has the section for 0.4.0 and older with before, after and the two differences, without the picker
+  - [ ] `REQS.md` has version 3.6 and a revision line that names `reqs/pick-unmatched.md`
+- Verification: the `rg` above; `cargo test --locked --features test-backend --test docs --test readme_binding --test config_reference --test old_name`
+- Gate: host    Risk/notes: after this, commit T-01 and T-02 together as `feat!:`.
+
+#### T-03 — Spike: `fzf`, terminal and askpass behaviour          [x] done
+- Type: spike (time box: one dispatch)
+- Requirements: A-4, FR-299, FR-303, FR-312, FR-315, FR-317, BR-73, BR-79
+- Agent: implementer    Priority: P0    Size: S    Parallel group: G0
+- Difficulty: D3 — unfamiliar terminal behaviour across `fzf` versions
+- Depends on: none
+- Files owned: `.scratch/spike-pick/**`    Must not touch: everything else
+- Context: decisions, not product code. Use shell scripts, `fzf` 0.29 (ubuntu:22.04), 0.44 (ubuntu:24.04) and the local 0.74.
+- Acceptance criteria (each answered with the command and its output, or marked not verified):
+  - [ ] Keys are read from `/dev/tty` with the list on stdin; the UI is drawn on a `/dev/tty` handle given as stderr while the parent's stderr is a file
+  - [ ] With `--header-lines` and a first item, that item is preselected; Up then Enter takes the next one; statuses for Esc, Ctrl-C and Enter with no match
+  - [ ] Usable header columns, truncation, header height limit and rows used by search, count and separator lines: a formula for BR-79
+  - [ ] After SIGTERM, echo, canonical mode and screen are restored; what remains after SIGKILL
+  - [ ] Whether a second Enter typed at once is consumed by `fzf` (decides how SC-365 row 4 is driven)
+  - [ ] A session-ID lock key works on macOS and Linux
+  - [ ] With the E2E container and real `ssh`, `scp` and `ssh -J`, the askpass child (jump host too) can open `/dev/tty`; its `ssh -G` arguments resolve
+- Verification: the report lists each question with evidence; orchestrator copies the decisions into the status log
+- Gate: host (+ Docker)
+
+#### T-04 — Walking skeleton: `unmatched`, pick run, choose and release          [x] done
+- Type: skeleton
+- Requirements: FR-294 to FR-297, FR-299, FR-302, FR-305, FR-306 (basic), BR-68, BR-69, BR-70, BR-72, E-109, D-1, D-3
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — new secret release path, environment contract
+- Depends on: T-02, T-03
+- Files owned: `src/config.rs`, `src/config/**`, `src/preflight/**`, `src/wrapper.rs`, `src/wrapper/**`, `src/report.rs`, `src/askpass.rs`, `src/askpass/**`, `src/fill.rs`, `src/fill/**`, `src/picker/**`, `src/main.rs`, `src/tty.rs`, `tests/config_file.rs`, `tests/pick_wrapper.rs`, `tests/pick_prompt.rs`, `tests/pick_support/**`, `tests/common/**`    Must not touch: `docs/**`, `REQS.md`, `e2e/**`, `.github/**`
+- Context: thinnest path from config key to released secret, reusing `binding`, `Release` and the `fill` picker (shared, not copied). Release only after BR-72 steps 1 to 4; every other case ends in the existing delegation to the terminal or an abort.
+- SC: SC-328, SC-329, SC-330, SC-336, SC-341
+- Acceptance criteria:
+  - [x] `"ssh"` and `"pick"` accepted; other values, types and positions give exit 10 with line and BR-68 reason
+  - [x] Without the option an unmatched host passes through unchanged; a pick run changes only the variables of BR-70, adds no ssh option and does no backend, `fzf` or `op` lookup before a prompt
+  - [x] The chosen entry (native and `op://`) is released once, with a release record; `default`-free rules behave as before
+  - [x] Esc and no match lead to the terminal prompt without record or read, also with `SSH_ASKPASS` set; the next prompt opens the picker again
+  - [x] All `fill` tests stay green
+- Verification: `cargo test --locked --features test-backend --test pick_wrapper --test pick_prompt --test config_file`; `NYCKEL_REQUIRE_TMUX=1 cargo test --locked --features test-backend --test 'fill*'`; G
+- Gate: host    Risk/notes: the `tests/pick_support` harness built here (sized pty, repeated `fzf` records, record count without lock files) serves T-06 to T-09.
+
+#### T-05 — Wrapper variants and reports          [x] done
+- Type: slice
+- Requirements: FR-298, BR-69, BR-74 (wrapper, `explain`, `--dry-run`, `config:` line), D-2, E-110
+- Agent: implementer    Priority: P0    Size: M    Parallel group: G1
+- Difficulty: D2 — existing report and pass-through patterns
+- Depends on: T-04
+- Files owned: `src/preflight/**`, `src/wrapper.rs`, `src/wrapper/**`, `src/report.rs`, `src/report/**`, `src/config.rs`, `src/config/**`, `tests/pick_wrapper.rs`, `tests/shell_setup.rs`, `tests/shell_setup_support/**`, `tests/{config_file,mapping_debug,generic_debug,pass_through_report,explain_report,dry_run}.rs`    Must not touch: `src/askpass*`, `src/picker/**`, `tests/pick_support/**`, `tests/pick_prompt.rs`
+- Context: spec "Option and wrapper". SC-226 and SC-228 get `unmatched = "pick"` and must open no picker.
+- SC: SC-331, SC-332, SC-333, SC-334, SC-335
+- Acceptance criteria:
+  - [ ] With no rules and `"pick"`, `ssh -G` runs once before `ssh`; its failure is exit 11
+  - [ ] No controlling terminal, `SSH_ASKPASS_REQUIRE=force|prefer` with another program, no arguments and `-V` pass through with unchanged arguments and environment and no nyckel line
+  - [ ] Matched hosts, generic mode, `--pass` and wrapper commands behave as with `"ssh"`
+  - [ ] `explain`, `--dry-run` and `-v` print the BR-74 lines; `config:` ends in `, unmatched: ssh|pick` in all modes
+- Verification: `cargo test --locked --features test-backend --test pick_wrapper --test shell_setup --test explain_report --test dry_run --test mapping_debug`; G
+- Gate: host
+
+#### T-06 — Askpass order: refusals, aborts, hardening, debug lines          [x] done
+- Type: slice (security)
+- Requirements: FR-308, BR-71 (BR-04 a to d, f), BR-72, BR-74 (askpass), BR-77, D-5, E-113 to E-115, E-118
+- Agent: implementer    Priority: P0    Size: M    Parallel group: G1
+- Difficulty: D3 — order of checks decides between prompt, abort and a second release
+- Depends on: T-04
+- Files owned: `src/askpass.rs`, `src/askpass/**`, `src/abort.rs`, `src/abort/**`, `src/binding.rs`, `src/binding/**`, `src/picker/**`, `tests/pick_prompt.rs`, `tests/pick_support/**`    Must not touch: `src/preflight/**`, `src/wrapper*`, `src/config*`, `src/report*`
+- Context: spec BR-72 and BR-77. Askpass runs can be tested without the wrapper (`FAKE_SSH_SELF_BIND`, `NYCKEL_ENTRY=?`). Injected steps for hardening, as in SC-315.
+- SC: SC-342, SC-343, SC-348, SC-349, SC-368, SC-369, SC-372, SC-373
+- Acceptance criteria:
+  - [ ] A second password prompt after a release aborts without a picker; a failed record lookup aborts before `ssh -G` and `fzf`
+  - [ ] Every failure after the choice aborts with the E-15 to E-19 or E-75 to E-78 reason, stdout empty; no line shows `?` as an entry, and `(entry '...')` appears only after a choice
+  - [ ] Failed hardening or handlers: abort on the way to a picker or an abort, else exit 1 without opening `/dev/tty` and without a BR-75 line
+  - [ ] A requester that fails BR-04 gets the terminal prompt without a line or a read
+  - [ ] `-v` writes the BR-74 lines in order
+- Verification: `cargo test --locked --features test-backend --test pick_prompt --test release_records --test abort_basic`; `cargo test --locked --features test-backend --bin nyckel askpass`; G
+- Gate: host
+
+#### T-07 — Lock, waiting, signals, end of `ssh`, reasons of BR-75          [x] done
+- Type: slice (concurrency)
+- Requirements: FR-307, FR-310, FR-311, FR-312, FR-318, BR-73, BR-75, BR-80, D-7, D-9, E-111, E-116, E-117, E-119
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — inter-process lock, signal states, child and parent supervision
+- Depends on: T-05, T-06
+- Files owned: `src/askpass.rs`, `src/askpass/**`, `src/delegate.rs`, `src/picker/**`, `src/process_guard.rs`, `src/process_guard/**`, `src/records.rs`, `src/tty.rs`, `tests/pick_lock.rs`, `tests/pick_prompt.rs`, `tests/pick_support/**`, `tests/common/**`    Must not touch: `src/preflight/**`, `src/wrapper*`, `src/config*`
+- Context: spec BR-73 and BR-80. Settle the state design (lock wait, `fzf` wait that watches `getppid`, change from state a to c, restore of the saved terminal state) first and state it in the report. The test limit is `NYCKEL_TEST_LOCK_TIMEOUT_MS`, `test-backend` only; the message keeps saying 60 s.
+- SC: SC-344, SC-350, SC-351, SC-353, SC-354, SC-355, SC-370, SC-371
+- Acceptance criteria:
+  - [x] At most one `fzf` per terminal; other pick-run questions wait; two terminals do not wait for each other; SIGKILL of the holder frees the lock within 1 s
+  - [x] After the limit the prompt appears without the lock, with the BR-75 line only when a picker was due
+  - [x] Each BR-75 reason except size and timeout gives exactly its one line, a working prompt and no read
+  - [x] Signals give the statuses of BR-80; SIGTERM reaches R only in state a; `fzf` has ended and echo is on
+  - [x] R killed while waiting or picking: nyckel and `fzf` end within 1 s, exit 1, no read
+- Verification: `cargo test --locked --features test-backend --test pick_lock --test pick_prompt --test abort_signals --test prompt_terminal`; `cargo test --locked --features test-backend --bin nyckel process_guard`; G; T32 extended with `--test 'pick_*'`
+- Gate: host (+ Docker)    Risk/notes: highest risk of the feature; flaky timing tests are a defect, not a retry.
+
+#### T-08 — Picker screen: destination, size, hidden characters, first line, typed input          [x] done
+- Type: slice (security)
+- Requirements: FR-300 to FR-304, FR-315 to FR-317, BR-78, BR-79, D-7, D-8, E-111, E-112
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — untrusted host text on the operator's screen and accidental release
+- Depends on: T-07
+- Files owned: `src/askpass/**`, `src/picker/**`, `src/tty.rs`, `src/display.rs`, `tests/pick_prompt.rs`, `tests/pick_support/**`, `tests/common/pty.rs`, `tests/common/tmux.rs`    Must not touch: `src/preflight/**`, `src/wrapper*`, `src/process_guard*`
+- Context: spec FR-300 to FR-304 with the formula of T-03. Line splitting and escaping are pure functions with table tests. Real-`fzf` tests skip without `fzf` and fail with `NYCKEL_REQUIRE_TMUX`; use `tmux capture-pane` to read the screen.
+- SC: SC-337, SC-338, SC-339, SC-340, SC-365, SC-366, SC-367, SC-374
+- Acceptance criteria:
+  - [x] `host:` and `user:` are complete, escaped per BR-78, with indented continuation lines, and nothing of the prompt
+  - [x] Too small, 0 x 0 or shrunk terminal: BR-75 line, terminal prompt, no read
+  - [x] Stray or typed-ahead Enter never releases; Up and Enter releases
+  - [x] With stderr in a file the list is on the terminal and the file has no escape sequence
+  - [x] Ctrl-C leads to the prompt; a second Ctrl-C ends `ssh` with echo on and no read
+- Verification: `NYCKEL_REQUIRE_TMUX=1 cargo test --locked --features test-backend --test pick_prompt`; `cargo test --locked --features test-backend --bin nyckel picker`; G; T32 extended with `--test 'pick_*'`
+- Gate: host (+ Docker)
+
+#### T-09 — Other prompts, jump hosts, rule hint, secrecy sweep          [x] done
+- Type: slice (security)
+- Requirements: FR-301, FR-309, FR-313, BR-71, BR-76, D-4, D-6
+- Agent: implementer    Priority: P0    Size: M    Parallel group: -
+- Difficulty: D3 — relaxes "only the outermost ssh" (A-05) and touches secrecy
+- Depends on: T-08
+- Files owned: `src/askpass.rs`, `src/askpass/**`, `src/delegate.rs`, `src/binding.rs`, `src/binding/**`, `testbins/fake_ssh.rs`, `tests/pick_prompt.rs`, `tests/canary_sweep.rs`, `tests/pick_support/**`    Must not touch: `src/preflight/**`, `src/wrapper*`
+- Context: spec BR-71. The relaxation of BR-04 e applies only to `NYCKEL_ENTRY=?`. `fake-ssh` needs a knob for the arguments of its child (today fixed to `-W child-host:22`, with no destination).
+- SC: SC-345, SC-346, SC-347, SC-352, SC-356
+- Acceptance criteria:
+  - [x] Host key, passphrase, verification code and new password get the terminal prompt; `confirm` and `none` go to `SSH_ASKPASS`; no `fzf`
+  - [x] Jump host and target each get a picker and their own secret once; a jump host with a rule, or behind a matched target, gets no picker and no read
+  - [x] The written rule, added to the file, is named by `explain`; none for `fe80::1%en0`, a hostname with `@` or an over-long pattern; the file is unchanged
+  - [x] No secret in arguments, environment, input or output of `fzf`, stderr, terminal or any regular file; positive control at `ssh`
+  - [x] Rule and generic runs keep BR-04 e (existing tests unchanged)
+- Verification: `cargo test --locked --features test-backend --test pick_prompt --test canary_sweep --test prompt_routing --test release_binding`; `cargo test --locked --features test-backend --bin nyckel binding`; G
+- Gate: host
+
+#### T-10 — End to end with real OpenSSH, CI and latency          [x] done (CONDITIONAL: CI not run)
+- Type: slice
+- Requirements: FR-299, FR-305, FR-309, NFR-19, NFR-30, NFR-31, D-3, E-113
+- Agent: implementer    Priority: P0    Size: M    Parallel group: G2
+- Difficulty: D3 — real `ssh` on a terminal, new authentication server
+- Depends on: T-09
+- Files owned: `tests/e2e.rs`, `tests/e2e_common/**`, `e2e/**`, `.github/workflows/{e2e,nightly,ci}.yml`, `scripts/bench.sh`, `scripts/e2e-local.sh`    Must not touch: `src/**`, `docs/**`
+- Context: tests run nyckel on a pty with a stand-in `fzf`. A new server (port 2204) needs public-key authentication for a passphrase key (SC-359, SC-362) and a second question `Verification code: ` (small PAM module or equivalent); add it to `run.sh`, `entrypoint.sh`, `probe.sh`. In `ci.yml` the `tmux-32` job also runs `--test 'pick_*'`. Product defects go back to `implementer` with their own `src` scope.
+- SC: SC-357, SC-358, SC-359, SC-360, SC-361, SC-362
+- Acceptance criteria:
+  - [x] `ssh` and `scp -S nyckel` log one accepted and no failed password; a wrong choice gives exactly one failed attempt on both servers
+  - [x] Host key, passphrase and verification code are answered on the terminal without a picker; three tries remain after Esc
+  - [x] `-J` logs one accepted password on each server; key login and `BatchMode=yes` never start `fzf`
+  - [x] Passes with the distribution client; `nightly.yml` covers 8.4p1 (report as not run until CI has run)
+  - [x] `scripts/bench.sh` measures NFR-30 (100 entries, 50 runs); the owner runs it, not the agent
+  - [x] Actions stay pinned by SHA, `permissions` unchanged
+- Verification: Gate E2E; `bash -n scripts/bench.sh`; `actionlint`; G
+- Gate: host (+ Docker), CI
+
+#### T-11 — Security audit of the whole diff          [x] done (audit: 0 critical, 0 high; 2 medium, 1 low being fixed)
+- Type: security
+- Requirements: FR-301, FR-304, FR-308, FR-309, FR-316, BR-71, BR-72, BR-73, BR-80
+- Agent: security-auditor    Priority: P0    Size: S    Parallel group: G2
+- Difficulty: D3 — a password can reach a host chosen by an untrusted URL
+- Depends on: T-09
+- Files owned: none (read only)    Must not touch: everything
+- Context: review `git diff main`: second release, release to a non-`ssh` process, BR-04 e relaxation, lock file (symlink, mode), terminal spoofing, signal and hardening order, `fzf` environment, removal leftovers.
+- Acceptance criteria:
+  - [ ] Each of the points above has a result; every Critical or High finding is fixed by `implementer` with a regression test before T-12
+- Verification: audit report; G after fixes
+- Gate: host
+
+#### T-12 — Documentation of the picker and remaining contracts          [x] done (SC-363 open, owner)
+- Type: docs
+- Requirements: FR-314, "Documentation" 1 to 8, "Contract changes"
+- Agent: docs-writer    Priority: P1    Size: M    Parallel group: -
+- Difficulty: D2 — security wording that must not promise more than the code does
+- Depends on: T-10, T-11
+- Files owned: `docs/**`, `README.md`, `REQS.md`, `reqs/index.md`, `reqs/fill.md`, `reqs/shell-setup.md`, `reqs/rename-nyckel.md`, `tests/docs.rs`, `tests/readme_binding.rs`, the usage text in `src/cli.rs` only if it names `default`    Must not touch: other `src/**`, `reqs/pick-unmatched.md`
+- Context: contract changes "Exceptions for pick runs", NFR-29 in `reqs/fill.md`, SC-226, SC-228 and documentation point 4 in `reqs/shell-setup.md`, documentation point 8 and A-5 in `reqs/rename-nyckel.md`, new BR-37 sentences. State that the shown host is not proof of the machine.
+- SC: SC-363 (manual, owner), SC-364
+- Acceptance criteria:
+  - [x] Every point of "Documentation" 1 to 8 is present; no page offers `default`; `# unmatched = "pick"` of the example is parsed by a test
+  - [x] `REQS.md` carries every item of "Contract changes"
+  - [ ] SC-363 is listed as an open owner check in the pull request text
+- Verification: `cargo test --locked --features test-backend --test docs --test readme_binding --test config_reference --test old_name`; inspection per SC-364; `mdbook build` if installed (not installed here)
+- Gate: host
+
+### Manual checks (owner, release-blocking)
+- SC-363: macOS and Linux with the real store: `ssh`, `scp`, `git fetch --jobs=4` with two submodules on unmatched hosts, plain terminal and tmux; record the store dialogs (A-5).
+- NFR-30: `NYCKEL_BENCH_NATIVE=1 scripts/bench.sh`.
+
+### Traceability
+| Requirement | Tasks | Verified by |
+|---|---|---|
+| FR-292, FR-293, BR-67, E-108 | T-01, T-02 | SC-325 to SC-327 |
+| FR-294 to FR-297, BR-68, BR-70, E-109 | T-04 | SC-328 to SC-330 |
+| FR-298, BR-69, BR-74, D-2, E-110 | T-05, T-06 | SC-331 to SC-335, SC-372 |
+| FR-299, FR-302, FR-305 | T-04, T-10 | SC-336, SC-357 |
+| FR-300, FR-301, FR-303, FR-304, FR-315 to FR-317, BR-78, BR-79, D-8 | T-08 | SC-337 to SC-340, SC-365 to SC-367 |
+| FR-306, E-112 | T-04, T-08 | SC-341, SC-365 |
+| FR-307, BR-75, E-111 | T-07, T-08 | SC-344, SC-367, SC-370 |
+| FR-308, BR-72, BR-77, D-5, E-113 to E-115, E-118 | T-06, T-10 | SC-342, SC-343, SC-349, SC-358, SC-368, SC-369, SC-373 |
+| FR-309, D-3, D-4 | T-09, T-10 | SC-345, SC-359, SC-360, SC-362 |
+| BR-71, D-6 | T-06, T-09 | SC-346 to SC-348, SC-361 |
+| FR-310, FR-318, BR-73, D-9, E-119 | T-07 | SC-353 to SC-355, SC-370 |
+| FR-311, FR-312, BR-80, D-7, E-116, E-117 | T-07, T-08 | SC-350, SC-351, SC-371, SC-374 |
+| FR-313, BR-76 | T-09 | SC-352 |
+| Secrecy | T-09, T-11 | SC-356 |
+| FR-314, D-1 | T-02, T-12 | SC-364, SC-328 |
+| NFR-19, NFR-30, NFR-31 | T-10, owner | SC-330, SC-362, bench, `Cargo.toml` unchanged |
+
+### Task status log   (orchestrator updates checkboxes; never delete history)
+- 2026-12-31: planned (12 tasks; G0 = T-01, T-03; G1 = T-05, T-06; G2 = T-10, T-11).
+- 2026-12-31: T-01 implemented, uncommitted until T-02. Gates: fmt, clippy green; tests red only in `docs.rs` (T-02) and `old_name.rs` (allow-list).
+- 2026-12-31: T-03 done (`.scratch/spike-pick/`), no contradiction with the spec. T-04: default fzf layout, header lines fed in reverse, fzf stderr on a `/dev/tty` handle, `--bind=ctrl-z:ignore`. T-07: lock key = session ID, `flock` on a close-on-exec fd; save the terminal state while in the foreground, restore it and reset the screen after fzf dies by a signal. T-08: big enough = `C > 3 && n + 5 <= R`, header text at most `C - 3`, checked before fzf starts.
+- 2026-12-31: T-04 done, gates green (1332 tests). Not safe to release before T-07 to T-09.
+- 2026-12-31: T-05 and T-06 done and merged, gates green (1349 tests). The first picker line (FR-315) was pulled forward from T-08.
+- 2026-12-31: T-07 done, gates green (1364 tests, macOS; pick tests also on ubuntu:22.04 per implementer). FR-304 pulled forward from T-08. ci.yml tmux-32 job does not run pick_* yet (T-10).
+- 2026-12-31: T-08 done, gates green. Open: two T-07 signal tests flaky on Linux under load; one unexplained 2.24 s run of the_picker_ends_when_ssh_ends (limit 1 s).
+- 2027-01-01 T-09 done: gates green on macOS (1392 passed, 0 failed); new tests not run on Linux. Flaky signal/1 s tests fixed (test code only, verified on Linux). Open: flake in a_failure_after_the_choice_aborts; the FR-313 hint for a jump host leads to a delegated prompt (BR-71), decide in T-11/T-12.
+- 2027-01-01 audit fixes (M-1, M-2, L-1, jump hint; spec 3.7) staged; macOS gates green, Linux run of the new behaviour still open.
+- 2027-01-01 T-12 done, gates green (1403 passed, macOS). Open: SC-363 and the NFR-30 bench (owner), Linux run of the audit-fix behaviour, final review.
+- 2027-01-01 final review: qa-verifier CONDITIONAL (46 pass, 0 fail; E2E and SC-363 open at that time), code-reviewer 0 blocker/major, security re-check 0 above low; review fixes done. Open: SC-363 and NFR-30 bench (owner); BR-72 step 6 still lists size before discard (code follows BR-79).
+
+### Metrics
+size: feature | difficulty: D3 | tasks: 12 | review findings: 0 blockers, 0 majors, minors fixed or listed in the PR | tokens: n/a

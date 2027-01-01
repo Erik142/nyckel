@@ -17,6 +17,7 @@ const ONE_RULE: &str = "[[host]]\nmatch = \"admin@h\"\nentry = \"router\"\n";
 struct FakeProbe {
     check: fn() -> Result<SshCheck, Failure>,
     resolve: fn() -> Result<Option<Destination>, Failure>,
+    picker_off: Option<&'static str>,
     calls: RefCell<Vec<&'static str>>,
 }
 
@@ -30,6 +31,7 @@ impl FakeProbe {
                 })
             },
             resolve: || Ok(Some(destination("admin", "h"))),
+            picker_off: None,
             calls: RefCell::new(Vec::new()),
         }
     }
@@ -52,6 +54,10 @@ impl Probe for FakeProbe {
 
     fn outer_wrapper(&self) -> Option<crate::procinfo::Pid> {
         None
+    }
+
+    fn picker_off(&self) -> Option<&'static str> {
+        self.picker_off
     }
 
     fn old_store(&self) -> Box<dyn Backend> {
@@ -139,7 +145,9 @@ fn mapping(env: &Env, probe: &FakeProbe, backend: &Exists) -> (Result<Plan, Fail
 fn chosen(plan: Plan) -> Choice {
     match plan.route {
         Route::Entry(choice) => choice,
-        Route::PassThrough => panic!("expected a selected entry, got pass-through"),
+        route @ (Route::PassThrough | Route::Pick) => {
+            panic!("expected a selected entry, got {route:?}")
+        }
     }
 }
 
@@ -158,7 +166,6 @@ fn config_path(env: &Env) -> String {
 fn host_check_text_follows_the_selection() {
     // BR-36 item 6.
     assert_eq!(HostCheck::EachPrompt.to_string(), "each password prompt");
-    assert_eq!(HostCheck::DefaultEntry.to_string(), "none (default entry)");
     assert_eq!(HostCheck::PassOption.to_string(), "none (--pass)");
 }
 
@@ -185,7 +192,7 @@ fn refusal_without_a_location_says_so() {
 }
 
 #[test]
-fn mapping_without_a_matching_rule_or_default_passes_through_without_a_backend_call() {
+fn mapping_without_a_matching_rule_passes_through_without_a_backend_call() {
     let (_dir, env) = env_with_config("[[host]]\nmatch = \"root@other\"\nentry = \"x\"\n");
     let (probe, backend) = (FakeProbe::answering(), Exists::answering(true));
 
@@ -207,7 +214,7 @@ fn mapping_without_a_matching_rule_or_default_passes_through_without_a_backend_c
 }
 
 #[test]
-fn a_config_without_rules_and_default_skips_ssh_g_for_a_run_but_not_for_explain() {
+fn a_config_without_rules_skips_ssh_g_for_a_run_but_not_for_explain() {
     let (_dir, env) = env_with_config("# no rules\n");
     let backend = Exists::answering(true);
     let (run_probe, explain_probe) = (FakeProbe::answering(), FakeProbe::answering());
@@ -235,8 +242,64 @@ fn a_config_without_rules_and_default_skips_ssh_g_for_a_run_but_not_for_explain(
     assert_eq!(backend.asked.get(), 0);
 }
 
+// BR-69, BR-74
 #[test]
-fn a_missing_config_file_with_no_default_also_passes_through_without_ssh_g() {
+fn pick_without_a_matching_rule_is_a_pick_run_only_with_a_terminal() {
+    let picker: &[&str] = &[
+        "destination: admin@h",
+        "rule: none (picker)",
+        "entry: chosen at the prompt",
+        "host check: none (chosen at the prompt)",
+    ];
+    let pass_through: &[&str] = &[
+        "destination: admin@h",
+        "rule: none (pass-through)",
+        "entry: none",
+    ];
+    let other = "[[host]]\nmatch = \"root@other\"\nentry = \"x\"\n";
+    let rows = [
+        ("", None, picker),
+        (other, None, picker),
+        ("", Some("no terminal"), pass_through),
+        (other, Some("no terminal"), pass_through),
+    ];
+    for (rules, picker_off, lines) in rows {
+        let (_dir, env) = env_with_config(&format!("unmatched = \"pick\"\n{rules}"));
+        let backend = Exists::answering(true);
+        let probe = FakeProbe {
+            picker_off,
+            ..FakeProbe::answering()
+        };
+
+        let (planned, trace) = mapping(&env, &probe, &backend);
+
+        let route = planned.unwrap().route;
+        let picks = matches!(route, Route::Pick);
+        let passes = matches!(route, Route::PassThrough);
+        assert_eq!(
+            (picks, passes),
+            (picker_off.is_none(), picker_off.is_some())
+        );
+        assert_eq!(trace.lines, lines);
+        assert_eq!(probe.calls(), ["check_ssh", "resolve"]);
+        assert_eq!((backend.asked.get(), trace.checked), (0, None));
+    }
+}
+
+#[test]
+fn pick_does_not_change_a_destination_with_a_rule() {
+    let (_dir, env) = env_with_config(&format!("unmatched = \"pick\"\n{ONE_RULE}"));
+    let (probe, backend) = (FakeProbe::answering(), Exists::answering(true));
+
+    let (planned, _trace) = mapping(&env, &probe, &backend);
+
+    let choice = chosen(planned.unwrap());
+    assert_eq!(choice.entry, router());
+    assert_eq!(choice.binding.as_deref(), Some("1\nrouter\tadmin@h"));
+}
+
+#[test]
+fn a_missing_config_file_also_passes_through_without_ssh_g() {
     let (dir, mut env) = env_with_config("");
     env.config_location = Some(dir.path().join("absent.toml"));
     let (probe, backend) = (FakeProbe::answering(), Exists::answering(true));
@@ -249,16 +312,20 @@ fn a_missing_config_file_with_no_default_also_passes_through_without_ssh_g() {
 }
 
 #[test]
-fn a_default_entry_is_still_checked_and_selected_when_no_rule_matches() {
-    let (_dir, env) = env_with_config("default = \"fallback\"\n");
+fn a_last_catch_all_rule_is_selected_checked_and_bound_when_no_other_rule_matches() {
+    let (_dir, env) = env_with_config(
+        "[[host]]\nmatch = \"root@other\"\nentry = \"x\"\n\
+         [[host]]\nmatch = \"*\"\nentry = \"fallback\"\n",
+    );
     let (probe, backend) = (FakeProbe::answering(), Exists::answering(true));
 
     let (planned, _trace) = mapping(&env, &probe, &backend);
 
     let choice = chosen(planned.unwrap());
     assert_eq!(choice.entry.as_str(), "fallback");
-    assert_eq!(choice.host_check, HostCheck::DefaultEntry);
-    assert_eq!(choice.binding, None);
+    assert_eq!(choice.host_check, HostCheck::EachPrompt);
+    let binding = choice.binding.as_deref();
+    assert_eq!(binding, Some("1\nx\troot@other\nfallback\t*"));
     assert_eq!(backend.asked.get(), 1);
 }
 

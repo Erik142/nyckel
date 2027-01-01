@@ -1,4 +1,5 @@
-//! End-to-end with a real OpenSSH client and servers: SC-78 to SC-85 (NFR-11, NFR-14).
+//! End-to-end with a real OpenSSH client and servers: SC-78 to SC-85 (NFR-11, NFR-14),
+//! and SC-357 to SC-362 in `e2e_common/pick_scenarios.rs`.
 //! nyckel runs with the fake backend; the proof that the one-attempt guarantee holds is in
 //! the sshd logs (FR-21, FR-23, FR-66, BR-13, C-07, C-08, C-14, C-15).
 //!
@@ -11,12 +12,13 @@
 //! ```
 //!
 //! With `--ignored` and no environment they fail with a message that says what is missing.
-//! Variables: `NYCKEL_E2E=1`, `E2E_LOG_DIR`, `E2E_SSH_CONFIG` (all from `e2e/run.sh env`);
-//! optional `NYCKEL_E2E_CLIENT=distro|openssh-8.4p1` and `NYCKEL_E2E_RECORD_DIR`.
+//! Variables: `NYCKEL_E2E=1`, `E2E_LOG_DIR`, `E2E_SSH_CONFIG`, `E2E_KEY_DIR` (all from
+//! `e2e/run.sh env`); optional `NYCKEL_E2E_CLIENT=distro|openssh-8.4p1` and `NYCKEL_E2E_RECORD_DIR`.
 #![cfg(feature = "test-backend")]
 
 mod common;
 mod e2e_common;
+mod pick_support;
 
 use std::fs;
 use std::os::unix::process::ExitStatusExt;
@@ -389,6 +391,7 @@ fn the_environment_defaults_to_the_distribution_client_and_no_fixture_directory(
         "NYCKEL_E2E" => Some("1".to_owned()),
         "E2E_LOG_DIR" => Some("/logs".to_owned()),
         "E2E_SSH_CONFIG" => Some("/cfg".to_owned()),
+        "E2E_KEY_DIR" => Some("/keys".to_owned()),
         _ => None,
     };
 
@@ -397,6 +400,7 @@ fn the_environment_defaults_to_the_distribution_client_and_no_fixture_directory(
     assert_eq!(env.client, Client::Distro);
     assert_eq!(env.record_dir, None);
     assert_eq!(env.log_dir.to_str(), Some("/logs"));
+    assert_eq!(env.key_dir.to_str(), Some("/keys"));
 }
 
 #[test]

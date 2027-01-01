@@ -1,4 +1,5 @@
 use super::*;
+use crate::preflight::Choice;
 
 fn os(list: &[&str]) -> Vec<OsString> {
     list.iter().map(OsString::from).collect()
@@ -17,7 +18,7 @@ fn env_of(command: &Command) -> Vec<(String, Option<String>)> {
 fn choice() -> Choice {
     Choice {
         entry: EntryName::parse(OsStr::new("router")).unwrap(),
-        host_check: crate::preflight::HostCheck::DefaultEntry,
+        host_check: crate::preflight::HostCheck::PassOption,
         binding: None,
     }
 }
@@ -70,19 +71,19 @@ fn generic_mode_adds_no_argument_and_ignores_the_checked_ssh() {
     assert_eq!(args, os(&["a", "", "b c"]));
 }
 
+// FR-189, FR-296
 #[test]
-fn pass_through_execs_the_checked_ssh_with_the_arguments_exactly_as_given() {
+fn pass_through_and_a_pick_run_exec_the_checked_ssh_with_the_arguments_exactly_as_given() {
     let given = os(&["--", "-o", "", "admin@h", "uptime"]);
 
-    let (program, args) = program_and_args(
-        Target::Ssh {
-            args: given.clone(),
-        },
-        &plan(Route::PassThrough),
-    );
+    for route in [Route::PassThrough, Route::Pick] {
+        let args = given.clone();
 
-    assert_eq!(program, "/opt/bin/ssh");
-    assert_eq!(args, given);
+        let (program, args) = program_and_args(Target::Ssh { args }, &plan(route));
+
+        assert_eq!(program, "/opt/bin/ssh");
+        assert_eq!(args, given);
+    }
 }
 
 #[test]

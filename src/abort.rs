@@ -144,8 +144,9 @@ fn pidfd_send_signal(pidfd: &std::os::fd::OwnedFd, signal: Signal) -> io::Result
     }
 }
 
-/// Reports `reason`, closes stdout, stops the ssh process and ends askpass with status 1.
-pub fn abort_connection(requester: &Requester, entry: &OsStr, reason: &str) -> ! {
+/// Reports `reason`, closes stdout, stops the ssh process and ends askpass with status 1. `entry`
+/// is `None` while a pick run has no chosen entry (BR-77).
+pub fn abort_connection(requester: &Requester, entry: Option<&OsStr>, reason: &str) -> ! {
     // A signal during the abort must not end askpass before ssh has been signalled.
     process_guard::block_handled_signals();
     let status = run_abort(&Live(requester), entry, reason, &mut io::stderr());
@@ -153,12 +154,10 @@ pub fn abort_connection(requester: &Requester, entry: &OsStr, reason: &str) -> !
 }
 
 /// BR-13 a to f; returns the exit status of g. A closed stderr must not change it.
-fn run_abort(os: &impl Os, entry: &OsStr, reason: &str, err: &mut impl Write) -> i32 {
-    let _ = writeln!(
-        err,
-        "nyckel: {reason} (entry '{}'); aborting connection",
-        display_one_line(entry)
-    );
+fn run_abort(os: &impl Os, entry: Option<&OsStr>, reason: &str, err: &mut impl Write) -> i32 {
+    let entry = entry.map(|entry| format!(" (entry '{}')", display_one_line(entry)));
+    let entry = entry.unwrap_or_default();
+    let _ = writeln!(err, "nyckel: {reason}{entry}; aborting connection");
     os.close_stdout();
     stop_requester(os, err);
     ABORT_STATUS

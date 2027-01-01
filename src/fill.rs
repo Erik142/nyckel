@@ -7,20 +7,16 @@ use std::time::Instant;
 
 use crate::backend::onepassword::{self, ReadError, ReadSpec};
 use crate::backend::{Backend, BackendError, EntryName, Source};
-use crate::config::{self, Config};
-use crate::display::text_one_line;
+use crate::config;
 use crate::error::{Failure, code};
 use crate::mgmt;
+use crate::picker::{self, Offer, item, shown};
 use crate::process_guard::{self, LINE_CAPACITY, ProtectedLine, SignalGuard};
-use crate::selfpath::is_executable_file;
 use echo::EchoState;
-use entries::Offer;
 use tmux::{PaneState, Tmux};
 
 mod delivery;
 mod echo;
-mod entries;
-mod picker;
 mod tmux;
 
 pub use tmux::PaneId;
@@ -43,11 +39,11 @@ pub fn run(request: &Request, backend: &dyn Backend) -> Result<(), Failure> {
     let pane = &request.pane;
     let first = tmux.check_pane(pane)?;
     let install = || SignalGuard::install(process_guard::SIGINT_STATUS);
-    let list = || entries::offer(backend.list(), &config);
+    let list = || picker::offer(backend.list(), &config);
     let (_guard, offer) = protect_then(process_guard::limit_core_dump, install, list)?;
     let header = header(pane, &first, &tmux.last_line(pane)?, &offer);
     let items: Vec<String> = offer.entries.iter().map(|e| item(e, &config)).collect();
-    let Some(position) = picker::choose(&fzf, &header, &items)? else {
+    let Some(position) = picker::choose(picker::command(&fzf), &header, &items)? else {
         return Ok(());
     };
     let entry = &offer.entries[position];
@@ -97,35 +93,13 @@ fn header(pane: &PaneId, state: &PaneState, last_line: &str, offer: &Offer) -> V
         format!("last line: {last_line}"),
         format!("input in the pane: {}", EchoState::of(state)),
     ];
-    if let Some(error) = &offer.list_failure {
-        lines.push(format!("the native entries cannot be listed: {error}"));
-    }
+    lines.extend(offer.unlisted_line());
     lines
 }
 
-/// The line of `entry` in the picker (FR-276). A name never has two spaces in a row, so it is
-/// clear where the description starts.
-fn item(entry: &EntryName, config: &Config) -> String {
-    match config.description(entry) {
-        Some(description) => format!("{entry}  {description}"),
-        None => entry.to_string(),
-    }
-}
-
-/// The form in which `fill` shows a text that it does not control (FR-278).
-fn shown(text: &str) -> String {
-    text_one_line(text).replace('\t', " ")
-}
-
-/// The first executable `name` in the absolute elements of `PATH`: an empty or relative element
-/// would resolve against the working directory.
 fn find_program(name: &str) -> Result<PathBuf, Failure> {
-    let path_var = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path_var)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(name))
-        .find(|candidate| is_executable_file(candidate))
-        .ok_or_else(|| Failure::general(format!("fill needs {name}: not found in PATH")))
+    let missing = || Failure::general(format!("fill needs {name}: not found in PATH"));
+    picker::find_program(name).ok_or_else(missing)
 }
 
 /// Reads the secret of `entry` from the backend that serves it (FR-285, BR-44).

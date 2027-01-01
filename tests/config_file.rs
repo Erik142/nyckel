@@ -1,6 +1,6 @@
 //! The config file through the binary: location (SC-120), missing file (SC-115), the checks of
-//! BR-28 (SC-116) and the fallback to the old file (BR-52). Every exit-10 row
-//! also shows that nothing started after the version check: no `ssh -G`, no connecting ssh, no
+//! BR-28 (SC-116), the removed key `default` (SC-325 to SC-327), the values of `unmatched` (SC-328)
+//! and the fallback to the old file (BR-52). Every exit-10 row also shows that nothing started after the version check: no `ssh -G`, no connecting ssh, no
 //! backend operation, and no canary in stderr.
 #![cfg(feature = "test-backend")]
 
@@ -13,6 +13,8 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
+use common::pty::{Pty, WAIT};
+use common::tmux::Tmux;
 use common::{CANARY, OLD_NAME, Sandbox, invocations, stderr_of, stdout_of};
 
 const RULE: &str = "[[host]]\nmatch = \"admin@h\"\nentry = \"router\"\n";
@@ -200,11 +202,7 @@ fn sc116_schema_violations_name_their_reason_and_line() {
             "[[host]]\nmatch = \"admin@h\"\nentry = \"bad name\"\n",
             ":3: 'entry' is not a valid entry name",
         ),
-        (
-            "default = 5",
-            "default = 5\n",
-            ":1: 'default' has the wrong type",
-        ),
+        ("host = 5", "host = 5\n", ":1: 'host' has the wrong type"),
     ];
     for (label, content, expected) in cases {
         let (_sandbox, stderr) = rejected_with(content.as_bytes(), 0o600);
@@ -226,6 +224,119 @@ fn sc116_1001_rules_in_a_file_under_64_kib_are_rejected_at_the_1001st_header() {
         stderr.ends_with(":3001: more than 1000 [[host]] rules\n"),
         "{stderr}"
     );
+}
+
+// ---- The removed key `default` ----
+
+/// Every value of `default` is refused in the same way: the entry of a rule, another type, an
+/// invalid reference.
+const DEFAULT_LINES: [&str; 3] = [
+    "default = \"router\"",
+    "default = 5",
+    "default = \"op://bad\"",
+];
+
+/// `line` above a rule for `admin@h`, so that only `line` can stop the run.
+fn above_a_rule(line: &str) -> String {
+    format!("{line}\n{RULE}")
+}
+
+/// BR-67 for line 1 of the file at `path`: all of stderr, so it quotes no value.
+fn default_was_removed(path: &Path) -> String {
+    format!(
+        "nyckel: {}:1: 'default' was removed: use a last [[host]] rule with match = \"*\", or \
+         unmatched = \"pick\"\n",
+        path.display()
+    )
+}
+
+// SC-325
+#[test]
+fn a_default_key_is_refused_with_a_way_out() {
+    let commands: [&[&str]; 3] = [
+        &["admin@h"],
+        &["explain", "admin@h"],
+        &["--pass", "router", "--", "ssh-runner", "admin@h"],
+    ];
+    for line in DEFAULT_LINES {
+        for args in commands {
+            let sandbox = Sandbox::new();
+            sandbox.write_config(&above_a_rule(line));
+
+            let output = sandbox.run(&mut sandbox.nyckel(args));
+
+            let stderr = assert_rejected(&sandbox, &output);
+            let expected = default_was_removed(&sandbox.config_path());
+            assert_eq!(stderr, expected, "{line}: {args:?}");
+            assert_eq!(stdout_of(&output), "", "{line}: {args:?}");
+        }
+
+        // FR-132: `--pass` for one `ssh` run does not read the file.
+        let sandbox = Sandbox::new();
+        sandbox.write_config(&above_a_rule(line));
+        let output = sandbox.run(&mut sandbox.nyckel(&["--pass", "router", "admin@h"]));
+        assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+        assert_eq!(invocations(&sandbox), ["V", "connect"], "{line}");
+        assert!(entry_recorded(&sandbox), "{line}");
+    }
+    for line in DEFAULT_LINES {
+        let sandbox = Sandbox::new();
+        let Some(tmux) = Tmux::start(&sandbox) else {
+            return;
+        };
+        sandbox.write_config(&above_a_rule(line));
+        let target = tmux.password_prompt("target");
+
+        let output = sandbox.run(&mut tmux.fill(&target, &[]));
+
+        let expected = default_was_removed(&sandbox.config_path());
+        assert_eq!(stderr_of(&output), expected, "fill: {line}");
+        assert_eq!(output.status.code(), Some(10), "fill: {line}");
+        assert_eq!(sandbox.fake_store().total_operations(), 0, "fill: {line}");
+        tmux.assert_nothing_typed(&[&target]);
+    }
+}
+
+// SC-326
+#[test]
+fn a_default_in_the_old_config_file_is_refused() {
+    let sandbox = Sandbox::new();
+    let old = old_config_path(&sandbox);
+    write_at(&old, above_a_rule(DEFAULT_LINES[0]).as_bytes(), 0o600);
+
+    let stderr = assert_rejected_at(&old, &sandbox, &run_admin(&sandbox));
+
+    assert_eq!(stderr, default_was_removed(&old));
+}
+
+// SC-327
+#[test]
+fn a_last_catch_all_rule_replaces_the_default() {
+    for (destination, entry, unused, secret) in [
+        ("admin@h", "router", "other", CANARY),
+        ("admin@other", "other", "router", "pw-of-other"),
+    ] {
+        let sandbox = Sandbox::new();
+        sandbox.write_config(
+            "[[host]]\nmatch = \"admin@other\"\nentry = \"other\"\n\
+             [[host]]\nmatch = \"*\"\nentry = \"router\"\n",
+        );
+        let store = sandbox.fake_store();
+        store.configure().entry("other", "pw-of-other").save();
+        let mut cmd = sandbox.nyckel(&[destination]);
+        cmd.env("FAKE_SSH_PROMPT", format!("{destination}'s password: "));
+
+        let output = sandbox.run(&mut cmd);
+
+        assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+        assert_eq!(stderr_of(&output), "", "{destination}");
+        assert_eq!(sandbox.record("answer"), secret.as_bytes(), "{destination}");
+        assert_eq!(store.count("read", entry), 1, "{destination}");
+        assert_eq!(store.count("read", unused), 0, "{destination}");
+        // The second `ssh -G` is the host check at the prompt.
+        let resolutions = invocations(&sandbox).iter().filter(|i| *i == "G").count();
+        assert_eq!(resolutions, 2, "{destination}");
+    }
 }
 
 // ---- SC-116: files that pass ----
@@ -547,7 +658,7 @@ fn debug_lines_and_errors_name_the_old_config_file_when_it_was_read() {
     let stderr = stderr_of(&output);
     assert_eq!(output.status.code(), Some(9), "{stderr}");
     let shown = old.display();
-    let config_line = format!("config: {shown}: 1 rules, no default");
+    let config_line = format!("config: {shown}: 1 rules, unmatched: ssh");
     assert!(
         stderr.lines().any(|l| l.ends_with(&config_line)),
         "{stderr}"
@@ -581,5 +692,44 @@ fn entry_tables_do_not_affect_other_modes() {
         assert_eq!(output.status.code(), Some(9), "{}", stderr_of(&output));
         assert_eq!(sandbox.fake_store().count("read", entry), 0, "{entry}");
         assert!(!sandbox.op_invocations().contains(&"read".to_owned()));
+    }
+}
+
+// SC-328
+#[test]
+fn unmatched_accepts_two_values() {
+    for value in ["ssh", "pick"] {
+        let sandbox = Sandbox::new();
+        sandbox.write_config(&format!("unmatched = \"{value}\"\n{RULE}"));
+
+        // Its own terminal: no run with "pick" may reach the one of the developer.
+        let mut pty = Pty::spawn(&mut sandbox.nyckel(&["admin@h"]));
+
+        let status = pty.wait_exit(WAIT).expect("the run ends");
+        assert_eq!(status.code(), Some(0), "{value}: {:?}", pty.output());
+        assert_eq!(invocations(&sandbox), ["V", "G", "connect"], "{value}");
+    }
+    let bad_value = "'unmatched' is not \"ssh\" or \"pick\"";
+    let rows = [
+        ("unmatched = \"Pick\"\n".to_owned(), 1, bad_value),
+        ("\nunmatched = \"\"\n".to_owned(), 2, bad_value),
+        (
+            "unmatched = true\n".to_owned(),
+            1,
+            "'unmatched' has the wrong type",
+        ),
+        (format!("{RULE}unmatched = \"pick\"\n"), 4, "unknown key"),
+        (
+            "[[entry]]\nname = \"router\"\nunmatched = \"pick\"\n".to_owned(),
+            3,
+            "unknown key",
+        ),
+    ];
+    for (content, line, reason) in rows {
+        let (sandbox, stderr) = rejected_with(content.as_bytes(), 0o600);
+
+        let path = sandbox.config_path();
+        let expected = format!("nyckel: {}:{line}: {reason}\n", path.display());
+        assert_eq!(stderr, expected, "{content}");
     }
 }

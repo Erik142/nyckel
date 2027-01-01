@@ -112,9 +112,9 @@ fn assert_row(row: &Row) {
     let Row { dest, entry, .. } = row;
     let sandbox = Sandbox::new();
     sandbox.write_config(&format!(
-        "default = \"op://Private/fallback/password\"\n\
-         [[host]]\nmatch = \"admin@h\"\nentry = \"{REFERENCE}\"\n\
-         [[host]]\nmatch = \"root@h\"\nentry = \"router\"\n"
+        "[[host]]\nmatch = \"admin@h\"\nentry = \"{REFERENCE}\"\n\
+         [[host]]\nmatch = \"root@h\"\nentry = \"router\"\n\
+         [[host]]\nmatch = \"*\"\nentry = \"op://Private/fallback/password\"\n"
     ));
 
     let output = sandbox.run(&mut sandbox.nyckel(&[dest]));
@@ -131,7 +131,7 @@ fn assert_row(row: &Row) {
     assert_eq!(exists, row.exists, "{dest}");
 }
 
-// SC-188: rules and the default select references, the check runs only for those
+// SC-188: rules select references, the check runs only for those
 #[test]
 fn mapping_mode_checks_op_only_for_a_reference_entry() {
     assert_row(&Row {
@@ -151,7 +151,10 @@ fn mapping_mode_checks_op_only_for_a_reference_entry() {
     assert_row(&Row {
         dest: "bob@x",
         entry: "op://Private/fallback/password",
-        binding: None,
+        binding: Some(
+            "1\nop://Infra/router/password\tadmin@h\nrouter\troot@h\n\
+             op://Private/fallback/password\t*",
+        ),
         versions: 1,
         exists: 0,
     });

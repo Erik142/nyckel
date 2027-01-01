@@ -186,7 +186,8 @@ jobs:
           as_ci cargo test --locked --no-fail-fast --features test-backend
 
   tmux-32:
-    # SC-318: `nyckel fill` supports tmux 3.2 or later; Ubuntu 22.04 has 3.2a.
+    # SC-318: `nyckel fill` supports tmux 3.2 or later; Ubuntu 22.04 has 3.2a. Its fzf 0.29 is the
+    # oldest one that the picker of a pick run is tested with.
     name: test (tmux 3.2)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -223,12 +224,12 @@ jobs:
           useradd --create-home ci
           chown -R ci "$PWD"
           runuser -u ci -- env HOME=/home/ci sh -c "curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/rustup-init.sh https://sh.rustup.rs && sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain stable"
-      - name: fill tests on tmux 3.2
+      - name: fill and pick tests on tmux 3.2 and fzf 0.29
         env:
           NYCKEL_REQUIRE_TMUX: "1"
         run: |
           runuser -u ci -- env HOME=/home/ci PATH="/home/ci/.cargo/bin:$PATH" NYCKEL_REQUIRE_TMUX="$NYCKEL_REQUIRE_TMUX" \
-            cargo test --locked --no-fail-fast --features test-backend --test 'fill*'
+            cargo test --locked --no-fail-fast --features test-backend --test 'fill*' --test 'pick_*'
 
   msrv:
     # NFR-09: minimum supported Rust version 1.87 (rust-version in Cargo.toml).

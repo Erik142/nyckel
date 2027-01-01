@@ -11,6 +11,8 @@ use crate::destination::{self, Destination};
 use crate::error::Failure;
 use crate::preflight::{SshCheck, check_ssh};
 use crate::procinfo::Pid;
+use crate::selfpath;
+use crate::tty::Tty;
 
 /// What the pre-flight reads from the process environment: `PATH` (BR-14 step 2) and the config
 /// file location (BR-25, BR-52).
@@ -38,6 +40,9 @@ pub(super) trait Probe {
     fn resolve(&self, ssh: &Path, args: &[OsString]) -> Result<Option<Destination>, Failure>;
     /// BR-50: the wrapper that this process is a command of, if any.
     fn outer_wrapper(&self) -> Option<Pid>;
+    /// BR-69 d and e: why no picker can be used, as the `picker: off:` line says it (BR-74);
+    /// `None` when `ssh` can ask on a terminal and no other program is meant to ask in its place.
+    fn picker_off(&self) -> Option<&'static str>;
     /// The store of the old service, asked only about a missing entry (FR-258).
     fn old_store(&self) -> Box<dyn Backend>;
 }
@@ -58,7 +63,55 @@ impl Probe for Live {
         binding::outer_wrapper()
     }
 
+    fn picker_off(&self) -> Option<&'static str> {
+        // BR-74: when d and e both fail, d is named.
+        if Tty::open().is_err() {
+            return Some("no terminal");
+        }
+        let require = std::env::var_os("SSH_ASKPASS_REQUIRE");
+        let askpass = std::env::var_os("SSH_ASKPASS").unwrap_or_default();
+        let another_asks = prefers_askpass(require.as_deref());
+        (another_asks && !selfpath::resolves_to_self(&askpass))
+            .then_some("SSH_ASKPASS_REQUIRE is set")
+    }
+
     fn old_store(&self) -> Box<dyn Backend> {
         backend::open_old()
+    }
+}
+
+/// The values of `SSH_ASKPASS_REQUIRE` with which `ssh` uses askpass although it has a terminal. It
+/// ignores their case.
+fn prefers_askpass(require: Option<&OsStr>) -> bool {
+    require.is_some_and(|value| {
+        value.eq_ignore_ascii_case("force") || value.eq_ignore_ascii_case("prefer")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // BR-69 e
+    #[test]
+    fn only_force_and_prefer_put_askpass_before_the_terminal() {
+        let rows = [
+            (None, false),
+            (Some(""), false),
+            (Some("never"), false),
+            (Some("prefer"), true),
+            (Some("force"), true),
+            (Some("Prefer"), true),
+            (Some("FORCE"), true),
+            (Some("Never"), false),
+            (Some("force "), false),
+        ];
+        for (value, expected) in rows {
+            assert_eq!(
+                prefers_askpass(value.map(OsStr::new)),
+                expected,
+                "{value:?}"
+            );
+        }
     }
 }

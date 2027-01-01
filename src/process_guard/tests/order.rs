@@ -2,6 +2,7 @@
 //! see `tests.rs` for how a child is forked and watched.
 
 use super::*;
+use crate::tty::test_support::open_pty;
 
 /// Offsets in the page that a handler-order test shares with its forked processes.
 mod order_page {
@@ -33,6 +34,14 @@ extern "C" fn requester_on_sigterm(_: libc::c_int) {
         let count = page.add(order_page::R_SIGTERMS);
         count.write_volatile(count.read_volatile().saturating_add(1));
     }
+}
+
+/// What the askpass stand-in has to clean up, besides the secret.
+#[derive(Clone, Copy)]
+struct Watched {
+    op: bool,
+    /// The controlling terminal of R, on which askpass has changed the echo.
+    terminal: Option<libc::c_int>,
 }
 
 /// Forks an `op` stand-in that only waits, notes its PID in `shared` and publishes it as the
@@ -69,16 +78,17 @@ fn wait_until_killed() -> ! {
 }
 
 /// The askpass stand-in, a child of R: registers the secret page, logs the handler's steps
-/// into `shared`, watches R and, `with_op`, publishes a forked `op` stand-in that only waits.
-/// Then it raises SIGTERM; the handler ends the process.
-fn askpass_in_release_state(secret: &SharedPage, shared: &SharedPage, with_op: bool) -> ! {
+/// into `shared`, watches R and, as `watched` says, the echo of a terminal and a forked `op`
+/// stand-in that only waits. Then it raises SIGTERM; the handler ends the process.
+fn askpass_in_release_state(secret: &SharedPage, shared: &SharedPage, watched: Watched) -> ! {
     register_page(secret);
     STEP_LOG.store(shared.0.wrapping_add(order_page::LOG), Ordering::SeqCst);
     // Replaces R's SIGTERM handler, which this process inherited.
     let _guard = SignalGuard::install(SIGINT_STATUS).ok();
     // SAFETY: getppid takes no arguments and cannot fail.
     let _requester = watch_requester(unsafe { libc::getppid() }, None);
-    let _op = with_op.then(|| start_op_stand_in(shared));
+    let _echo = watched.terminal.map(|fd| watch_echo(fd, INPUT_FLAGS));
+    let _op = watched.op.then(|| start_op_stand_in(shared));
     // SAFETY: raising a signal that the guard handles.
     unsafe { libc::raise(libc::SIGTERM) };
     // SAFETY: not reached when the handler ran; `_exit` is async-signal-safe.
@@ -88,9 +98,10 @@ fn askpass_in_release_state(secret: &SharedPage, shared: &SharedPage, with_op: b
 /// The R stand-in: catches SIGTERM (`requester_on_sigterm`), forks the askpass stand-in, reaps
 /// it and stores its wait status in `shared`. Exit 0; 2 when the fork failed, 3 when `waitpid`
 /// failed with anything but EINTR.
-fn requester_stand_in(secret: &SharedPage, shared: &SharedPage, with_op: bool) -> ! {
+fn requester_stand_in(secret: &SharedPage, shared: &SharedPage, watched: Watched) -> ! {
     R_PAGE.store(shared.0, Ordering::SeqCst);
     reset_to_default();
+    watched.terminal.inspect(|&fd| take_terminal(fd));
     // SAFETY: an all-zero sigaction is valid; the handler only uses async-signal-safe calls.
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
     action.sa_sigaction = requester_on_sigterm as extern "C" fn(libc::c_int) as libc::sighandler_t;
@@ -99,7 +110,7 @@ fn requester_stand_in(secret: &SharedPage, shared: &SharedPage, with_op: bool) -
     // SAFETY: the child runs only async-signal-safe calls and ends in `_exit`.
     let askpass = unsafe { libc::fork() };
     if askpass == 0 {
-        askpass_in_release_state(secret, shared, with_op);
+        askpass_in_release_state(secret, shared, watched);
     }
     let status = if askpass < 0 { None } else { reap(askpass) };
     let Some(status) = status else {
@@ -131,7 +142,7 @@ fn reap(pid: libc::pid_t) -> Option<libc::c_int> {
 }
 
 /// What a handler-order run left: R's result, the secret page and the shared page.
-fn signal_in_release_state(with_op: bool) -> (ChildResult, SharedPage, SharedPage) {
+fn signal_in_release_state(watched: Watched) -> (ChildResult, SharedPage, SharedPage) {
     // While held, no other test has a PID published that the forked copies would inherit.
     let _one = CHILD_PID_TEST_LOCK
         .lock()
@@ -139,7 +150,7 @@ fn signal_in_release_state(with_op: bool) -> (ChildResult, SharedPage, SharedPag
     let secret = SharedPage::new();
     fill_page(&secret);
     let shared = SharedPage::new();
-    let result = in_child(|| requester_stand_in(&secret, &shared, with_op));
+    let result = in_child(|| requester_stand_in(&secret, &shared, watched));
     (result, secret, shared)
 }
 
@@ -156,7 +167,10 @@ fn shared_i32(shared: &SharedPage, offset: usize) -> i32 {
 // SC-206: FR-246, FR-234, E-79
 #[test]
 fn the_handler_zeroes_the_buffer_before_it_ends_the_op_child() {
-    let (result, secret, shared) = signal_in_release_state(true);
+    let (result, secret, shared) = signal_in_release_state(Watched {
+        op: true,
+        terminal: None,
+    });
 
     assert_eq!(exited_with(&result), Some(0), "R");
     let askpass = shared_i32(&shared, order_page::ASKPASS_STATUS);
@@ -189,7 +203,10 @@ fn the_handler_zeroes_the_buffer_before_it_ends_the_op_child() {
 // SC-212: FR-246 for a native entry (no `op` child)
 #[test]
 fn the_handler_zeroes_the_buffer_before_it_signals_the_requester() {
-    let (result, secret, shared) = signal_in_release_state(false);
+    let (result, secret, shared) = signal_in_release_state(Watched {
+        op: false,
+        terminal: None,
+    });
 
     assert_eq!(exited_with(&result), Some(0), "R");
     let askpass = shared_i32(&shared, order_page::ASKPASS_STATUS);
@@ -199,5 +216,28 @@ fn the_handler_zeroes_the_buffer_before_it_signals_the_requester() {
         [Step::Zeroed as u8, Step::RequesterSignalled as u8]
     );
     assert!(secret.bytes().iter().all(|&b| b == 0));
+    assert_eq!(shared.bytes()[order_page::R_SIGTERMS], 1);
+}
+
+// FR-312: ssh goes on as soon as it has its SIGTERM, and then uses the terminal itself
+#[test]
+fn the_handler_restores_the_terminal_before_it_signals_the_requester() {
+    let (_master, slave) = open_pty();
+
+    let (result, _secret, shared) = signal_in_release_state(Watched {
+        op: true,
+        terminal: Some(slave.as_raw_fd()),
+    });
+
+    assert_eq!(exited_with(&result), Some(0), "R");
+    assert_eq!(
+        steps_logged(&shared),
+        [
+            Step::Zeroed as u8,
+            Step::OpEnded as u8,
+            Step::TerminalRestored as u8,
+            Step::RequesterSignalled as u8
+        ]
+    );
     assert_eq!(shared.bytes()[order_page::R_SIGTERMS], 1);
 }

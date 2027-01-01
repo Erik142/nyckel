@@ -1,4 +1,4 @@
-//! Support for the end-to-end suite: real OpenSSH client and servers (the three sshd of
+//! Support for the end-to-end suite: real OpenSSH client and servers (the four sshd of
 //! `e2e/run.sh`), nyckel with the fake backend.
 //!
 //! The suite refuses to pass without its environment (`E2eEnv::require`): CI sets the
@@ -10,6 +10,7 @@
 
 pub mod log;
 mod op_scenario;
+mod pick_scenarios;
 pub mod prompts;
 mod range_scenarios;
 mod world;
@@ -33,25 +34,29 @@ pub enum Server {
     Pw,
     Ki,
     Jump,
+    /// Asks for a key, a password and a verification code.
+    Code,
 }
 
 impl Server {
-    pub const ALL: [Server; 3] = [Server::Pw, Server::Ki, Server::Jump];
+    pub const ALL: [Server; 4] = [Server::Pw, Server::Ki, Server::Jump, Server::Code];
 
     pub fn port(self) -> u16 {
         match self {
             Self::Pw => 2201,
             Self::Ki => 2202,
             Self::Jump => 2203,
+            Self::Code => 2204,
         }
     }
 
-    /// `sshd-pw`, `sshd-ki`, `sshd-jump`: names the log file and the recorded fixtures.
+    /// `sshd-pw`, `sshd-ki`, `sshd-jump`, `sshd-code`: names the log file and the recorded fixtures.
     pub fn name(self) -> &'static str {
         match self {
             Self::Pw => "sshd-pw",
             Self::Ki => "sshd-ki",
             Self::Jump => "sshd-jump",
+            Self::Code => "sshd-code",
         }
     }
 }
@@ -82,6 +87,8 @@ pub struct E2eEnv {
     pub log_dir: PathBuf,
     pub ssh_config: PathBuf,
     pub client: Client,
+    /// The private keys for the server `Code`.
+    pub key_dir: PathBuf,
     /// Where SC-85 writes the recorded prompt fixtures; none: they are checked, not written.
     pub record_dir: Option<PathBuf>,
 }
@@ -115,6 +122,7 @@ impl E2eEnv {
             log_dir: path("E2E_LOG_DIR")?,
             ssh_config: path("E2E_SSH_CONFIG")?,
             client: Client::parse(lookup("NYCKEL_E2E_CLIENT").as_deref())?,
+            key_dir: path("E2E_KEY_DIR")?,
             record_dir: path("NYCKEL_E2E_RECORD_DIR").ok(),
         })
     }

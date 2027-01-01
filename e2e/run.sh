@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
 # E2E sshd container control (T-06; consumed by T-12 and the CI workflows).
 #
-#   e2e/run.sh up          build the image, start the container, write known_hosts and ssh_config
+#   e2e/run.sh up          build the image, start the container, write known_hosts, ssh_config and the client keys
 #   e2e/run.sh down        stop and remove the container
-#   e2e/run.sh logs        print the three sshd logs
+#   e2e/run.sh logs        print the sshd logs
 #   e2e/run.sh reset-logs  truncate the sshd logs (use after probes, before the tests count lines)
 #   e2e/run.sh resolver    map target.e2e.test to 127.0.0.1 in /etc/hosts (sudo; SC-143, C-17)
 #   e2e/run.sh env         print `export` lines for the variables below
 #
-# Contract (PLAN A5): servers on 127.0.0.1:2201 (sshd-pw), :2202 (sshd-ki), :2203 (sshd-jump).
+# Contract (PLAN A5): servers on 127.0.0.1:2201 (sshd-pw), :2202 (sshd-ki), :2203 (sshd-jump),
+#   :2204 (sshd-code).
 #   E2E_WORK_DIR     scratch dir (default: <repo>/.scratch/e2e, gitignored)
-#   E2E_LOG_DIR      sshd-{pw,ki,jump}.log (default: $E2E_WORK_DIR/logs)
-#   E2E_KNOWN_HOSTS  known_hosts with the host keys of all three servers
+#   E2E_LOG_DIR      sshd-{pw,ki,jump,code}.log (default: $E2E_WORK_DIR/logs)
+#   E2E_KNOWN_HOSTS  known_hosts with the host keys of all servers
 #                    (entries for [localhost]:PORT and [127.0.0.1]:PORT)
 #   E2E_SSH_CONFIG   convenience ssh_config pinning UserKnownHostsFile to E2E_KNOWN_HOSTS
+#   E2E_KEY_DIR      private keys for sshd-code: with-passphrase, without-passphrase
 # When GITHUB_ENV is set, `up` appends the variables to it for later workflow steps.
 #
 # Test fixtures only; the users and passwords are fixed by the spec (see e2e/Dockerfile).
@@ -26,12 +28,13 @@ repo="$(cd "$here/.." && pwd)"
 : "${E2E_LOG_DIR:=$E2E_WORK_DIR/logs}"
 : "${E2E_KNOWN_HOSTS:=$E2E_WORK_DIR/known_hosts}"
 : "${E2E_SSH_CONFIG:=$E2E_WORK_DIR/ssh_config}"
+: "${E2E_KEY_DIR:=$E2E_WORK_DIR/keys}"
 E2E_IMAGE="${E2E_IMAGE:-nyckel-e2e-sshd:local}"
 E2E_CONTAINER="${E2E_CONTAINER:-nyckel-e2e-sshd}"
 
 print_env() {
-    printf 'E2E_WORK_DIR=%s\nE2E_LOG_DIR=%s\nE2E_KNOWN_HOSTS=%s\nE2E_SSH_CONFIG=%s\n' \
-        "$E2E_WORK_DIR" "$E2E_LOG_DIR" "$E2E_KNOWN_HOSTS" "$E2E_SSH_CONFIG"
+    printf 'E2E_WORK_DIR=%s\nE2E_LOG_DIR=%s\nE2E_KNOWN_HOSTS=%s\nE2E_SSH_CONFIG=%s\nE2E_KEY_DIR=%s\n' \
+        "$E2E_WORK_DIR" "$E2E_LOG_DIR" "$E2E_KNOWN_HOSTS" "$E2E_SSH_CONFIG" "$E2E_KEY_DIR"
 }
 
 sends_ssh_banner() { # sends_ssh_banner <port>
@@ -52,6 +55,7 @@ cmd_up() {
     rm -f "$E2E_LOG_DIR"/sshd-*.log
     docker run -d --init --name "$E2E_CONTAINER" \
         -p 127.0.0.1:2201:2201 -p 127.0.0.1:2202:2202 -p 127.0.0.1:2203:2203 \
+        -p 127.0.0.1:2204:2204 \
         -v "$E2E_LOG_DIR:/var/log/e2e" \
         "$E2E_IMAGE" >/dev/null
 
@@ -68,10 +72,16 @@ cmd_up() {
 
     : >"$E2E_KNOWN_HOSTS"
     local name port key
-    for name in pw:2201 ki:2202 jump:2203; do
+    for name in pw:2201 ki:2202 jump:2203 code:2204; do
         port="${name##*:}"
         key="$(docker exec "$E2E_CONTAINER" cat "/etc/sshd-e2e/keys/${name%%:*}_ed25519.pub" | cut -d' ' -f1,2)"
         printf '[localhost]:%s %s\n[127.0.0.1]:%s %s\n' "$port" "$key" "$port" "$key" >>"$E2E_KNOWN_HOSTS"
+    done
+    # ssh refuses a private key that others can read.
+    mkdir -p "$E2E_KEY_DIR"
+    for name in with-passphrase without-passphrase; do
+        rm -f "$E2E_KEY_DIR/$name"
+        (umask 077 && docker exec "$E2E_CONTAINER" cat "/etc/sshd-e2e/keys/$name" >"$E2E_KEY_DIR/$name")
     done
     cat >"$E2E_SSH_CONFIG" <<EOF
 Host localhost 127.0.0.1
@@ -82,7 +92,7 @@ EOF
 
     # The ready file only says that the sshd processes were started, and Docker accepts connections
     # to a published port before anything listens on it. So wait until each server sends its banner.
-    for port in 2201 2202 2203; do
+    for port in 2201 2202 2203 2204; do
         for i in $(seq 1 30); do
             if sends_ssh_banner "$port"; then break; fi
             [ "$i" = 30 ] && { echo "run.sh: no SSH server answers on port $port" >&2; exit 1; }

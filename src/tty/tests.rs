@@ -20,6 +20,18 @@ impl Pair {
         self.master.write_all(input).expect("type");
     }
 
+    /// Waits until the terminal has taken what was typed. Linux does that after the write has
+    /// returned; the echo on the master side shows that it is done.
+    fn wait_for_echo(&self) {
+        let mut echo = libc::pollfd {
+            fd: self.master.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `echo` is one valid entry and the descriptor is open.
+        assert_eq!(unsafe { libc::poll(&mut echo, 1, 5000) }, 1, "no echo");
+    }
+
     fn echo_on(&self) -> bool {
         let termios = get_attributes(self.tty.file.as_raw_fd()).expect("tcgetattr");
         termios.c_lflag & libc::ECHO != 0
@@ -48,6 +60,93 @@ fn echo_off_hides_the_typed_answer_and_restores_echo_afterwards() {
     assert_eq!(line.as_bytes(), b"pp");
     assert!(pair.echo_on());
     assert!(!String::from_utf8_lossy(&pair.echoed()).contains("pp"));
+}
+
+#[test]
+fn the_size_is_that_of_the_terminal() {
+    let pair = pair();
+    let size = |columns, lines| Size { columns, lines };
+    assert_eq!(pair.tty.size().expect("size"), size(0, 0));
+
+    // SAFETY: winsize is a plain C struct; all-zero is valid.
+    let mut set: libc::winsize = unsafe { std::mem::zeroed() };
+    (set.ws_col, set.ws_row) = (40, 10);
+    // SAFETY: the descriptor is open and `set` is a valid in-pointer.
+    let rc = unsafe { libc::ioctl(pair.master.as_raw_fd(), libc::TIOCSWINSZ, &set) };
+    assert_eq!(rc, 0);
+
+    assert_eq!(pair.tty.size().expect("size"), size(40, 10));
+    let no_terminal = Tty::from_file(File::open("/dev/null").expect("open"));
+    assert!(no_terminal.size().is_err());
+}
+
+/// The flags of the terminal, and whether it holds input that nothing has read.
+fn state(pair: &Pair) -> (InputFlags, bool) {
+    let flags = get_attributes(pair.tty.file.as_raw_fd()).unwrap().c_lflag;
+    let flags = InputFlags {
+        canonical: flags & libc::ICANON != 0,
+        echo: flags & libc::ECHO != 0,
+    };
+    (flags, pair.tty.has_typed_input().unwrap())
+}
+
+const AS_BEFORE: InputFlags = InputFlags {
+    canonical: true,
+    echo: true,
+};
+
+// FR-304
+#[test]
+fn nothing_typed_is_no_reason_to_wait() {
+    let pair = pair();
+    let started_at = Instant::now();
+
+    pair.tty.discard_typing(&|| true).expect("discard");
+
+    assert!(started_at.elapsed() < QUIET_TIME);
+    assert_eq!(state(&pair), (AS_BEFORE, false));
+}
+
+// FR-304: an incomplete line counts, and the keys that follow within the quiet time go with it
+#[test]
+fn a_word_that_is_being_typed_is_discarded_to_its_end() {
+    let mut pair = pair();
+    pair.type_ahead(b"s");
+    pair.wait_for_echo();
+    let mut typing = pair.master.try_clone().expect("dup");
+    let typist = std::thread::spawn(move || {
+        let mut last_key = Instant::now();
+        for key in [b"e", b"c", b"r", b"e", b"t", b"\n"] {
+            sleep(Duration::from_millis(150));
+            // Taken before the write: the key can be seen before this thread runs again.
+            last_key = Instant::now();
+            typing.write_all(key).expect("type");
+        }
+        last_key
+    });
+
+    pair.tty.discard_typing(&|| true).expect("discard");
+
+    let last_key = typist.join().expect("typist");
+    assert!(last_key.elapsed() >= QUIET_TIME - POLL_STEP);
+    assert_eq!(state(&pair), (AS_BEFORE, false));
+    let echoed = String::from_utf8_lossy(&pair.echoed()).into_owned();
+    assert!(!echoed.contains('t'), "{echoed:?}");
+}
+
+#[test]
+fn discarding_ends_when_it_is_no_longer_wanted() {
+    let mut pair = pair();
+    pair.type_ahead(b"s");
+    pair.wait_for_echo();
+    let started_at = Instant::now();
+    let rounds = std::cell::Cell::new(0);
+
+    let is_wanted = || rounds.replace(rounds.get() + 1) < 3;
+    pair.tty.discard_typing(&is_wanted).expect("discard");
+
+    assert!(started_at.elapsed() < QUIET_TIME);
+    assert_eq!(state(&pair), (AS_BEFORE, false));
 }
 
 #[test]

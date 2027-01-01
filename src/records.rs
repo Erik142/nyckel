@@ -7,7 +7,7 @@
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -170,6 +170,20 @@ impl RecordStore {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(RecordLookup::Absent),
             Err(e) => Err(unusable("cannot examine the release record", &e)),
         }
+    }
+
+    /// Opens the file `name` for a lock, and makes it when it does not exist. A name that is not
+    /// that of a record is never purged: another process may wait for the lock.
+    pub fn open_lock_file(&self, name: &str) -> Result<File, RecordError> {
+        self.ensure_dir()?;
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(self.dir.join(name))
+            .map_err(|e| unusable("cannot open the lock file", &e))
     }
 
     fn record_path(&self, pid: Pid, start: &StartTime) -> PathBuf {

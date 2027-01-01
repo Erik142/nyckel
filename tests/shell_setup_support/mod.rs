@@ -1,6 +1,8 @@
 //! Helpers of the `shell_setup` test crate: the expected code of BR-49, the real shells
 //! (NFR-26) and the recording stubs.
 
+pub mod terminal;
+
 use std::env;
 use std::io::Write;
 use std::path::PathBuf;
@@ -272,12 +274,27 @@ pub fn assert_status_zero(shell: &Shell, preset: Option<&str>, no_git: bool) {
     assert_eq!(stdout_of(&output), "status=0\nnext\n", "{context}");
 }
 
-/// SC-226's config: `router` is bound to `admin@good`, `other` is the default.
+/// SC-226's config: `router` is bound to `admin@good`, `other` to every other host.
 pub fn good_and_default(sandbox: &Sandbox) {
     sandbox.write_config(
-        "default = \"other\"\n[[host]]\nmatch = \"admin@good\"\nentry = \"router\"\n",
+        "[[host]]\nmatch = \"admin@good\"\nentry = \"router\"\n\
+         [[host]]\nmatch = \"*\"\nentry = \"other\"\n",
     );
     sandbox.fake_store().configure().entry("other", HELD).save();
+}
+
+/// SC-226's config with the picker: `router` is bound to `admin@good`, no rule covers another
+/// host, and an `fzf` records that it was started.
+pub fn good_and_pick(sandbox: &Sandbox) {
+    sandbox.write_config(
+        "unmatched = \"pick\"\n[[host]]\nmatch = \"admin@good\"\nentry = \"router\"\n",
+    );
+    sandbox.fake_store().configure().entry("other", HELD).save();
+    sandbox.install_script("fzf", r#": > "$FAKE_SSH_RECORD_DIR/fzf_started""#);
+}
+
+pub fn assert_no_picker(sandbox: &Sandbox) {
+    assert!(!sandbox.records_dir().join("fzf_started").exists());
 }
 
 /// The prompt went to the original askpass and the inner nyckel chose no entry.

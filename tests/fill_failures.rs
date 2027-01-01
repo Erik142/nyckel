@@ -181,7 +181,7 @@ fn a_failed_1password_read_types_nothing() {
             return;
         };
         sandbox.fake_store().configure().without_router().save();
-        sandbox.write_config(&format!("default = \"{REFERENCE}\"\n"));
+        sandbox.catch_all_config(REFERENCE);
         tmux.pick(Pick::Line(1));
         let target = tmux.password_prompt("target");
 
@@ -389,7 +389,7 @@ const STAGES: [Stage; 7] = [
         name: "in an `op read` that blocks",
         echo: false,
         prepare: |sandbox, tmux| {
-            sandbox.write_config(&format!("default = \"{REFERENCE}\"\n"));
+            sandbox.catch_all_config(REFERENCE);
             tmux.pick(Pick::Line(2));
         },
         // The last record of the fake `op` before it waits.

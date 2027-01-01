@@ -59,6 +59,20 @@ pub fn require_tmux() -> Option<PathBuf> {
     found
 }
 
+/// Puts the real `fzf` in the place of the stand-in. False: skip the test, or fail it with
+/// `NYCKEL_REQUIRE_TMUX` set.
+pub fn use_real_fzf(sandbox: &Sandbox) -> bool {
+    let Some(fzf) = real_program("fzf") else {
+        assert!(std::env::var_os(REQUIRE_VARIABLE).is_none(), "no fzf");
+        eprintln!("skipped: no fzf in PATH");
+        return false;
+    };
+    let stand_in = sandbox.bin_dir().join("fzf");
+    fs::remove_file(&stand_in).unwrap();
+    std::os::unix::fs::symlink(fzf, stand_in).unwrap();
+    true
+}
+
 /// `text` as one word of a shell command.
 fn quoted(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
@@ -190,6 +204,41 @@ impl<'a> Tmux<'a> {
         tmux.install_stand_ins();
         tmux.run(&["new-session", "-d", "-x", "200", "-y", "50", "/bin/cat"]);
         Some(tmux)
+    }
+
+    /// Starts a server without stand-ins, with the shell command `script` in a pane of `columns`
+    /// by `lines`. `None`: skip the test.
+    pub fn start_with(
+        sandbox: &'a Sandbox,
+        (columns, lines): (u16, u16),
+        script: &str,
+    ) -> Option<Self> {
+        let tmux = Self {
+            sandbox,
+            real: require_tmux()?,
+        };
+        let size = [columns, lines].map(|n| n.to_string());
+        // The status line would take a line of the pane.
+        let no_status = [
+            "start-server",
+            ";",
+            "set-option",
+            "-g",
+            "status",
+            "off",
+            ";",
+        ];
+        let session = ["new-session", "-d", "-x", &size[0], "-y", &size[1]];
+        tmux.run(&[&no_status[..], &session, &["/bin/sh", "-c", script]].concat());
+        let pane = tmux.run(&["display-message", "-p", "#{pane_width} #{pane_height}"]);
+        assert_eq!(pane, size.join(" "));
+        Some(tmux)
+    }
+
+    /// The lines on the screen of the active pane.
+    pub fn screen(&self) -> Vec<String> {
+        let screen = self.run(&["capture-pane", "-p"]);
+        screen.lines().map(str::to_owned).collect()
     }
 
     fn install_stand_ins(&self) {
@@ -417,18 +466,8 @@ impl<'a> Tmux<'a> {
         fs::read_to_string(self.records("tmux").join("calls")).unwrap_or_default()
     }
 
-    /// Puts the real `fzf` in the place of the stand-in. False: skip the test, or fail it with
-    /// `NYCKEL_REQUIRE_TMUX` set.
     pub fn use_real_fzf(&self) -> bool {
-        let Some(fzf) = real_program("fzf") else {
-            assert!(std::env::var_os(REQUIRE_VARIABLE).is_none(), "no fzf");
-            eprintln!("skipped: no fzf in PATH");
-            return false;
-        };
-        let stand_in = self.sandbox.bin_dir().join("fzf");
-        fs::remove_file(&stand_in).unwrap();
-        std::os::unix::fs::symlink(fzf, stand_in).unwrap();
-        true
+        use_real_fzf(self.sandbox)
     }
 
     pub fn pick(&self, pick: Pick) {

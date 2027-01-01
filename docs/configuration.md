@@ -40,15 +40,16 @@ entry = "lab/boards"
 
 | Key | Required | Meaning |
 |---|---|---|
+| `unmatched` | no | What happens for a [host without a rule](#hosts-without-a-rule): `"ssh"` (the default) or `"pick"`. It stands above the first `[[host]]` |
 | `[[host]]` | no | One rule. At most 1000. |
 | `match` in `[[host]]` | yes | Which destinations the rule covers: a [pattern](#patterns) or an [address range](#address-ranges), 1 to 255 bytes |
 | `entry` in `[[host]]` | yes | The entry with the password: an [entry name](usage.md#store-passwords) or a [1Password reference](1password.md) |
-| `default` | no | The entry for hosts that no rule matches. See [below](#the-default-entry). |
-| `[[entry]]` | no | [Describes an entry](#descriptions-for-the-picker) for `nyckel fill`. At most 1000. |
+| `[[entry]]` | no | [Describes an entry](#descriptions-for-the-picker) for the picker. At most 1000. |
 | `name` in `[[entry]]` | yes | An [entry name](usage.md#store-passwords) or a [1Password reference](1password.md), in only one table |
 | `description` in `[[entry]]` | no | 1 to 255 bytes of text |
 
-Any other key is an error, so a typing mistake cannot switch a rule off without notice.
+Any other key is an error, so a typing mistake cannot switch a rule off without notice. This includes
+`unmatched` below a `[[host]]` or `[[entry]]` line, where TOML reads it as a key of that table.
 
 ## Which rule applies
 
@@ -89,7 +90,7 @@ A host part with a `/` is an address range: `root@10.0.5.0/24` or `2001:db8:5::/
 - The address must be the first of its range. `10.0.5.7/24` is an error; write `10.0.5.0/24`.
 - IPv4 numbers have no leading zeros, and IPv6 addresses have no brackets and no zone.
 - **A range that does not match is not a deny.** The destination goes on to the later rules, then to
-  `default`, then to plain `ssh`. Some forms look like addresses but count as names: an address with a
+  plain `ssh`. Some forms look like addresses but count as names: an address with a
   zone (`fe80::1%en0`) and one with a dot at the end (`10.0.5.7.`). Put a `*` rule after a range only
   if you want it to apply to those too.
 - An IPv6 range also matches IPv6 forms that contain an IPv4 address. `::/0` and `::ffff:0:0/96` match
@@ -98,24 +99,54 @@ A host part with a `/` is an address range: `root@10.0.5.0/24` or `2001:db8:5::/
 
 [Devices with changing addresses](changing-addresses.md) shows how to use a range safely.
 
-## The default entry
+## Hosts without a rule
+
+For a host that no rule matches, nyckel runs plain `ssh`. There are two ways to change that.
+
+### Choose an entry at the prompt
 
 ```toml
-default = "lab/shared"
+unmatched = "pick"
+
+[[host]]
+match = "admin@core.switch.example.net"
+entry = "network/core-switch"
 ```
 
-`default` must stand above the first `[[host]]`. Below it, TOML reads it as a key of that rule, and
-nyckel reports `unknown key`.
+When `ssh` asks for the password of a host without a rule, nyckel opens a list of entries in `fzf`, and you
+choose one or type the password yourself. [The picker](usage.md#the-picker-for-a-host-without-a-rule)
+describes it. There is no host check for your choice, see
+[what this means](security-model.md#the-picker-for-a-host-without-a-rule).
+
+`unmatched = "ssh"` is the same as no key. nyckel 0.4.0 and older refuse a file with `unmatched`.
+
+### Give every other host one entry
+
+Put a rule with `match = "*"` last:
+
+```toml
+[[host]]
+match = "*"
+entry = "lab/shared"
+```
+
+The first rule that matches wins, so a rule below this one is never used. Every host then has a rule, so
+`unmatched = "pick"` has no effect.
 
 > [!CAUTION]
-> With a `default`, nyckel answers the password prompt of **every** server that no rule matches, and
-> without the host check. With the [shell setup](shell-setup.md) this includes hosts that `git` takes
-> from a submodule URL. Leave it out unless you need it. Generic mode does not use it.
+> With this rule, nyckel answers the password prompt of **every** server that no earlier rule matches. The
+> host check does not narrow this, because `*` covers every destination. With the [shell setup](shell-setup.md)
+> this includes hosts that `git` takes from a submodule URL. Leave it out unless you need it. In
+> [generic mode](usage.md#generic-mode----bound-to-hosts) the rule counts too.
+
+The key `default` of nyckel 0.4.0 and older is an error now, see
+[Upgrading](upgrading.md#from-nyckel-040-and-older).
 
 ## Descriptions for the picker
 
-[`nyckel fill`](usage.md#fill-a-password-into-a-tmux-pane) shows the description next to the name and
-searches both.
+The pickers of [`nyckel fill`](usage.md#fill-a-password-into-a-tmux-pane) and of
+[hosts without a rule](usage.md#the-picker-for-a-host-without-a-rule) show the description next to the name
+and search both.
 
 ```toml
 [[entry]]

@@ -34,7 +34,7 @@ fn sc128_v_writes_the_preflight_steps_in_order_before_the_exec() {
     let p = sandbox.config_path().display().to_string();
     let wanted = [
         "ssh: ".to_owned(),
-        format!("config: {p}: 1 rules, no default"),
+        format!("config: {p}: 1 rules, unmatched: ssh"),
         "destination: admin@h".to_owned(),
         format!("rule: {p}:1 admin@h"),
         "entry: router".to_owned(),
@@ -46,6 +46,7 @@ fn sc128_v_writes_the_preflight_steps_in_order_before_the_exec() {
         assert!(line.starts_with(want.as_str()), "{want:?} vs {line:?}");
     }
     assert!(lines[0].ends_with(": OpenSSH 10.6"), "{lines:?}");
+    assert_eq!(lines[1], wanted[1], "nothing after the number of rules");
     let exec = lines.last().unwrap();
     assert!(
         exec.ends_with("-o NumberOfPasswordPrompts=1 admin@h"),
@@ -90,15 +91,15 @@ fn sc148_the_warning_line_follows_the_rule_line_directly() {
 }
 
 #[test]
-fn the_default_entry_logs_no_host_check() {
+fn a_catch_all_rule_logs_the_host_check() {
     let sandbox = Sandbox::new();
-    sandbox.write_config("default = \"router\"\n");
+    sandbox.catch_all_config("router");
 
     let output = sandbox.run(&mut sandbox.nyckel(&["-v", "x@y"]));
 
     let lines = debug_lines(&output.stderr);
     assert!(
-        lines.contains(&"host check: none (default entry)".to_owned()),
+        lines.contains(&"host check: each password prompt".to_owned()),
         "{lines:?}"
     );
 }

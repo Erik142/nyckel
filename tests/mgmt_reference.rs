@@ -99,8 +99,8 @@ fn ls_lists_native_entries_only_and_never_starts_op() {
     let sandbox = Sandbox::new();
     sandbox.op_table(&[("op://Infra/router/password", "x")]);
     sandbox.write_config(
-        "default = \"op://Private/fallback/password\"\n\
-         [[host]]\nmatch = \"admin@h\"\nentry = \"op://Infra/router/password\"\n",
+        "[[host]]\nmatch = \"admin@h\"\nentry = \"op://Infra/router/password\"\n\
+         [[host]]\nmatch = \"*\"\nentry = \"op://Private/fallback/password\"\n",
     );
 
     let output = run(&mut sandbox.nyckel(&["ls"]));

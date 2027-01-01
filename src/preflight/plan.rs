@@ -1,6 +1,6 @@
 //! The plan of a wrapper run (plain `--pass`, generic and mapping mode): what the pre-flight of
-//! BR-14 steps 2 to 5 decided, a selected entry or pass-through (BR-40). Exec, `--dry-run` and
-//! `explain` all read it, so they cannot disagree.
+//! BR-14 steps 2 to 5 decided: a selected entry, a pick run (BR-69) or pass-through (BR-40). Exec,
+//! `--dry-run` and `explain` all read it, so they cannot disagree.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use super::{OpCheck, check_entry_exists, check_op};
 use crate::backend::onepassword;
 use crate::backend::{Backend, EntryName, Source};
 use crate::cli::Target;
-use crate::config::{self, Config, Selection, binding_data};
+use crate::config::{self, Config, Selection, Unmatched, binding_data};
 use crate::debug::DebugLog;
 use crate::destination::Destination;
 use crate::display::display_one_line;
@@ -37,6 +37,9 @@ pub struct Choice {
 pub enum Route {
     /// The target gets the askpass environment of `Choice`.
     Entry(Choice),
+    /// BR-69: the operator chooses the entry at the password prompt. No backend access; the target
+    /// gets the askpass environment of BR-70 and no added argument.
+    Pick,
     /// BR-40: no entry, no backend access; the target gets the environment of this process
     /// unchanged and no added argument.
     PassThrough,
@@ -111,6 +114,22 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// BR-69, once a. to c. hold: a pick run, or pass-through when nobody can be asked on a
+    /// terminal. The lines are those of BR-74.
+    fn pick(&mut self, ssh: PathBuf) -> Plan {
+        if let Some(why) = self.probe.picker_off() {
+            self.log.line(&format!("picker: off: {why}"));
+            return self.pass_through(ssh);
+        }
+        self.line("rule: none (picker)".to_owned());
+        self.line("entry: chosen at the prompt".to_owned());
+        self.line("host check: none (chosen at the prompt)".to_owned());
+        Plan {
+            ssh,
+            route: Route::Pick,
+        }
+    }
+
     /// Step 5 of BR-14: the existence check, or the availability check for a 1Password entry
     /// (BR-45: `op` is looked up, never asked for the item, A-59). The result is recorded in the
     /// trace also when it fails.
@@ -165,21 +184,17 @@ fn traced(
     (planned, run.trace)
 }
 
-/// BR-29 with its debug lines; `None` when no rule and no default apply (BR-40 a 4).
+/// BR-29 with its debug lines; `None` when no rule applies (BR-40 a 4).
 fn choose(config: &Config, destination: &Destination, run: &mut Run<'_>) -> Option<Choice> {
     let selection = config.select(destination)?;
     run.line(format!("rule: {}", config.rule_text(&selection)));
     if let Some(warning) = config.warning_text(&selection) {
         run.line(warning);
     }
-    let binding = match selection {
-        Selection::Rule { .. } => Some(binding_data::encode(config.rules_through(&selection))),
-        Selection::Default(_) => None,
-    };
     Some(Choice {
-        entry: selection.entry().clone(),
-        host_check: HostCheck::from(&selection),
-        binding,
+        entry: selection.rule.entry.clone(),
+        host_check: HostCheck::EachPrompt,
+        binding: Some(binding_data::encode(config.rules_through(&selection))),
     })
 }
 
@@ -205,7 +220,7 @@ fn log_bindings(config: &Config, entry: &EntryName, run: &mut Run<'_>) -> usize 
         .filter(|(_, rule)| &rule.entry == entry);
     let mut count = 0;
     for (index, rule) in naming {
-        let selection = Selection::Rule { index, rule };
+        let selection = Selection { index, rule };
         run.line(format!("binding: {}", config.rule_text(&selection)));
         if let Some(warning) = config.warning_text(&selection) {
             run.line(warning);
@@ -262,10 +277,11 @@ impl Plan {
     }
 
     /// BR-14 for mapping mode: version check, config file, `ssh -G` with entry selection,
-    /// existence check, or pass-through when no entry applies (BR-40) or this process is a
-    /// command of a wrapper (BR-50). A failure at one step prevents all later steps and is never
-    /// turned into a pass-through (FR-195, FR-205); each step reached writes its debug line
-    /// (BR-35 a). Also returns the report lines determined on the way (also when it fails).
+    /// existence check; a pick run (BR-69) or pass-through (BR-40) when no entry applies;
+    /// pass-through when this process is a command of a wrapper (BR-50). A failure at one step
+    /// prevents all later steps and is never turned into a pass-through (FR-195, FR-205); each
+    /// step reached writes its debug line (BR-35 a). Also returns the report lines determined on
+    /// the way (also when it fails).
     pub fn mapping_traced(
         ssh_args: &[OsString],
         purpose: Purpose,
@@ -350,7 +366,7 @@ impl Plan {
         let config = config::load(run.env.config_location.as_deref())?;
         run.log.line(&format!("config: {}", config.summary()));
         // After the config file (E-68), before `ssh -G`: no arguments name no destination
-        // (FR-193), and a run with no rule and no default needs none (FR-194).
+        // (FR-193), and a run with no rule needs none (FR-194).
         if ssh_args.is_empty() || (purpose == Purpose::Run && config.selects_nothing()) {
             return Ok(run.pass_through(ssh));
         }
@@ -360,7 +376,10 @@ impl Plan {
         run.line(format!("destination: {destination}"));
         match choose(&config, &destination, run) {
             Some(choice) => Self::confirmed(ssh, choice, backend, run),
-            None => Ok(run.pass_through(ssh)),
+            None => Ok(match config.unmatched {
+                Unmatched::Pick => run.pick(ssh),
+                Unmatched::Ssh => run.pass_through(ssh),
+            }),
         }
     }
 

@@ -166,7 +166,7 @@ Manual and inspection
 5. A shell that ran the old line before the old program was removed: `ssh`, `scp`, `sftp`, `rsync` and `git` over SSH fail in it. Start a new shell; `command ssh` works at once.
 6. `RSYNC_RSH` and `GIT_SSH_COMMAND` are inherited, and the new line keeps values that are set. Shells started from an old session (tmux, an IDE, a desktop session) keep `ssh-pass --ssh`. Unset `RSYNC_RSH`, `GIT_SSH_COMMAND` and `GIT_SSH_VARIANT` there, or restart the parent program.
 7. Other places that name the old program: scripts, aliases, `core.sshCommand`, `ProxyCommand`, `rsync -e`. Scripts that read the `ssh-pass: ` prefix or `SSH_PASS_*` need the new names.
-8. Do not mix the two programs: under a wrapper of one, the other does not see that wrapper and picks an entry itself. A `default` password can then go to a host without a rule.
+8. Do not mix the two programs: under a wrapper of one, the other does not see that wrapper and picks an entry itself. With an `ssh-pass` file that still has `default`, that password can then go to a host without a rule (changed in 3.6: nyckel refuses such a file).
 9. If `--delete-old` reports that two passwords differ, it has kept both, and nyckel uses its own. The old one can be the newer one, for example after `ssh-pass set` during the change. Delete nothing before you know which password works: log in once with `nyckel <host>`.
    - The nyckel password works: delete the old item in Keychain Access or the keyring program.
    - It does not work: `nyckel rm <entry>`, then `nyckel migrate` copies the old one.
@@ -236,7 +236,7 @@ Manual steps for the owner, not part of this change:
 - A-2: On Linux more than one old item can have the same entry name, because other software can write the same attributes. ssh-pass itself reads the first and `rm` deletes all. `migrate` copies the one that ssh-pass would read and never deletes any of them (E-92). A macOS keychain holds one item per service and account.
 - A-3: A process started by an old wrapper keeps the path of the old program in `SSH_ASKPASS`. If the old program is removed while such a command runs, its later password prompts fail. The note tells users to finish such commands first.
 - A-4: The flag name `--delete-old` and the texts of BR-53 and BR-54 are proposals.
-- A-5 (accepted risk, Q3): Under an old wrapper, nyckel picks its own entry, so a `default` entry can go to a host without a rule. The risk ends when the old program is removed.
+- A-5 (accepted risk, Q3): Under an old wrapper, nyckel picks its own entry. With an `ssh-pass` file that still has `default`, that entry can go to a host without a rule (changed in 3.6: nyckel refuses such a file). The risk ends when the old program is removed.
 - A-6: The documentation names release v0.4.0 before it exists. The install commands work only after manual step 3.
 - A-7: The store reports an unknown error of a single item as "unavailable", which ends the run (E-87). A damaged old item therefore also stops the entries after it. The operator deletes or repairs that item and runs `migrate` again.
 

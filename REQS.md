@@ -1,7 +1,7 @@
 ## Feature: Supply SSH passwords from the OS secret store or 1Password, selected and bound by host (nyckel v0.1 MVP + v0.2 host mapping + v0.3 1Password backend)
 status:            ready
 priority:          must
-version:           3.5
+version:           3.6
 quality-pillars:   5,5,4,4,4,5,5,5
 quality-reviewed:  2026-12-13
 
@@ -9,7 +9,7 @@ quality-reviewed:  2026-12-13
 
 Operators who administer SSH hosts that accept only password authentication (network devices, appliances, hosts where keys cannot be installed) re-type the password for every `ssh`, `scp`, `sftp`, `rsync` or `git` connection, or use `sshpass`, which exposes the password in process arguments, an environment variable or a file. nyckel v0.1 lets an operator run OpenSSH and OpenSSH-based tools with the password taken from the operating system's secret store (macOS Keychain, Linux Secret Service), without the password appearing in process arguments, environment variables, files or logs. Each connection gets at most one password attempt with the stored secret: nyckel releases the secret at most once per ssh process and stops that ssh process if it asks for a password again (FR-23, BR-13). There are four exceptions, in each of which ssh sends one empty response instead of a second attempt: (1) the operating system refuses to stop that ssh process (E-37); (2) a handled signal ends nyckel during a release and that ssh process does not end on the SIGTERM that nyckel sends it (FR-94, A-21); (3) a handled signal ends nyckel during the host check, before the release (E-62, A-41); (4) a prompt that is delegated (for example after a failed host check, A-26) finds neither a usable original askpass nor a terminal (E-22). A wrong stored password therefore cannot cause repeated login attempts or behave like password guessing.
 
-v0.2 addresses two remaining problems. First, the operator has to name the entry on every call. v0.2 lets the operator map host patterns to entries once, in a configuration file that holds no secrets, so that `nyckel root@host` selects the entry for that host, optionally through one opt-in default entry, and still with exactly one entry per connection (C-04). The operator can see which entry and which rule would be used without the secret being read (`nyckel explain`, `--dry-run`), and can trace prompt classification and mapping decisions (`-v`) without a secret appearing in any output. Second, in generic (`--`) mode v0.1 hands the secret to every outermost ssh process regardless of its destination (A-05), so a wrapped command that connects to an unintended server sends that server the password. v0.2 ties each release in generic mode, and in mapping mode when a rule selected the entry, to the destination the entry is bound to, checked again at each password prompt, so that generic mode is no longer limited to trusted commands.
+v0.2 addresses two remaining problems. First, the operator has to name the entry on every call. v0.2 lets the operator map host patterns to entries once, in a configuration file that holds no secrets, so that `nyckel root@host` selects the entry for that host, optionally through one opt-in default entry (removed in 3.6), and still with exactly one entry per connection (C-04). The operator can see which entry and which rule would be used without the secret being read (`nyckel explain`, `--dry-run`), and can trace prompt classification and mapping decisions (`-v`) without a secret appearing in any output. Second, in generic (`--`) mode v0.1 hands the secret to every outermost ssh process regardless of its destination (A-05), so a wrapped command that connects to an unintended server sends that server the password. v0.2 ties each release in generic mode, and in mapping mode when a rule selected the entry, to the destination the entry is bound to, checked again at each password prompt, so that generic mode is no longer limited to trusted commands.
 
 Revision 2.1 adds two v0.2 features. First, pass-through: an operator who defines the shell function `function ssh; nyckel --ssh $argv; end` wants every `ssh` command to behave as the plain OpenSSH client, with its own keys, agent and password prompt, and wants nyckel to supply a stored password only where a rule or the `default` entry maps the destination. In 2.0 a destination without a rule and without a default ended in exit 9 (E-52), and nyckel read some first arguments (`-v`, `ls`, `rm`) as its own, so nyckel could not stand in for `ssh`. Pass-through releases no secret (A-38 j). Second, address ranges: embedded Linux devices on DHCP get addresses that are not known in advance, share one user and password, and cannot hold SSH keys. The rule `root@10.0.5.*` that reaches them also matches names such as `10.0.5.1.attacker.example` (A-38 h). A CIDR rule such as `root@10.0.5.0/24` matches only numeric addresses inside the range and never a name (BR-39).
 
@@ -30,6 +30,8 @@ Revision 3.3 (2026-12-28; approved by the owner at Gate A on 2026-12-28) adds `n
 Revision 3.4 (2026-12-29) renames the project to nyckel; the contract changes are in `reqs/rename-nyckel.md`. Until revision 3.3 the project was called ssh-pass.
 
 Revision 3.5 (2026-12-29; approved by the owner at Gate A) adds `nyckel fill --pane <pane_id> [--no-enter]`, which types a chosen secret into a tmux pane, and the optional config table `[[entry]]`. Its requirements, business rules (BR-57 to BR-66), error cases (E-93 to E-107) and criteria are in `reqs/fill.md`. It changes FR-42, FR-47, FR-70, FR-121, FR-180, FR-181, BR-09, BR-22, BR-26, BR-28, BR-38 and E-50.
+
+Revision 3.6 (2026-12-31) removes the config key `default`, and adds the opt-in picker for a host without a rule. Its requirements, business rules (BR-67 to BR-80), error cases (E-108 to E-119) and criteria are in `reqs/pick-unmatched.md`. This file states the removal and the exceptions for pick runs (BR-69). The spec file is at version 3.7, which refines FR-304, FR-313, BR-76 and BR-80 and adds SC-375 to SC-377. Requirements changed in place are marked "(changed in 3.6)".
 
 Revision 3.1 (2026-12-13; approved by owner at Gate A 2026-12-13; source: the owner's Gate C input of 2026-12-13 on the Low findings F1 to F3 of the v0.3 security inspection, `docs/security-inspection.md`, section "Findings of the v0.3 inspection"): F1: in the release state the signal handler zeroes the registered secret buffers before it ends the `op read` child, so an `op` that does not die no longer delays the zeroing by up to 2000 ms; `op` is still ended and reaped before R receives SIGTERM (FR-246, FR-234, DN-10, DN-17, E-79, A-79). F2: the display form also makes the Unicode format characters (general category Cf, Unicode 17.0) and the line and paragraph separators U+2028 and U+2029 visible, so bidi controls and zero-width characters in a server prompt, an entry name or `op`'s stderr cannot reorder or hide text (BR-21 f, i, j; DN-18; A-80). F3: the lookup of `op` searches only absolute `PATH` elements, so the working directory never decides which `op` runs (BR-45 a, BR-46 a; A-81). F4 (the wrapper pre-flight and askpass mode resolve `op` separately, so the checked `op` and the started `op` can differ) is accepted by the owner and unchanged (A-81). No ID is renumbered or retired; new IDs continue the numbering: FR-246, SC-206 to SC-214, A-79 to A-81, DN-18. Requirements changed in place are marked "(changed in 3.1)". The owner answered Q48 and Q49 at Gate A on 2026-12-13, accepting both proposed defaults (A-80).
 
@@ -120,7 +122,7 @@ Source: the 1Password developer documentation (www.1password.dev), read by the o
 - A-02 (decided, Q1): A malicious process running as the same OS user is outside the v0.1 threat model. v0.1 guards against accidental release only (BR-03, BR-04). Residual risk: any same-user process can start `ssh` with nyckel as askpass against a server it controls and receive the secret.
 - A-03 (decided, Q2): nyckel-specific exit codes (BR-09) apply only to failures detected before exec and to management commands. An authentication failure is reported by `ssh` itself (exit status 255). When nyckel aborts the connection, ssh terminates by SIGTERM (shell status 143) or by SIGKILL (shell status 137).
 - A-04 (decided, Q3): A second password prompt from the same ssh process, or a backend failure at prompt time, triggers the abort action (BR-13). The abort terminates the requesting ssh process so that no empty or repeated password reaches the server. Exceptions with one empty response, as listed in the Problem Statement: E-37, A-21, A-41 (E-62) and A-26 (E-22).
-- A-05 (decided, Q4; revised by A-29, A-30 and A-42): Only the outermost ssh process started under the wrapper can receive the secret (BR-04). ssh processes started by another ssh (ProxyJump, ProxyCommand) are delegated to the operator. In plain wrapper mode with `--pass` the bound ssh process is the wrapper process itself after exec (BR-04 c, e), so the secret reaches only the destination that ssh resolves from the arguments given on the command line; there is no host check. In mapping mode with a matched rule and in generic mode, an ssh process receives the secret, one attempt per process, only if its destination passes the host check at the prompt (BR-04 g, BR-32); every other ssh process is delegated (E-59 to E-61). In mapping mode with the default entry there is no host check (A-31). History: decision 1.5 documented generic mode as for trusted commands only and deferred host binding to v0.2; revision 2.0 replaces that README section with the text of BR-37 (FR-165).
+- A-05 (decided, Q4; revised by A-29, A-30 and A-42): Only the outermost ssh process started under the wrapper can receive the secret (BR-04). ssh processes started by another ssh (ProxyJump, ProxyCommand) are delegated to the operator. In plain wrapper mode with `--pass` the bound ssh process is the wrapper process itself after exec (BR-04 c, e), so the secret reaches only the destination that ssh resolves from the arguments given on the command line; there is no host check. In mapping mode with a matched rule and in generic mode, an ssh process receives the secret, one attempt per process, only if its destination passes the host check at the prompt (BR-04 g, BR-32); every other ssh process is delegated (E-59 to E-61). (Changed in 3.6: the key `default`, which gave an entry without a host check, was removed.) History: decision 1.5 documented generic mode as for trusted commands only and deferred host binding to v0.2; revision 2.0 replaces that README section with the text of BR-37 (FR-165). Changed in 3.6 as well: in a pick run an `ssh` that another `ssh` started for a jump host gets its own picker, and can receive the chosen secret (BR-71).
 - A-06 (decided, Q5): Password prompt forms are the three listed in BR-03.
 - A-07 (decided, Q6): Entry management semantics are as in FR-31 to FR-37 and FR-63, FR-64, with the 2.0 splits FR-110 to FR-112 (`add` refuses to overwrite, `set` creates or replaces, `rm` without confirmation, `ls` without arguments, no command prints a secret).
 - A-08 (decided, Q7): Entry name rule is BR-02.
@@ -145,26 +147,26 @@ Source: the 1Password developer documentation (www.1password.dev), read by the o
 - A-28 (decided, Q16): The destination comes from `ssh -G` (BR-27), run after the version check with a 5 s timeout. New exit codes: 9 (no entry for the destination, or a generic-mode entry that no rule names), 10 (config file error), 11 (`ssh -G` failed). Revision 2.1: mapping mode passes through when no entry is selected (A-44), so exit 9 remains only for generic mode (E-58).
 - A-29 (decided, Q17; extended to mapping mode by A-42): Host-binding signal: in generic mode and in mapping mode with a matched rule, askpass mode reads the arguments of the requesting ssh process from the operating system (BR-33) and runs `ssh -G` with that process's executable and arguments (BR-27 a). The prompt text (C-18), hints from the wrapper and `HostKeyAlias` are not used. Plain wrapper mode with `--pass` needs no host check (A-05).
 - A-30 (decided, Q18): In generic mode an entry is bound to the destinations whose first matching rule names it (BR-31), using the rules as read by the wrapper at start (BR-34); later edits of the file do not affect a running command. There is no `--host` option.
-- A-31 (decided, Q19): Precedence: `--pass` (config file not read) over the first matching rule over `default`. `default` is opt-in, must exist at pre-flight (E-09), is used only by mapping mode (and shown by `explain` and `--dry-run`), is never tried after another entry, and does not count for generic-mode binding; a catch-all binding needs an explicit `match = "*"` rule. The default entry is unbound by design: no host check runs for it (FR-143, A-38 g).
+- A-31 (decided, Q19): Precedence: `--pass` (config file not read) over the first matching rule. (Changed in 3.6: the rest of this decision, which concerned the key `default`, is retired; a catch-all binding needs an explicit `match = "*"` rule.)
 - A-32 (decided, Q20): Config file location BR-25 and schema BR-28 f.
 - A-33 (decided, Q21): Glob syntax and case rules BR-30.
 - A-34 (decided, Q22): Patterns match the `ssh -G` user and hostname (C-17), that is after `Host` and `Match` evaluation, `Hostname` expansion, lowercasing and canonicalisation; the alias typed on the command line and the `HostKeyAlias` are not matched. ProxyJump and ProxyCommand hops are never bound (BR-04 e); the outer process's destination is the final target. Verified in 2.0 that `ssh -G` applies `CanonicalizeHostname` (C-17); SC-143 re-checks it at run time.
 - A-35 (decided, Q23): Performance budgets NFR-16 to NFR-18.
 - A-36 (decided, Q24): Generic mode without `--pass` is not supported in v0.2 (E-51).
 - A-37 (decided, Q25): The v0.2 exclusions are listed under Out of Scope.
-- A-38 (decided, Q26, owner 2026-12-11; clarifies A-02 for host binding): The host binding protects against (a) a wrapped command or a mapped connection that reaches a server other than the intended one (another remote, a script that reaches several hosts, a typing error, an OpenSSH configuration that changed after the wrapper started, A-40); (b) a server that tries to obtain the password with a prompt that names another host, because the destination comes from the ssh process's own arguments, not from the prompt (C-18); (c) another local user who tries to redirect an entry through the config file (BR-28 b). Directories on the path to the config file are not checked (as in OpenSSH): another user who can write one of them can replace the file, for example with a symbolic link to another file owned by the operator or root. It does not protect against (d) processes running as the same OS user, which can edit the config file, set or remove `NYCKEL_BINDING`, `NYCKEL_ENTRY` and the other variables, or start ssh with nyckel as askpass themselves (A-02); (e) name-resolution or network attacks that make a bound hostname reach another machine: nyckel binds the names and numeric addresses that `ssh -G` prints, not the machines, and OpenSSH's host-key verification is the protection there. Precondition: `known_hosts` holds the keys of the bound hosts and `StrictHostKeyChecking` is neither `no` nor `accept-new`; with these settings a redirected connection is not stopped before the password is sent; (f) OpenSSH configurations whose `ProxyCommand`, `ProxyJump` or `Match exec` route a bound hostname to another machine; (g) the `default` entry in mapping mode, which is unbound by design (A-31); (h) a host pattern with a `*` that is not directly followed by `.`, such as `10.0.0.*`, `db*` or `*corp.example`, also matches names in other domains, such as `10.0.0.1.attacker.example` or `evilcorp.example`, so a command that connects to such a name (for example through a remote URL chosen by someone else) receives the password; owner decision 2026-12-11 (F-01): `*` keeps its OpenSSH-like meaning, the README recommends exact hostnames or suffix patterns that start with `*.` (BR-37), and `explain`, `--dry-run` and `-v` print a warning for such a pattern (FR-171, FR-172); (i) a matched rule that matches every destination, such as `match = "*"`, binds its entry to every destination that no earlier rule matches (BR-31). Revision 2.1 (owner 2026-12-12) adds: (j) pass-through grants no secret. nyckel sets no askpass variable and does not access the backend (BR-40), so the started `ssh` authenticates as the plain client would. A pass-through `ssh` started under another nyckel wrapper inherits that wrapper's variables unchanged and is subject to its binding (BR-04, BR-32) like any other `ssh` process (A-45); (k) a CIDR rule binds its entry to the numeric addresses in its range as `ssh -G` prints them, never to a name (BR-39). An address that DHCP gives to another device sends the password to that device unless OpenSSH's host-key check stops the connection, with the precondition of (e). A name that resolves into the range is not bound by the CIDR rule. `0.0.0.0/0` and `::/0` bind every address of their family that no earlier rule matches, as in (i).
+- A-38 (decided, Q26, owner 2026-12-11; clarifies A-02 for host binding): The host binding protects against (a) a wrapped command or a mapped connection that reaches a server other than the intended one (another remote, a script that reaches several hosts, a typing error, an OpenSSH configuration that changed after the wrapper started, A-40); (b) a server that tries to obtain the password with a prompt that names another host, because the destination comes from the ssh process's own arguments, not from the prompt (C-18); (c) another local user who tries to redirect an entry through the config file (BR-28 b). Directories on the path to the config file are not checked (as in OpenSSH): another user who can write one of them can replace the file, for example with a symbolic link to another file owned by the operator or root. It does not protect against (d) processes running as the same OS user, which can edit the config file, set or remove `NYCKEL_BINDING`, `NYCKEL_ENTRY` and the other variables, or start ssh with nyckel as askpass themselves (A-02); (e) name-resolution or network attacks that make a bound hostname reach another machine: nyckel binds the names and numeric addresses that `ssh -G` prints, not the machines, and OpenSSH's host-key verification is the protection there. Precondition: `known_hosts` holds the keys of the bound hosts and `StrictHostKeyChecking` is neither `no` nor `accept-new`; with these settings a redirected connection is not stopped before the password is sent; (f) OpenSSH configurations whose `ProxyCommand`, `ProxyJump` or `Match exec` route a bound hostname to another machine; (g) retired in 3.6; (h) a host pattern with a `*` that is not directly followed by `.`, such as `10.0.0.*`, `db*` or `*corp.example`, also matches names in other domains, such as `10.0.0.1.attacker.example` or `evilcorp.example`, so a command that connects to such a name (for example through a remote URL chosen by someone else) receives the password; owner decision 2026-12-11 (F-01): `*` keeps its OpenSSH-like meaning, the README recommends exact hostnames or suffix patterns that start with `*.` (BR-37), and `explain`, `--dry-run` and `-v` print a warning for such a pattern (FR-171, FR-172); (i) a matched rule that matches every destination, such as `match = "*"`, binds its entry to every destination that no earlier rule matches (BR-31). Revision 2.1 (owner 2026-12-12) adds: (j) pass-through grants no secret. nyckel sets no askpass variable and does not access the backend (BR-40), so the started `ssh` authenticates as the plain client would. A pass-through `ssh` started under another nyckel wrapper inherits that wrapper's variables unchanged and is subject to its binding (BR-04, BR-32) like any other `ssh` process (A-45); (k) a CIDR rule binds its entry to the numeric addresses in its range as `ssh -G` prints them, never to a name (BR-39). An address that DHCP gives to another device sends the password to that device unless OpenSSH's host-key check stops the connection, with the precondition of (e). A name that resolves into the range is not bound by the CIDR rule. `0.0.0.0/0` and `::/0` bind every address of their family that no earlier rule matches, as in (i).
 - A-39 (decided, Q27, owner 2026-12-11; basis A-29): The host check runs `ssh -G` once per password prompt of an ssh process in generic mode or in mapping mode with a matched rule, so `Match exec` commands of the operator's OpenSSH configuration run once more per prompt, and `CanonicalizeHostname` can cause DNS lookups (C-17). Their side effects and their duration, bounded by the 5 s timeout of BR-27, are accepted.
 - A-40 (decided, Q28, owner 2026-12-11): `ssh -G` sees the arguments, environment and working directory of the ssh process (C-19), but not the state of the OpenSSH configuration files at the time that process started. An edit of these files between the start of the ssh process and its prompt can make the host check use a destination other than the one ssh connects to. In mapping mode the wrapper's `ssh -G` (step 4 of BR-14) and the host check can likewise see different files; a destination that no longer matches the selected rule then fails the host check and the prompt is delegated (E-59). Accepted, because only the operator edits these files (A-02).
 - A-41 (decided, Q29, owner 2026-12-11; accepted residual risk, E-62): The host check (up to 5 s for `ssh -G`) runs before the release state (BR-22 a). A handled signal in this window ends nyckel with its inherited disposition; the ssh process then receives an empty answer (C-07) and sends one empty response. A SIGINT typed at the terminal is also delivered to the ssh process, which is in the same foreground process group. An `ssh -G` child that is running at that moment is not stopped by nyckel; it ends by itself.
 
-- A-42 (decided, Q30, owner 2026-12-11, audit finding F-04): Mapping mode checks the host at the prompt too. When a rule selected the entry, the wrapper passes the rules from the first one up to and including that rule as binding data (FR-168, BR-34), and askpass mode runs the same host check as in generic mode (BR-32) before the release. Plain wrapper mode with `--pass` stays unchecked (A-05), and so does the default entry (A-31). `explain` and `--dry-run` therefore show a prediction (BR-36): the release is decided again at each password prompt.
+- A-42 (decided, Q30, owner 2026-12-11, audit finding F-04): Mapping mode checks the host at the prompt too. When a rule selected the entry, the wrapper passes the rules from the first one up to and including that rule as binding data (FR-168, BR-34), and askpass mode runs the same host check as in generic mode (BR-32) before the release. Plain wrapper mode with `--pass` stays unchecked (A-05) (changed in 3.6: the key `default` was removed). `explain` and `--dry-run` therefore show a prediction (BR-36): the release is decided again at each password prompt.
 - A-43 (accepted residual risk, BR-32 g): a record directory that has vanished (for example removed by the operator or by a cleaner of temporary files) reads as "none" in the lookup of FR-166. The host check then runs and, if it passes, BR-24 creates a new record and a second release can follow. This is the same exposure as in v0.1 when release records are deleted (BR-05); deleting them needs the operator's rights (A-02).
 - A-44 (decided, owner 2026-12-12): Pass-through is the default, with no opt-in. When mapping mode selects no entry, nyckel replaces itself with the `ssh` that passed the version check (FR-07, FR-09), passes the ssh arguments unchanged without `-o NumberOfPasswordPrompts=1`, and does not access the backend (BR-40, FR-188 to FR-190). This replaces exit 9 of E-52 (FR-127 retired).
 - A-45 (decided, Q32, answer (a)): In pass-through the environment is passed unchanged, exactly as plain `ssh` would receive it (FR-191, FR-203, FR-204). Started under another nyckel wrapper, the pass-through `ssh` is subject to that wrapper's binding (E-70). Rejected alternative: removing the `NYCKEL_*` variables while keeping an inherited `SSH_ASKPASS` that names nyckel would make ssh's askpass call `nyckel "<prompt>"` lose `NYCKEL_ENTRY`. FR-01 would then not select askpass mode, the prompt would be read as a mapping-mode argument, and ssh would send an empty answer.
-- A-46 (decided, Q31, answer (a)): Invocations without a destination: with no ssh arguments, nyckel passes through without running `ssh -G` (FR-193). When `ssh -G` exits 0 with neither a `user` nor a `hostname` line (`-V`, `-Q`; C-21), nyckel passes through (BR-27 e). Every other `ssh -G` failure stays exit 11 (E-53, E-54), for example `nyckel --ssh -G` or `nyckel --ssh -p 22` without a host, whose cause is the first line of ssh's usage text. nyckel does not interpret OpenSSH's option grammar. Accepted consequences: when the config file has a rule or a `default`, the wrapper's `ssh -G` evaluates the OpenSSH configuration before `ssh` does, so `Match exec` commands run twice per pass-through invocation (and once more per password prompt in mapping mode with a matched rule, A-39), and an `ssh -G` slower than 5 s ends the invocation with exit 11 (E-54) instead of running `ssh`. When neither `XDG_CONFIG_HOME` nor `HOME` holds an absolute path there is no config file location (BR-25), so the invocation now passes through without `ssh -G` (A-49, FR-194); in 2.0 it exited 9. BR-37 names these exits for the `--ssh` function.
+- A-46 (decided, Q31, answer (a)): Invocations without a destination: with no ssh arguments, nyckel passes through without running `ssh -G` (FR-193). When `ssh -G` exits 0 with neither a `user` nor a `hostname` line (`-V`, `-Q`; C-21), nyckel passes through (BR-27 e). Every other `ssh -G` failure stays exit 11 (E-53, E-54), for example `nyckel --ssh -G` or `nyckel --ssh -p 22` without a host, whose cause is the first line of ssh's usage text. nyckel does not interpret OpenSSH's option grammar. Accepted consequences: when the config file has a rule (changed in 3.6), the wrapper's `ssh -G` evaluates the OpenSSH configuration before `ssh` does, so `Match exec` commands run twice per pass-through invocation (and once more per password prompt in mapping mode with a matched rule, A-39), and an `ssh -G` slower than 5 s ends the invocation with exit 11 (E-54) instead of running `ssh`. When neither `XDG_CONFIG_HOME` nor `HOME` holds an absolute path there is no config file location (BR-25), so the invocation now passes through without `ssh -G` (A-49, FR-194); in 2.0 it exited 9. BR-37 names these exits for the `--ssh` function.
 - A-47 (decided, Q33, default): The OpenSSH version check (FR-07, BR-14 step 2) also gates pass-through. A missing `ssh`, a non-OpenSSH `ssh` or OpenSSH older than 8.4 exits 6 (E-05 to E-08) also for a destination that no rule maps (E-71).
 - A-48 (decided, Q34, answer (a)): Proxy form `nyckel [-v] [--dry-run] --ssh [<ssh arguments>...]` (BR-26 f). nyckel interprets no argument after `--ssh`. `--ssh` is a reserved word (BR-12), so the proxy form never selects askpass mode, also under `NYCKEL_ENTRY` (the limitation of A-22 does not apply to it). The README recommends `function ssh; nyckel --ssh $argv; end` (BR-37). The bare mapping form and every other form are unchanged; in the bare form, first arguments such as `-v`, `-V`, `ls`, `add`, `set`, `rm` and `explain` keep their nyckel meaning.
-- A-49 (decided, Q35, default): When the config file yields no rules and no default entry (no location, a missing file, or a file without `host` tables and without `default`), mapping mode and `--dry-run` pass through without running `ssh -G` (FR-194). `explain` still runs `ssh -G` and reports the destination.
+- A-49 (decided, Q35, default): When the config file yields no rules (no location, a missing file, or a file without `host` tables; changed in 3.6), mapping mode and `--dry-run` pass through without running `ssh -G` (FR-194). `explain` still runs `ssh -G` and reports the destination.
 - A-50 (decided, owner items 4, 5 and 7, 2026-12-12): Pass-through is never a fallback after an error. A usage error (exit 2), a failed version check (exit 6), a config file error (exit 10), an `ssh -G` failure of BR-27 d (exit 11) and a selected entry that does not exist (exit 3, E-09) end nyckel with their status (FR-195, FR-205). Without `-v`, pass-through writes nothing to stdout or stderr (FR-192). With `-v` it writes the debug lines `rule: none (pass-through)`, `entry: none` and `exec:` (BR-35 a). `explain` and `--dry-run` report pass-through and exit 0 (BR-36).
 - A-51 (decided, Q36 answer (a) and Q38 default): A `match` value whose host part contains `/` is a CIDR rule. A CIDR rule that is not a valid range, or whose address has a bit set after the prefix length (`10.0.5.7/24`), fails the config check with exit 10 (BR-39 a, b; E-57).
 - A-52 (decided, Q37, default): Numeric addresses (BR-39 c): IPv4 as four decimal numbers from 0 to 255 without leading zeros; IPv6 in a text form of RFC 4291 section 2.2, without a zone index and without brackets. An address `::ffff:a.b.c.d` is IPv6 only. A hostname with a zone index matches no CIDR rule. Every other hostname is a name and matches no CIDR rule.
@@ -295,9 +297,9 @@ Primary flow (informative, generic mode with host binding, v0.2):
 4. nyckel classifies a password prompt, confirms BR-04 a to f, reads the arguments of that ssh process, runs `ssh -G` with them, obtains `admin@10.0.0.1`, finds that the first matching rule names `router`, and releases the secret as in step 5 of the v0.1 flow.
 
 Primary flow (informative, pass-through through the proxy form, revision 2.1):
-1. The operator's shell function `ssh` (`function ssh; nyckel --ssh $argv; end`) runs `nyckel --ssh -p 2222 dev@build.example uptime`; the config file holds only the rule `match = "root@10.0.5.0/24"`, `entry = "devices"`, and no `default`.
+1. The operator's shell function `ssh` (`function ssh; nyckel --ssh $argv; end`) runs `nyckel --ssh -p 2222 dev@build.example uptime`; the config file holds only the rule `match = "root@10.0.5.0/24"`, `entry = "devices"`.
 2. nyckel validates the arguments, runs `ssh -V`, reads and checks the config file, runs `ssh -G -p 2222 dev@build.example uptime` and obtains the destination `dev@build.example`.
-3. No rule matches (the CIDR rule matches no name) and there is no default entry: nyckel replaces itself with `ssh -p 2222 dev@build.example uptime`, with its environment unchanged, and does not access the backend.
+3. No rule matches (the CIDR rule matches no name): nyckel replaces itself with `ssh -p 2222 dev@build.example uptime`, with its environment unchanged, and does not access the backend. With `unmatched = "pick"` this would be a pick run instead (added in 3.6, BR-69).
 4. `ssh` authenticates with the operator's keys or agent, or asks for a password itself, exactly as without nyckel.
 
 Primary flow (informative, mapping mode with a 1Password entry, revision 3.0):
@@ -326,7 +328,7 @@ Mode selection
 Wrapper mode
 - FR-06 [Must] (changed in 3.0): In wrapper mode, nyckel shall check the entry name given on the command line against BR-42, and in `add`, `set` and `rm` against FR-236 and then BR-02, before starting any program or accessing the backend. Entry names from the config file are checked by BR-28 f.
 - FR-07 [Must]: In wrapper mode, nyckel shall determine the OpenSSH version (BR-08) by running `ssh -V`, with `ssh` resolved through `PATH`, before starting the target program.
-- FR-08 [Must] (changed in 3.0): In wrapper mode, nyckel shall confirm that the entry exists in the backend before starting the target program. Exceptions: pass-through (FR-190); a 1Password entry, which gets the availability check instead (FR-216).
+- FR-08 [Must] (changed in 3.0): In wrapper mode, nyckel shall confirm that the entry exists in the backend before starting the target program. Exceptions: pass-through (FR-190); a 1Password entry, which gets the availability check instead (FR-216). Exception (added in 3.6): a pick run, without an existence or availability check (FR-297).
 - FR-103 [Must] (split from FR-08 in 2.0): In wrapper mode, nyckel shall not read the secret of any entry. For a 1Password entry this means that the wrapper never starts `op read` (FR-217).
 - FR-09 [Must]: In plain wrapper mode, nyckel shall replace its own process image with the `ssh` executable whose version passed FR-07. Exception: `--dry-run` (FR-155).
 - FR-56 [Must]: In plain wrapper mode, nyckel shall pass `-o` and `NumberOfPasswordPrompts=1` to `ssh` as its first two arguments. Exception: pass-through (FR-189).
@@ -335,7 +337,7 @@ Wrapper mode
 - FR-57 [Must]: In generic mode, nyckel shall pass to the program every argument after the program name, unchanged and in the original order, with no argument added.
 - FR-11 [Must]: The wrapper shall set `SSH_ASKPASS` in the target environment to the absolute path of the running nyckel executable with all symbolic links resolved. Exception: pass-through (BR-40 c), here and in FR-12 to FR-17 and FR-67.
 - FR-12 [Must]: The wrapper shall set `SSH_ASKPASS_REQUIRE=force` in the target environment. Exception: pass-through (BR-40 c).
-- FR-13 [Must]: The wrapper shall set `NYCKEL_ENTRY` in the target environment to the name of the entry of the invocation (in mapping mode the entry selected by BR-29). Exception: pass-through (BR-40 c).
+- FR-13 [Must]: The wrapper shall set `NYCKEL_ENTRY` in the target environment to the name of the entry of the invocation (in mapping mode the entry selected by BR-29). Exception: pass-through (BR-40 c). In a pick run the value is the marker `?` (added in 3.6, BR-70).
 - FR-14 [Must]: The wrapper shall set `NYCKEL_WRAPPER_PID` in the target environment to the decimal PID of the wrapper process. Exception: pass-through (BR-40 c).
 - FR-67 [Must]: The wrapper shall set `NYCKEL_WRAPPER_START` in the target environment to the start time (BR-15) of the wrapper process. Exception: pass-through (BR-40 c).
 - FR-15 [Must]: When the inherited `SSH_ASKPASS` is non-empty and does not resolve to the nyckel executable (BR-17), the wrapper shall set `NYCKEL_ORIG_ASKPASS` in the target environment to the inherited `SSH_ASKPASS` value. Exception: pass-through (BR-40 c).
@@ -363,14 +365,14 @@ Pass-through (v0.2, revision 2.1)
 - FR-204 [Must] (A-45, split from FR-191): In pass-through, nyckel shall remove no variable from the environment that `ssh` receives, including every inherited `NYCKEL_*` variable (BR-40 c).
 - FR-192 [Must] (A-50): In pass-through without `-v`, nyckel shall write nothing to stdout or stderr.
 - FR-193 [Must] (A-46): When, in mapping mode, the ssh argument list is empty, nyckel shall skip step 4 of BR-14 (no `ssh -G`) and pass through.
-- FR-194 [Must] (A-49): When, in mapping mode, also with `--dry-run`, the config file yields no rules and no default entry, nyckel shall skip step 4 of BR-14 (no `ssh -G`) and pass through. The explain command still runs `ssh -G` (FR-150).
+- FR-194 [Must] (A-49): When, in mapping mode, also with `--dry-run`, the config file yields no rules (changed in 3.6), nyckel shall skip step 4 of BR-14 (no `ssh -G`) and pass through. The explain command still runs `ssh -G` (FR-150). Exception (added in 3.6): with `unmatched = "pick"`, `ssh -G` runs also without rules, and its failure is exit 11 (BR-69).
 - FR-195 [Must] (A-50): If one of the steps 1 to 4 of the mapping-mode pre-flight fails (BR-14), then nyckel shall exit with that step's status (2, 6, 10 or 11) instead of passing through.
-- FR-205 [Must] (A-50, split from FR-195): If, in mapping mode, the entry that a rule or the default selected does not exist (BR-14 step 5, E-09), then nyckel shall exit 3 instead of passing through.
+- FR-205 [Must] (A-50, split from FR-195): If, in mapping mode, the entry that a rule selected (changed in 3.6) does not exist (BR-14 step 5, E-09), then nyckel shall exit 3 instead of passing through.
 
 Config file (v0.2)
 - FR-134 [Must]: nyckel shall read the config file (BR-25) only in mapping mode, in generic mode and in the explain command, each also with `--dry-run`.
-- FR-135 [Must]: In askpass mode, nyckel shall not read the config file.
-- FR-136 [Must]: If the config file does not exist (BR-28 a), then nyckel shall continue with no rules and no default entry.
+- FR-135 [Must]: In askpass mode, nyckel shall not read the config file. Exception (added in 3.6): a pick run (BR-69), where askpass mode reads the config file (BR-72 step 3).
+- FR-136 [Must]: If the config file does not exist (BR-28 a), then nyckel shall continue with no rules (changed in 3.6). An absent `unmatched` counts as `"ssh"` (3.6, BR-68).
 - FR-137 [Must]: If the config file fails a check of BR-28 b to f, then nyckel shall exit 10 (E-55 to E-57).
 - FR-138 [Must]: If FR-137 applies, then nyckel shall write the stderr line of BR-28 g, which contains no value from the config file.
 
@@ -383,15 +385,15 @@ CIDR rules (v0.2, revision 2.1)
 - FR-207 [Must] (A-52, split from FR-199): nyckel shall count the host part of a CIDR rule as not matching a numeric address of the other address family; `::ffff:a.b.c.d` is an IPv6 address (BR-39 c, d).
 - FR-200 [Must] (A-52): nyckel shall count the host part of a CIDR rule as not matching a hostname that is a name (BR-39 c).
 
-Default entry and one entry per connection (v0.2)
-- FR-139 [Must]: Where the config file defines `default`, nyckel shall select that entry in mapping mode for a destination that no rule matches (BR-29).
-- FR-140 [Must]: nyckel shall select the entry of a wrapper invocation once, before the target program starts, and shall not change it afterwards (C-04, BR-11).
+One entry per connection (v0.2)
+- FR-139: retired in 3.6, replaced by FR-292 and FR-293 (`reqs/pick-unmatched.md`).
+- FR-140 [Must]: nyckel shall select the entry of a wrapper invocation once, before the target program starts, and shall not change it afterwards (C-04, BR-11). Exception (added in 3.6): in a pick run the entry is chosen after `ssh` has started, once for each ssh process, and never changed after that.
 
 Binding data, wrapper side (v0.2)
 - FR-141 [Must]: If, in generic mode, no rule of the config file names the entry, then nyckel shall exit 9 (E-58).
 - FR-142 [Must]: In generic mode, the wrapper shall set `NYCKEL_BINDING` in the target environment to the binding data of BR-34.
 - FR-168 [Must] (A-42): In mapping mode, when a rule selected the entry (BR-29 step 1), the wrapper shall set `NYCKEL_BINDING` in the target environment to the binding data of the rules from the first rule up to and including the matched rule, in file order (BR-34).
-- FR-143 [Must]: In plain wrapper mode with `--pass`, and in mapping mode when the default entry was selected, the wrapper shall remove `NYCKEL_BINDING` from the target environment.
+- FR-143 [Must]: In plain wrapper mode with `--pass`, the wrapper shall remove `NYCKEL_BINDING` from the target environment (changed in 3.6).
 
 Explain command (v0.2)
 - FR-150 [Must]: When the explain command runs, nyckel shall perform steps 1 to 5 of the explain column of BR-14; step 5 is not performed when pass-through applies (BR-40 a). Exception (added in 3.3): a command of a wrapper (BR-50) performs steps 1 and 2 only.
@@ -439,7 +441,7 @@ Askpass mode
 - FR-147 [Must]: If the host check fails (BR-32 c, d), then nyckel shall not read the backend.
 - FR-148 [Must]: nyckel shall complete the host check before it creates a release record (FR-22) and before it reads the backend.
 - FR-149 [Must]: In askpass mode, nyckel shall not run `ssh -G` for an other prompt.
-- FR-21 [Must]: When the prompt is a password prompt, the requesting process is the bound ssh process and no release record exists for that process (BR-05), nyckel shall write the secret of the entry named by `NYCKEL_ENTRY`, followed by one LF, to stdout. Exceptions: FR-86, FR-88.
+- FR-21 [Must]: When the prompt is a password prompt, the requesting process is the bound ssh process and no release record exists for that process (BR-05), nyckel shall write the secret of the entry named by `NYCKEL_ENTRY`, followed by one LF, to stdout. Exceptions: FR-86, FR-88. Exception (added in 3.6): in a pick run the entry is the one the operator chose, not the value of `NYCKEL_ENTRY`, once for each ssh process (FR-305).
 - FR-66 [Must]: nyckel shall deliver every release so that an OpenSSH client that reads at most 1023 bytes and then closes the pipe (C-07) receives the complete secret, for every valid secret length (BR-07).
 - FR-106 [Must] (split from FR-66 in 2.0): nyckel shall exit 0 after every complete release of FR-66, also when the OpenSSH client closes the pipe directly after reading the 1023rd byte (C-07).
 - FR-22 [Must]: Before reading the secret from the backend for FR-21, nyckel shall create the release record for the requesting process (BR-05, BR-10).
@@ -458,11 +460,11 @@ Askpass mode
 - FR-108 [Must] (split from FR-87 and FR-89 in 2.0): If FR-87 or FR-89 applies, then nyckel shall write nothing to stdout.
 - FR-93 [Must]: If a handled signal (BR-20) arrives while nyckel performs the abort action (BR-13), then nyckel shall hold the signal until the abort action has completed (BR-13 g) (E-48).
 - FR-94 [Must]: If nyckel receives a handled signal (BR-20) in the release state (BR-22 a) while the bound ssh process R is still its parent process, then nyckel shall send SIGTERM to R before exiting (E-38).
-- FR-25 [Must]: When the prompt is an other prompt or the requesting process is not the bound ssh process, and a usable original askpass exists, nyckel shall run the program in `NYCKEL_ORIG_ASKPASS` with the prompt as its only argument. Exception: FR-87.
+- FR-25 [Must]: When the prompt is an other prompt or the requesting process is not the bound ssh process, and a usable original askpass exists, nyckel shall run the program in `NYCKEL_ORIG_ASKPASS` with the prompt as its only argument. Exception: FR-87. Exception (added in 3.6): a prompt without a hint in a pick run gets the normal prompt, also with a usable original askpass (FR-309).
 - FR-101 [Must] (split from FR-25 in 1.8): When nyckel runs the original askpass program (FR-25), nyckel shall pass it the environment nyckel received, including `SSH_ASKPASS_PROMPT`.
 - FR-26 [Must]: When delegating to the original askpass program, nyckel shall copy that program's stdout to its own stdout unchanged.
 - FR-51 [Must]: When delegating to the original askpass program, nyckel shall exit with that program's exit status.
-- FR-27 [Must]: When the prompt is an other prompt or the requesting process is not the bound ssh process, and no usable original askpass exists, nyckel shall write the line read from `/dev/tty` (FR-53) to stdout, unless FR-73, FR-87 or FR-89 applies.
+- FR-27 [Must]: When the prompt is an other prompt or the requesting process is not the bound ssh process, and no usable original askpass exists, nyckel shall write the line read from `/dev/tty` (FR-53) to stdout, unless FR-73, FR-87 or FR-89 applies. Changed in 3.6: in a pick run this applies to a prompt without a hint also when a usable original askpass exists (FR-309).
 - FR-183 [Must] (split from FR-27 in 2.0): nyckel shall follow the line written by FR-27 with one LF.
 - FR-53 [Must]: Under the conditions of FR-27, nyckel shall write the display form (BR-21) of the prompt to `/dev/tty` before reading one line from `/dev/tty`.
 - FR-73 [Must]: If the line read from `/dev/tty` for FR-27 is longer than 1023 bytes (LF not counted), then nyckel shall refuse it by writing nothing to stdout.
@@ -539,12 +541,12 @@ Secret hygiene
 1Password entries: entry names and backend selection (v0.3, revision 3.0)
 - FR-208 [Must] (A-56): nyckel shall accept as the `--pass` value a native entry name (BR-02) or a 1Password reference (BR-43), per BR-42.
 - FR-209 [Must] (A-56): nyckel shall accept as the `entry` value of a rule a native entry name or a 1Password reference (BR-28 f, BR-42).
-- FR-210 [Must] (A-56): nyckel shall accept as the `default` value of the config file a native entry name or a 1Password reference (BR-28 f, BR-42).
-- FR-211 [Must] (A-56): In askpass mode, nyckel shall accept as `NYCKEL_ENTRY` a native entry name or a 1Password reference (BR-24 step 3, BR-42).
+- FR-210 [Must] (A-56): nyckel shall accept as the `entry` value of a rule of the config file a native entry name or a 1Password reference (BR-28 f, BR-42; changed in 3.6).
+- FR-211 [Must] (A-56): In askpass mode, nyckel shall accept as `NYCKEL_ENTRY` a native entry name or a 1Password reference (BR-24 step 3, BR-42). Exception (added in 3.6): the marker `?` of a pick run, which is not checked as a name (BR-70).
 - FR-212 [Must] (A-56): When the entry of an invocation, or `NYCKEL_ENTRY` in askpass mode, is a 1Password reference, nyckel shall use only the 1Password backend for it (BR-44).
 - FR-213 [Must] (A-57): If the `--pass` value starts with `op://` and violates BR-43, then nyckel shall exit 2 (E-72).
 - FR-214 [Must] (A-57): If FR-213 applies, then nyckel shall write the usage message of BR-38 with the reason that starts `invalid 1Password reference:`.
-- FR-215 [Must] (A-57): If the `entry` value of a rule or the `default` value starts with `op://` and violates BR-43, then nyckel shall fail check f of BR-28 with the reason `'<key>' is not a valid 1Password reference` (exit 10, E-57).
+- FR-215 [Must] (A-57): If the `entry` value of a rule starts with `op://` and violates BR-43, then nyckel shall fail check f of BR-28 with the reason `'<key>' is not a valid 1Password reference` (exit 10, E-57; changed in 3.6).
 
 1Password entries: pre-flight, `explain` and `--dry-run` (v0.3, revision 3.0)
 - FR-216 [Must] (A-59): In wrapper mode without `--dry-run`, when the entry of the invocation is a 1Password reference, nyckel shall perform the availability check of BR-45 a and b at step 5 of BR-14 instead of the existence check of FR-08.
@@ -642,6 +644,7 @@ Retired IDs (kept for traceability; numbers are not reused)
 - Revision 3.0 retires no ID. The audit pass (2026-12-13) split FR-226, FR-231 and FR-232 (new FR-243 to FR-245) and changed FR-217, FR-233, FR-234, NFR-21, NFR-22, A-70, A-74, BR-35 b, BR-45 b, BR-46 e and f, BR-48 b and d, SC-183 to SC-185, SC-191, SC-192 and SC-201. It changes FR-06, FR-08, FR-24, FR-42, BR-01, BR-02, BR-09, BR-14, BR-21 h, BR-24, BR-28 f and g, BR-35, BR-36, BR-38, BR-40 e, E-02, E-09 to E-11, E-15 to E-18, E-57, SC-07 (note only), SC-66, NFR-04, NFR-06, NFR-10, NFR-11, NFR-12, NFR-14 and DN-12 in place (contract changes 20 to 28).
 - Revision 3.1 retires no ID. It adds FR-246, SC-206 to SC-214, A-79 to A-81 and DN-18 and changes FR-232, FR-234, A-59, A-80 (Q48, Q49 answered), BR-21 (introduction, f; new items i and j), BR-45 a, BR-46 a and f, E-38, E-73, E-75, E-79, SC-93, DN-10, DN-17, the Actors row `op`, step 3 of the 1Password walk-through, the Terms row `op`, the Inputs row `op` program, the Out of Scope list and the Verification rows of BR-21, BR-45, BR-46 and FR-233/FR-234 in place (contract changes 29 to 31).
 - Revision 3.3 retires no ID. It adds FR-247 to FR-253, BR-49, BR-50, E-82, SC-215 to SC-235 and NFR-26, and changes FR-121, FR-150, BR-12, BR-19, BR-26, BR-38, BR-40 a and the Inputs table.
+- Revision 3.6 retires FR-139, BR-29 step 2, SC-123 and the part of A-31 about `default` (see `reqs/pick-unmatched.md`).
 - A-18 (b): closed in 1.5, moved here in 1.7. In `add`/`set` the secret stays in the signal-registered input buffer until the backend write returns, including any unlock wait of FR-41/FR-65 inside the write; the only other copy is the backend's own (memory inside OS libraries, FR-47, Out of Scope).
 
 ### Business Rules
@@ -658,7 +661,7 @@ Retired IDs (kept for traceability; numbers are not reused)
   b. `NYCKEL_WRAPPER_PID` contains a decimal PID W, and `NYCKEL_WRAPPER_START` contains a start time S_W (BR-15).
   c. R equals W, or W is reached by following parent PIDs (BR-16) upward from R in at most 64 steps (R's parent is step 1).
   d. The start time (BR-15) of the process with PID W equals S_W.
-  e. If R differs from W, no process on the parent chain from R's parent up to and including W has executable file name `ssh` (BR-16).
+  e. If R differs from W, no process on the parent chain from R's parent up to and including W has executable file name `ssh` (BR-16). Exception (added in 3.6): a password prompt of a pick run (BR-71).
   f. If any process information needed for a. to e. is unreadable (BR-16), R is not bound.
   g. When BR-32 a applies (generic mode; mapping mode with a matched rule), the host check of BR-32 passes, or a release record for R already exists (BR-32 g). It is evaluated only for a password prompt and only when a. to f. hold; other prompts are delegated whether or not R is bound (FR-25, FR-27).
 - BR-05: A release record identifies a requesting process by the triple (boot ID (BR-18), PID, start time (BR-15)). At most one release occurs per triple, also when two askpass invocations for the same triple are concurrent.
@@ -697,10 +700,10 @@ Retired IDs (kept for traceability; numbers are not reused)
   b. nyckel creates the record directory with mode 0700 if it does not exist. Record creation fails if the record directory itself (its final path component, examined without following a symbolic link) is a symbolic link, is not owned by the operator, or grants any group or other permission. Symbolic links in parent components, such as `/var` -> `/private/var` on macOS, are permitted.
   c. A record holds the identity of BR-05 and the entry name, never a secret. It is at most 256 bytes, and only the operator can read or write it.
   d. During every askpass invocation, nyckel deletes a record only when its process is affirmatively gone, that is, if and only if one of the following holds: (1) the operating system reports that no process with the record's PID exists; (2) the process with that PID has a start time (BR-15) different from the record's; (3) the record's boot ID differs from the current boot ID (BR-18), both being readable and non-empty. If the process lookup is inconclusive (any other failure, such as permission denied, resource exhaustion or unparsable data) and (3) does not hold, the record is kept (fail closed: deleting the record of a live process would allow a second release, BR-05). A record whose file name does not parse is kept. If the record directory fails the checks of b., no record is deleted. "No such process" is defined per platform in DN-04.
-- BR-11: One wrapper invocation uses exactly one entry (the `--pass` value, or in mapping mode the entry selected by BR-29), except pass-through, which uses none (BR-40). In askpass mode nyckel reads only the entry named by `NYCKEL_ENTRY`.
+- BR-11: One wrapper invocation uses exactly one entry (the `--pass` value, or in mapping mode the entry selected by BR-29), except pass-through, which uses none (BR-40). In askpass mode nyckel reads only the entry named by `NYCKEL_ENTRY`. Changed in 3.6: in a pick run the entry is the chosen one, one for each ssh process, and not the value of `NYCKEL_ENTRY`.
 - BR-12: Reserved words that never select askpass mode: `ls`, `-h`, `--help`, `-V`, `--version`, `--ssh`, `--eval` (added in 3.3, FR-250). These are the single-argument invocations that are valid outside askpass mode and cannot be a mapping-mode destination (`--ssh` alone is the proxy form without ssh arguments, FR-186). Every other single argument, including `add`, `set`, `rm`, `--pass`, `--pass=<entry>`, `explain`, `-v`, `--dry-run` and a destination such as `myhost`, selects askpass mode when `NYCKEL_ENTRY` is non-empty (FR-01); it is then classified as a prompt (BR-03), for these examples as an other prompt, and delegated (FR-25, FR-27, FR-29). A single-argument mapping-mode invocation in the bare form in an environment where `NYCKEL_ENTRY` is set therefore does not connect (A-22). An invocation in the proxy form has either at least two arguments or only the reserved word `--ssh`, so it never selects askpass mode (A-48).
 - BR-13: The abort action, performed in this order, with SIGINT, SIGTERM, SIGHUP and SIGQUIT blocked from before a. until the exit of g. (FR-93):
-  a. Write one stderr line `nyckel: <reason> (entry '<entry>'); aborting connection`, where `<entry>` is the value of `NYCKEL_ENTRY` in display form (BR-21, including g).
+  a. Write one stderr line `nyckel: <reason> (entry '<entry>'); aborting connection`, where `<entry>` is the value of `NYCKEL_ENTRY` in display form (BR-21, including g). In a pick run `<entry>` is the chosen entry; before a choice the part in parentheses is left out (changed in 3.6, BR-77).
   b. Close stdout without writing to it.
   c. Identity check: R still matches only if the askpass process's parent PID equals R and R's start time (BR-15) equals the value read for FR-20 (FR-105). If R does not match, write `nyckel: ssh process <R> already gone; no signal sent` to stderr and continue with g.
   d. Send SIGTERM to R.
@@ -724,6 +727,8 @@ Retired IDs (kept for traceability; numbers are not reused)
   With `--dry-run`, step 6 is the row "6 with `--dry-run`". In mapping mode the exec carries the binding data of the matched rule (FR-168); in mapping mode with a matched rule and in generic mode, each release additionally needs the host check at the prompt (BR-32), so steps 1 to 5 predict the release but do not decide it. In mapping mode, pass-through applies (BR-40 a) when step 4 is skipped (FR-193, FR-194), when `ssh -G` reports no destination (BR-27 e) or when BR-29 selects no entry; step 5 is then not performed, and step 6 is the pass-through exec or, with `--dry-run`, the report. A failure at steps 1 to 4 ends the run with its status before pass-through is decided (FR-195); a selected entry that does not exist ends it at step 5 with exit 3 (FR-205).
 
   Changed in 3.0: for a 1Password entry (BR-44), step 5 is the availability check of BR-45 instead of the existence check: without `--dry-run`, in plain wrapper mode, mapping mode and generic mode, the lookup and the version check (BR-45 a, b; FR-216); with `--dry-run` and in `explain`, the lookup only (BR-45 c; FR-218). Step 5 never reads the item and never causes an unlock request or a 1Password authorisation prompt. A failed availability check ends the run with exit 5 (FR-219), also where mapping mode would otherwise pass through (BR-40 e).
+
+  Changed in 3.6: in a pick run (BR-69) step 5 is not performed, and step 6 is the exec with the environment of BR-70 and the ssh arguments unchanged, or its report (BR-74).
 - BR-15: Start time of a process: the creation time of the process as reported by the operating system, at the operating system's native resolution, in a textual form fixed per platform (DN-01). A process keeps its start time across exec, so the wrapper's start time equals the target program's. Two start times are equal if and only if their textual forms are byte-identical. Both are always produced the same way on the same platform, so no unit conversion occurs.
 - BR-16: Process information:
   - The executable path of a process is the path of its executable file as reported by the operating system (sources: DN-02). If the operating system marks the file as deleted, the marker is removed. The executable file name is the last path component of that path.
@@ -749,16 +754,16 @@ Retired IDs (kept for traceability; numbers are not reused)
   j. (added in 3.1; A-80) The line separator U+2028 and the paragraph separator U+2029 (general categories Zl and Zp) are shown as `?`, like the characters of i. (Q49), because some terminals start a new line at them. TAB and LF are C0 controls (Cc), not Cf, Zl or Zp: b., c. and g. still decide them.
   Prompt classification (BR-03, BR-06) and the argument passed to the original askpass (FR-25) use the raw prompt bytes, never the display form.
 - BR-22: Signal-protected states, in which nyckel catches handled signals (BR-20):
-  a. Release: from the successful signal-handler setup that follows the binding decision (FR-20) for a password prompt from the bound ssh process and precedes the release-record creation (FR-22), until the release (FR-21) has completed or an abort (BR-13) begins. In this state a handled signal also ends R (FR-94).
+  a. Release: from the successful signal-handler setup that follows the binding decision (FR-20) for a password prompt from the bound ssh process and precedes the release-record creation (FR-22), until the release (FR-21) has completed or an abort (BR-13) begins. In this state a handled signal also ends R (FR-94). In a pick run this state begins before the wait for the terminal lock (changed in 3.6, BR-80).
   b. `add`/`set`: from the signal-handler setup that follows the process hardening (FR-180, FR-181) and precedes the first prompt of FR-35 or the first read of stdin (FR-36), until the backend write has returned.
-  c. Terminal delegation: from the signal-handler setup directly after `/dev/tty` has been opened for FR-27 or FR-29, until the answer has been written to stdout (FR-27), the notice has been written to `/dev/tty` (FR-29), or the delegation has failed.
+  c. Terminal delegation: from the signal-handler setup directly after `/dev/tty` has been opened for FR-27 or FR-29, until the answer has been written to stdout (FR-27), the notice has been written to `/dev/tty` (FR-29), or the delegation has failed. In a pick run this state begins before the wait for the terminal lock (changed in 3.6, BR-80).
   d. `fill` (added in 3.5): from the signal-handler setup that follows the pane check (BR-62) until nyckel has cleaned up (FR-289, BR-66).
   Outside these states and outside an abort, SIGINT, SIGTERM, SIGHUP and SIGQUIT keep the disposition nyckel inherited. Every abort (BR-13), including those of FR-86 and FR-88, runs outside the signal-protected states, with the handled signals blocked (FR-93).
 - BR-23: Session-bus address rule (FR-74): `DBUS_SESSION_BUS_ADDRESS` passes if and only if it is unset, empty, or a `;`-separated list of one or more addresses that all start with `unix:`.
 - BR-24: Order of the askpass checks for a password prompt from the bound ssh process. The binding decision, including the host check of BR-04 g when BR-32 a applies (generic mode, mapping mode with a matched rule), precedes these checks (FR-148). The first check that fails decides; no later step runs:
   1. Process hardening (FR-48, FR-75): failure -> FR-86 (E-42).
   2. Signal-handler setup (BR-22 a): failure -> FR-88 (E-45).
-  3. `NYCKEL_ENTRY` against BR-42 (changed in 3.0; was BR-02): violation -> FR-24 (E-18). When BR-32 a applies, an invalid name fails the host check first (E-59), unless a release record already exists (BR-32 g); only in that case does this step decide.
+  3. `NYCKEL_ENTRY` against BR-42 (changed in 3.0; was BR-02): violation -> FR-24 (E-18). When BR-32 a applies, an invalid name fails the host check first (E-59), unless a release record already exists (BR-32 g); only in that case does this step decide. Changed in 3.6: the marker `?` of a pick run is not checked here; such a prompt follows BR-72.
   4. Release-record creation (FR-22): an existing record -> FR-23 (E-14); a failed lookup of BR-32 g (FR-184) or any other failure -> FR-58 (E-19).
   5. Backend read: failure -> FR-24 (E-15 to E-17). Changed in 3.0: for a 1Password entry the backend read is the 1Password read of BR-46 (at most one `op read` child, FR-235); failure -> FR-24 with the reasons of BR-46 f (E-75 to E-78).
   Then the release (FR-21).
@@ -779,12 +784,12 @@ Retired IDs (kept for traceability; numbers are not reused)
   d. Failure: the child cannot be started; it has not exited after 5 s (nyckel then sends SIGKILL and reaps it); it exits non-zero or by a signal; its stdout exceeds 1 MiB; it prints more than one `user` or `hostname` line, or a value with a control character; or a user or hostname is missing or empty, except the outcome of e. The cause, used in E-53 and FR-146, is the first applicable of: `timed out`; `output too large`; for a non-zero exit or a signal, the first line of the child's stderr if it is not empty, otherwise `exit status <n>` or `killed by signal <n>`; `ambiguous output` (more than one `user` or `hostname` line, or a control character in a value); `no user or hostname`; the operating system's error description (start failure).
   e. No destination (wrapper pre-flight, `explain` and `--dry-run` only; A-46, C-21): the child exits 0 within 5 s, its stdout is at most 1 MiB, and its stdout contains no line that starts with `user ` and no line that starts with `hostname `. The ssh arguments then name no destination, and pass-through applies (BR-40 a). In the host check (BR-32) this outcome is the failure `no user or hostname` of d.
 - BR-28: Config file checks, in this order; the first failing check decides:
-  a. If no location exists (BR-25), or opening the path for reading (following symbolic links) fails because the path does not exist (also for a symbolic link whose target does not exist), there is no config file: no rules and no default entry (FR-136).
+  a. If no location exists (BR-25), or opening the path for reading (following symbolic links) fails because the path does not exist (also for a symbolic link whose target does not exist), there is no config file: no rules (FR-136; changed in 3.6).
   b. The path is opened for reading, following symbolic links and without waiting on a FIFO (DN-15); any other open failure fails this check. The file status of the opened file, not of a second lookup of the path, shows a regular file, owned by the operator (the real user ID of nyckel) or by root, and not writable by group or others (mode bits 0o020 and 0o002 clear). This is OpenSSH's rule for `~/.ssh/config`. Read permission for group and others is allowed; the file holds no secrets.
   c. The opened file can be read and is at most 65536 bytes long.
   d. The content is valid UTF-8.
   e. The content is a valid TOML 1.0 document.
-  f. Schema: the top level holds at most the key `default` (a string) and the key `host` (an array of tables); each `host` table holds exactly the keys `match` and `entry`, both strings; `match` is 1 to 255 bytes long and contains no control character (U+0000 to U+001F, U+007F); `default` and every `entry` are valid entry names (BR-42; changed in 3.0: a native entry name per BR-02 or a 1Password reference per BR-43, FR-209, FR-210); there are at most 1000 `host` tables; a `match` value whose host part contains `/` satisfies BR-39 a and b. Changed in 3.5: the top level may also hold the key `entry`, an array of at most 1000 `[[entry]]` tables as in BR-58. Any other key, table or value type fails the check. An empty file and a file without `host` tables pass.
+  f. Schema: the top level holds at most the key `host` (an array of tables); each `host` table holds exactly the keys `match` and `entry`, both strings; `match` is 1 to 255 bytes long and contains no control character (U+0000 to U+001F, U+007F); every `entry` is a valid entry name (BR-42; changed in 3.0: a native entry name per BR-02 or a 1Password reference per BR-43, FR-209, FR-210); there are at most 1000 `host` tables; a `match` value whose host part contains `/` satisfies BR-39 a and b. Changed in 3.5: the top level may also hold the key `entry`, an array of at most 1000 `[[entry]]` tables as in BR-58. Any other key, table or value type fails the check. Changed in 3.6: the top-level key `default` was removed and fails the check with its own reason (BR-67, E-108). Changed in 3.6: the top level may also hold the key `unmatched`, a string of BR-68 (E-109). An empty file and a file without `host` tables pass.
   g. Diagnostic for b. to f.: one stderr line `nyckel: <path>:<line>: <reason>` when the reason has a line, otherwise `nyckel: <path>: <reason>`. `<path>` is the location of BR-25. `<reason>` is one of the texts below; it contains no value, no key name other than the schema keys, and no other text taken from the file.
 
   | Check | `<reason>` | Line |
@@ -798,23 +803,25 @@ Retired IDs (kept for traceability; numbers are not reused)
   | d. | `not valid UTF-8` | line of the first invalid byte |
   | e. | `not valid TOML` | line reported by the TOML parser, if any |
   | f. key or table outside the schema | `unknown key` | line of the key |
-  | f. wrong value type | `'<key>' has the wrong type` (`<key>`: `default`, `host`, `match` or `entry`) | line of the key |
+  | f. wrong value type | `'<key>' has the wrong type` (`<key>`: `host`, `match`, `entry` or, since 3.6, `unmatched`) | line of the key |
+  | f. `unmatched` another string than `"ssh"` or `"pick"` (3.6, BR-68) | `'unmatched' is not "ssh" or "pick"` | line of the key |
+   | f. the top-level key `default`, of any type (3.6) | the reason of BR-67 (`reqs/pick-unmatched.md`) | line of the key |
   | f. `[[host]]` without `match` or `entry` | `[[host]] without '<key>'` | line of the `[[host]]` header |
   | f. `match` empty, longer than 255 bytes, or with a control character | `'match' is empty`, `'match' is longer than 255 bytes`, `'match' contains a control character` | line of the key |
-  | f. `entry` or `default` does not start with `op://` and violates BR-02 | `'<key>' is not a valid entry name` | line of the key |
+  | f. `entry` does not start with `op://` and violates BR-02 | `'<key>' is not a valid entry name` | line of the key |
   | f. `[[entry]]` without `name` (3.5) | `[[entry]] without 'name'` | line of the `[[entry]]` header |
   | f. `name` not an entry name (BR-42) (3.5) | `'name' is not a valid entry name`, or `'name' is not a valid 1Password reference` | line of the key |
   | f. second table with the same `name` (3.5) | `'name' is the same as in an earlier [[entry]]` | line of the key |
   | f. `description` empty or longer than 255 bytes (3.5) | `'description' is empty`, `'description' is longer than 255 bytes` | line of the key |
   | f. more than 1000 `[[entry]]` tables (3.5) | `more than 1000 [[entry]] tables` | line of the `[[entry]]` header |
-  | f. `entry` or `default` starts with `op://` and violates BR-43 (added in 3.0, FR-215) | `'<key>' is not a valid 1Password reference` | line of the key |
+  | f. `entry` starts with `op://` and violates BR-43 (added in 3.0, FR-215) | `'<key>' is not a valid 1Password reference` | line of the key |
   | f. more than 1000 rules | `more than 1000 [[host]] rules` | line of the 1001st `[[host]]` header |
   | f. CIDR rule: the text before the first `/` of the host part is not an address of BR-39 a | `'match' is not a valid address range` | line of the key |
   | f. CIDR rule: the text after the first `/` of the host part is not a valid prefix length (BR-39 a) | `'match' has an invalid prefix length` | line of the key |
   | f. CIDR rule: a bit is set after the prefix length (BR-39 b) | `'match' has host bits set beyond the prefix length` | line of the key |
 - BR-29: Entry selection for a destination (mapping mode, `explain`):
   1. The rules are tried in file order; the first rule whose pattern matches the destination (BR-30) selects its entry (the matched rule).
-  2. If no rule matches and the config file defines `default`, the default entry is selected.
+  2. (Retired in 3.6.)
   3. Otherwise no entry is selected, and pass-through applies (BR-40 a, FR-188).
   Plain wrapper mode with `--pass` and generic mode do not use this selection; their entry is the `--pass` entry (FR-132, BR-31).
 - BR-30: Pattern matching:
@@ -823,9 +830,9 @@ Retired IDs (kept for traceability; numbers are not reused)
   c. A pattern without `@` is a host pattern; it matches a destination with any user when it matches the hostname as in b.
   d. a. to c. apply to glob rules. A CIDR rule (BR-39) is split as in b. and c.; its user part, if any, matches as in b., and its host part matches only per BR-39 d, never as a glob.
   Examples: `admin@10.0.0.*` matches `admin@10.0.0.7` and also `admin@10.0.0.7.attacker.example` (A-38 h), not `root@10.0.0.7`; `*.LAN` matches `bob@sw1.lan`; `alice@corp@h` matches user `alice@corp` with hostname `h`; `*` matches every destination; `?@h` matches `a@h`, not `ab@h`; `h` matches `x@h`, not `x@hh`.
-- BR-31: Binding: entry E is bound to destination D if and only if, among the rules of the binding data (BR-34) in order, the first rule whose pattern matches D (BR-30) names E. In generic mode the binding data holds every rule of the config file, and the `default` entry is not used (A-31); if no rule names E, E is bound to no destination (FR-141). In mapping mode the binding data holds the rules from the first one up to and including the rule that selected the entry (FR-168), so an earlier rule that matches the destination at the prompt and names another entry makes it not bound. A matched rule that matches every destination (a host pattern `*` with a user pattern `*` or without `@`) binds the entry to every destination that no earlier rule matches; the host check then guards only against destinations that an earlier rule assigns to another entry (A-38 i). A CIDR rule binds its entry only to destinations whose hostname is a numeric address in its range (BR-39 d), never to a name; `0.0.0.0/0` or `::/0` binds it to every address of that family that no earlier rule matches (A-38 k).
+- BR-31: Binding: entry E is bound to destination D if and only if, among the rules of the binding data (BR-34) in order, the first rule whose pattern matches D (BR-30) names E. In generic mode the binding data holds every rule of the config file; if no rule names E, E is bound to no destination (FR-141). In mapping mode the binding data holds the rules from the first one up to and including the rule that selected the entry (FR-168), so an earlier rule that matches the destination at the prompt and names another entry makes it not bound. A matched rule that matches every destination (a host pattern `*` with a user pattern `*` or without `@`) binds the entry to every destination that no earlier rule matches; the host check then guards only against destinations that an earlier rule assigns to another entry (A-38 i). A CIDR rule binds its entry only to destinations whose hostname is a numeric address in its range (BR-39 d), never to a name; `0.0.0.0/0` or `::/0` binds it to every address of that family that no earlier rule matches (A-38 k).
 - BR-32: Host check in askpass mode:
-  a. Applicability: the prompt is a password prompt (BR-03), BR-04 a. to f. hold for R, and a host check is due, that is `NYCKEL_BINDING` is present in the environment (also when empty) or R differs from W (BR-04 c). This is the case in generic mode and in mapping mode with a matched rule (FR-142, FR-168). In plain wrapper mode with `--pass` and in mapping mode with the default entry, R is W (BR-04 e) and the wrapper removes `NYCKEL_BINDING` (FR-143), so no host check runs. In pass-through nyckel sets no askpass variable (BR-40 c); a prompt of that `ssh` reaches askpass mode only through the variables of another wrapper, and that wrapper's binding data decides (E-70).
+  a. Applicability: the prompt is a password prompt (BR-03), BR-04 a. to f. hold for R, and a host check is due, that is `NYCKEL_BINDING` is present in the environment (also when empty) or R differs from W (BR-04 c). This is the case in generic mode and in mapping mode with a matched rule (FR-142, FR-168). In plain wrapper mode with `--pass` R is W (BR-04 e) and the wrapper removes `NYCKEL_BINDING` (FR-143), so no host check runs. In pass-through nyckel sets no askpass variable (BR-40 c); a prompt of that `ssh` reaches askpass mode only through the variables of another wrapper, and that wrapper's binding data decides (E-70). Exception (added in 3.6): no host check runs in a pick run (BR-72).
   b. Procedure: look up whether a release record for R exists (g); if none exists, read R's arguments (BR-33), run `ssh -G` with R's executable and these arguments (BR-27 a), and look up the destination in the binding data (BR-31).
   c. Pass: the entry named by `NYCKEL_ENTRY`, compared byte for byte, is bound to the destination. Not bound: the destination was determined, and no rule matches it or the first matching rule names another entry (FR-145).
   d. Undeterminable (FR-146), with cause: R's arguments are unreadable (BR-33; cause `cannot read the arguments: <OS error>` or `ssh process is gone`); `ssh -G` fails (cause of BR-27 d); `NYCKEL_BINDING` is absent while R differs from W (cause `no binding data`) or cannot be parsed (cause `invalid binding data`).
@@ -837,7 +844,7 @@ Retired IDs (kept for traceability; numbers are not reused)
 - BR-35: Debug lines. Each starts with `nyckel: debug: `, is one line, shows values in display form (BR-21 h), and is written in addition to, never instead of, the other stderr lines. A failed write is ignored (FR-164).
   a. Wrapper pre-flight, `explain`, `--dry-run` (FR-158): one line per step reached, in this order:
      1. `ssh: <ssh executable path>: OpenSSH <major>.<minor>`
-     2. `config: <path>: <n> rules, default '<entry>'`, `config: <path>: <n> rules, no default`, `config: <path>: not found`, `config: no location`, or `config: not read (--pass)`
+     2. `config: <path>: <n> rules` (changed in 3.6), `config: <path>: not found`, `config: no location`, or `config: not read (--pass)` Changed in 3.6 as well: the first form is `config: <path>: <n> rules, unmatched: ssh` or `... pick` (BR-74).
      3. `destination: <user>@<hostname>` (mapping mode, `explain`; not written when step 4 is skipped (FR-193, FR-194) or `ssh -G` reports no destination (BR-27 e))
      4. `rule: <value of the rule: line of BR-36>`, followed by the warning debug line of item 5 when BR-36 requires a `warning:` line for the rule; in generic mode instead one `binding: <path>:<line> <pattern>` line per rule that names the entry, each followed by its warning debug line when BR-36 requires one, or `binding: none`
      5. the `warning:` line of BR-36, unchanged after the `nyckel: debug: ` prefix (FR-172)
@@ -845,7 +852,7 @@ Retired IDs (kept for traceability; numbers are not reused)
      7. `host check: <value of the host check: line of BR-36>`, written when an entry is selected
      7a. (added in 3.0) for a 1Password entry, when the availability check of BR-45 has passed: `op: <op path>: version <first line of op --version>` (wrapper mode without `--dry-run`) or `op: <op path>: found, not started` (`explain`, `--dry-run`)
      8. `exec: <words as in the command: line of BR-36>` (wrapper mode without `--dry-run`, before the exec, including the pass-through exec)
-  b. Askpass mode (FR-161), in this order; items 2 to 5 only for a password prompt:
+  b. Askpass mode (FR-161), in this order; items 2 to 5 only for a password prompt: Changed in 3.6: the lines of a pick run are in BR-74.
      1. `prompt: password prompt: <prompt>` or `prompt: other prompt: <prompt>`
      2. when a condition of BR-04 a. to f. fails: `requester <pid>: not bound: BR-04 <letter>` (the first failing condition); items 3 to 5 are then not written
      3. when BR-32 a applies: `release record: exists`, `release record: none` or `release record: lookup failed: <cause>` (BR-32 g)
@@ -853,13 +860,13 @@ Retired IDs (kept for traceability; numbers are not reused)
      5. when a. to f. hold: `requester <pid>: bound` or `requester <pid>: not bound: BR-04 g`
      5a. (added in 3.0) for a 1Password entry, when the 1Password read (BR-46) has ended: one of `1Password: <op path>: exit status <n> after <ms> ms`, `1Password: <op path>: killed by signal <n> after <ms> ms`, `1Password: <op path>: timed out after 60 s`, `1Password: op not found` or `1Password: cannot run <op path>: <OS error description>`; then, when the child's stderr is not empty, `1Password: stderr: <first line of op's stderr, cut at 200 raw bytes, then in display form>`. `<ms>` is the run time of the child in whole milliseconds. No line holds the value, its length or any other byte of the child's stdout (FR-163, FR-174).
      6. `action: release`, `action: abort: <reason>`, `action: delegate: original askpass`, `action: delegate: terminal`, `action: notify: terminal`, or `action: exit 1: <reason>`
-- BR-36: Report of `explain` and `--dry-run` on stdout: one `<key>: <value>` line each, values in display form (BR-21 h), in this order. A line is written only when its value was determined before the run ended; nothing is written when the run ends at step 1, 2 or 3 of BR-14, or at step 4 with an `ssh -G` failure. The report is a prediction made when the command runs: in mapping mode with a matched rule and in generic mode, the release is decided again by the host check at each password prompt (BR-32), which can differ, for example after a change of the OpenSSH configuration (A-40).
+- BR-36: Report of `explain` and `--dry-run` on stdout: one `<key>: <value>` line each, values in display form (BR-21 h), in this order. A line is written only when its value was determined before the run ended; nothing is written when the run ends at step 1, 2 or 3 of BR-14, or at step 4 with an `ssh -G` failure. The report is a prediction made when the command runs: in mapping mode with a matched rule and in generic mode, the release is decided again by the host check at each password prompt (BR-32), which can differ, for example after a change of the OpenSSH configuration (A-40). Changed in 3.6: the lines of a pick run are in BR-74; it has no `backend:` and no `entry status:` line.
   1. `destination:` line: `destination: <user>@<hostname>` (mapping mode, `explain`), written when `ssh -G` determined the destination.
-  2. `rule:` line: `rule: <path>:<line> <pattern>` (the matched rule; `<line>` is the line of its `[[host]]` header), `rule: default`, `rule: none (pass-through)` (mapping mode and `explain` when pass-through applies, BR-40 a), or `rule: --pass` (plain wrapper mode with `--pass`, generic mode).
+  2. `rule:` line: `rule: <path>:<line> <pattern>` (the matched rule; `<line>` is the line of its `[[host]]` header), `rule: none (pass-through)` (mapping mode and `explain` when pass-through applies, BR-40 a), or `rule: --pass` (plain wrapper mode with `--pass`, generic mode).
   3. `warning:` line (FR-171): directly after the `rule:` line, or after each `binding:` line, of a rule whose host pattern (BR-30 b, c) contains at least one character other than `*` and has a `*` that is not directly followed by `.` (a `*` at the end of the host pattern counts), the line `warning: host pattern '<host pattern>' has a '*' that is not followed by '.', so it also matches hostnames in other domains; prefer an exact hostname or a suffix pattern that starts with '*.', such as '*.corp.example'`. A CIDR rule (BR-39) has no host pattern and gets no `warning:` line (A-53).
   4. `binding:` line: `binding: <path>:<line> <pattern>`, generic mode only, one line per rule that names the entry, in file order.
   5. `entry:` line: `entry: <entry>`, or `entry: none` when pass-through applies.
-  6. `host check:` line: `host check: each password prompt` (mapping mode with a matched rule, generic mode), `host check: none (--pass)` (plain wrapper mode with `--pass`) or `host check: none (default entry)`; written when an entry is selected.
+  6. `host check:` line: `host check: each password prompt` (mapping mode with a matched rule, generic mode) or `host check: none (--pass)` (plain wrapper mode with `--pass`); written when an entry is selected.
   7. `backend:` line: `backend: macOS Keychain`, `backend: Secret Service`, `backend: test` (fake backend) or, changed in 3.0, `backend: 1Password` (a 1Password entry, BR-44), written after the existence check or the availability check (BR-45).
   8. `entry status:` line: `entry status: exists`, `entry status: not found`, `entry status: locked` (E-10) or `entry status: unavailable` (E-11), written after the existence check. Changed in 3.0: for a 1Password entry, written after the availability check: `entry status: not checked (1Password)` when `op` was found (the item is not read, A-59), or `entry status: unavailable` when it was not (E-73).
   9. `command:` line: `command: <word> <word> ...`, `--dry-run` only, written when steps 1 to 5 passed, or pass-through applies, and, in generic mode, the command lookup of FR-170 succeeded. The words are those the wrapper would execute: in plain wrapper mode the `ssh` executable path, `-o`, `NumberOfPasswordPrompts=1` and the ssh arguments; in pass-through the `ssh` executable path and the ssh arguments (FR-189); in generic mode the command and its arguments as given. A word that is empty or contains a space, TAB, `"`, `'` or `\` is enclosed in `"`, with `"` and `\` preceded by `\`.
@@ -868,12 +875,12 @@ Retired IDs (kept for traceability; numbers are not reused)
 ## Mapping mode (`nyckel user@host`)
 
 `nyckel [ssh arguments]` picks the password entry from the `[[host]]` rules in `config.toml`:
-the first rule that matches the `user@hostname` that `ssh -G` resolves from the arguments, or else
-the `default` entry. When there is neither, nyckel runs `ssh` with your arguments and your
-environment unchanged and reads no password: `ssh` then uses your keys, your agent or its own
-password prompt, as it does without nyckel. `nyckel explain <ssh arguments>` shows which rule
-applies. To use nyckel for every `ssh` command, define a shell function that passes `--ssh`,
-for example in fish:
+the first rule that matches the `user@hostname` that `ssh -G` resolves from the arguments. When no
+rule matches, nyckel runs `ssh` with your arguments and your environment unchanged and reads no
+password: `ssh` then uses your keys, your agent or its own password prompt, as it does without
+nyckel. With `unmatched = "pick"` in `config.toml` you choose an entry at the password prompt
+instead. `nyckel explain <ssh arguments>` shows which rule applies. To use nyckel for every `ssh`
+command, define a shell function that passes `--ssh`, for example in fish:
 
     function ssh; nyckel --ssh $argv; end
 
@@ -883,7 +890,7 @@ nyckel reads none of the arguments after `--ssh`, so `ssh -v host`, `ssh -V` and
 
 Through the function, nyckel stops with its own exit status instead of running `ssh` in these
 cases: 6 when `ssh` is not OpenSSH 8.4 or later, 10 when `config.toml` is invalid, and 11 when
-`config.toml` has a rule or a `default` and `ssh -G` fails, for example for `ssh -h` or
+`config.toml` has a rule or `unmatched = "pick"` and `ssh -G` fails, for example for `ssh -h` or
 `ssh -p 22` without a host, or when `Match exec` or hostname canonicalisation takes longer than 5 s.
 
 A `match` value is a pattern such as `root@*.lab.example`, or an address range such as
@@ -903,11 +910,10 @@ Any other `ssh` process does not get the password; its prompt goes to your origi
 `SSH_ASKPASS` or to the terminal. When nyckel checks a destination and it is not bound, or
 cannot be determined, nyckel prints a line that says so. The `ssh` processes that `ProxyJump`
 or `ProxyCommand` starts for a hop never get the password, and nyckel prints no line for them.
-nyckel refuses to start (exit 9) when no rule names `<entry>`. The `default` entry is not used
-in generic mode; add a rule with `match = "*"` to bind an entry to every host that no earlier rule
-matches. `nyckel user@host` without `--pass` checks the destination of its `ssh` process in the
-same way when a rule, not `default`, selected the entry; if that rule is `match = "*"`, every host
-that no earlier rule matches passes the check.
+nyckel refuses to start (exit 9) when no rule names `<entry>`. Add a rule with `match = "*"` to
+bind an entry to every host that no earlier rule matches. `nyckel user@host` without `--pass`
+checks the destination of its `ssh` process in the same way when a rule selected the entry; if
+that rule is `match = "*"`, every host that no earlier rule matches passes the check.
 
 Write exact hostnames, or suffix patterns that start with `*.`, such as `*.corp.example`. A `*`
 that is not followed by `.` also matches other domains: `10.0.0.*` matches
@@ -958,18 +964,18 @@ your user account: they can change the configuration or start `ssh` with nyckel 
   d. Match: the host part of a CIDR rule matches a hostname if and only if the hostname is a numeric address of the same family as the rule's address and its first <prefix length> bits equal those of the rule's address. Addresses are compared as numbers, so the letter case and the compression of IPv6 digits do not matter. A name never matches. The user part, if the `match` value has an `@`, matches the user as in BR-30 b (glob, case-sensitive); without `@` any user matches.
   Examples: `root@10.0.5.0/24` matches `root@10.0.5.7`, and does not match `admin@10.0.5.7`, `root@10.0.6.1` or `root@10.0.5.7.attacker.example`; `2001:DB8::/32` matches `u@2001:db8::7`; `10.0.5.0/24` does not match `u@::ffff:10.0.5.7`; `fe80::/10` does not match `u@fe80::1%en0`; `0.0.0.0/0` matches every numeric IPv4 address and no name. Invalid: `10.0.5.0/33`, `10.0.5.0/`, `10.0.5.0/024`, `10.0.5.*/24`, `010.0.5.0/24`, `[2001:db8::]/32`, `fe80::%en0/64`, `db/1`.
 - BR-40 (A-44 to A-50): Pass-through.
-  a. Applicability: in mapping mode (bare or proxy form), also with `--dry-run`, and for the report of `explain`, after steps 1 to 3 of BR-14 have passed, pass-through applies when (1) the ssh argument list is empty (FR-193); (2) the config file yields no rules and no default entry (FR-194; not for `explain`); (3) `ssh -G` reports no destination (BR-27 e); or (4) BR-29 selects no entry.
+  a. Applicability: in mapping mode (bare or proxy form), also with `--dry-run`, and for the report of `explain`, after steps 1 to 3 of BR-14 have passed, pass-through applies when (1) the ssh argument list is empty (FR-193); (2) the config file yields no rules (FR-194; not for `explain`); (3) `ssh -G` reports no destination (BR-27 e); or (4) BR-29 selects no entry. Changed in 3.6: (2) and (4) do not apply to a pick run (BR-69).
      Added in 3.3: pass-through also applies when (5) the invocation is a command of a wrapper (BR-50, `reqs/shell-setup.md`). This is decided after step 2 of BR-14, before the config file is read, also for `explain`.
   b. Target: the `ssh` executable that passed the version check (FR-07, FR-09), with the ssh arguments unchanged and nothing added (FR-189).
   c. Environment: the environment of nyckel, unchanged; no variable is set, changed or removed, including `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE` and every `NYCKEL_*` variable (FR-191, FR-203, FR-204). Started under another nyckel wrapper, the `ssh` keeps that wrapper's variables and is subject to its binding like any other `ssh` process (BR-04, BR-32; E-70).
   d. No backend access (FR-190, FR-202, FR-103); no `NYCKEL_BINDING` is written; nothing is written to stdout or stderr without `-v` (FR-192).
-  e. Never a fallback: a failure at steps 1 to 4 of BR-14 ends nyckel with its status (2, 6, 10 or 11), and an entry that a rule or the default selected but that does not exist ends it with 3 (E-09); changed in 3.0: a selected 1Password entry whose availability check fails ends it with 5 (FR-219, E-73, E-74); pass-through is not chosen after a failure (FR-195, FR-205, E-71).
+  e. Never a fallback: a failure at steps 1 to 4 of BR-14 ends nyckel with its status (2, 6, 10 or 11), and an entry that a rule selected but that does not exist ends it with 3 (E-09); changed in 3.0: a selected 1Password entry whose availability check fails ends it with 5 (FR-219, E-73, E-74); pass-through is not chosen after a failure (FR-195, FR-205, E-71).
 - BR-41 (A-55; content, not exact text; checked by inspection): The guidance for devices with changing addresses (FR-201) covers these points:
   a. Situation: devices, such as embedded Linux on DHCP, whose addresses are not known in advance, that share one user and password and cannot hold SSH keys.
   b. Prefer names: when the devices announce a name through mDNS (`<name>.local`) or register it in DNS through DHCP, write a suffix rule with the user, such as `root@*.local` or `root@*.lab.example`. Any machine on the local network can claim an mDNS name, so the host-key check of d. is still needed.
   c. Otherwise write an address range with the user that is not wider than the DHCP pool, such as `root@10.0.5.0/24`, not `root@10.0.5.*`.
   d. Host keys for reused addresses: give the range an OpenSSH `Host` block (for example `Host 10.0.5.* *.local`) with `UserKnownHostsFile` set to a separate file for these devices and `CheckHostIP no`; when a device is replaced, remove its old key from that file with `ssh-keygen -R <address> -f <file>`; never set `StrictHostKeyChecking no` or `accept-new` for the range, because then any machine that obtains an address in the range receives the password (A-38 e, k).
-- BR-42 (A-56; revision 3.0): Entry names. An entry name is valid if and only if it is a valid native entry name (BR-02) or a valid 1Password reference (BR-43). A value that starts with the five bytes `op://` is checked against BR-43 only; every other value against BR-02 only. The two forms cannot overlap, because BR-02 excludes `:`. Places that take an entry name: `--pass` (FR-208), `entry` and `default` of the config file (FR-209, FR-210), `NYCKEL_ENTRY` (FR-211), the entry of a binding record (DN-12). `add`, `set` and `rm` take native entry names only (FR-236).
+- BR-42 (A-56; revision 3.0): Entry names. An entry name is valid if and only if it is a valid native entry name (BR-02) or a valid 1Password reference (BR-43). A value that starts with the five bytes `op://` is checked against BR-43 only; every other value against BR-02 only. The two forms cannot overlap, because BR-02 excludes `:`. Places that take an entry name: `--pass` (FR-208), `entry` of a rule of the config file (FR-209, FR-210), `NYCKEL_ENTRY` (FR-211), the entry of a binding record (DN-12). `add`, `set` and `rm` take native entry names only (FR-236). Exception (added in 3.6): `NYCKEL_ENTRY` = `?` marks a pick run and is not checked as a name (BR-70).
 - BR-43 (A-57; revision 3.0): 1Password reference grammar, a subset of `op`'s (C-23):
   a. It starts with the five bytes `op://` (lowercase).
   b. The rest consists of 3 or 4 segments separated by `/`: `<vault>/<item>/<field>` or `<vault>/<item>/<section>/<field>`.
@@ -996,7 +1002,7 @@ your user account: they can change the configuration or start `ssh` with nyckel 
 - BR-47 (A-63; revision 3.0): Environment of every `op` child (BR-45 b, BR-46 b): the environment of the nyckel process with `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE` and every variable whose name starts with `NYCKEL_` removed. Every other variable, including every variable whose name starts with `OP_` (C-27), is passed unchanged. No variable is added.
 - BR-48 (revision 3.0; content, not exact text; checked by inspection): The page "1Password entries" (FR-242) states:
   a. The two reference forms `op://<vault>/<item>/<field>` and `op://<vault>/<item>/<section>/<field>`, the allowed characters and the 512-byte limit of BR-43, that a name with other characters is written as its 1Password ID, that a reference with spaces is quoted in the shell, and that nyckel compares references with their letter case as written.
-  b. Where a reference can be used: after `--pass`, as `entry` of a rule and as `default`; that the host binding and the host check work for references as for other entry names; and that, as for native entries, the `default` entry is unbound and gets no host check (A-31).
+  b. Where a reference can be used: after `--pass`, and as `entry` of a rule; that the host binding and the host check work for references as for other entry names (changed in 3.6).
   c. The prerequisites: `op` version 2 or later on `PATH`, and the 1Password desktop app with the CLI integration turned on (or another `op` sign-in that the operator has set up); the `OP_*` variables reach `op` unchanged (BR-47).
   d. When 1Password is asked: at the password prompt only. `explain` and `--dry-run` do not ask 1Password: they check only that `op` is on `PATH`, and the wrapper additionally checks its version (exit 5 otherwise); neither checks that the reference names an existing field or that 1Password is unlocked, so the report shows `entry status: not checked (1Password)`.
   e. What happens on a failure: a 1Password read that fails, is dismissed or takes longer than 60 s aborts the connection with a line that gives the reason; nyckel never sends an empty password instead.
@@ -1024,9 +1030,9 @@ your user account: they can change the configuration or start `ssh` with nyckel 
 | `PATH` | Environment, string | Yes (wrapper mode) | Used to resolve `ssh`, the generic-mode command and BR-17 |
 | `XDG_RUNTIME_DIR`, `TMPDIR` | Environment, path strings | No | Select the record directory (BR-10 a) |
 | `XDG_CONFIG_HOME`, `HOME` | Environment, path strings | No | Select the config file location (BR-25); a value not starting with `/` is ignored |
-| Config file | File, UTF-8 TOML | No | Location BR-25; checks and schema BR-28; each `match` is a glob rule (BR-30) or a CIDR rule (BR-39); `entry` and `default` per BR-42 (a 1Password reference allowed since 3.0); holds no secret |
+| Config file | File, UTF-8 TOML | No | Location BR-25; checks and schema BR-28; each `match` is a glob rule (BR-30) or a CIDR rule (BR-39); `entry` per BR-42 (a 1Password reference allowed since 3.0); holds no secret |
 | `ssh -G` output | stdout + stderr of child, text | Yes (mapping mode unless FR-193 or FR-194 applies, `explain`, host check) | BR-27 c; no-destination outcome BR-27 e (not in the host check); child must exit within 5 s; stdout at most 1 MiB |
-| `NYCKEL_BINDING` | Environment, string | No (askpass mode: generic mode, mapping mode with a matched rule) | BR-34, encoding DN-12; removed in plain wrapper mode with `--pass` and for the default entry (FR-143) |
+| `NYCKEL_BINDING` | Environment, string | No (askpass mode: generic mode, mapping mode with a matched rule) | BR-34, encoding DN-12; removed in plain wrapper mode with `--pass` (FR-143) |
 | `NYCKEL_VERBOSE` | Environment, string | No | `1` enables askpass debug lines (FR-161); any other value or unset: none |
 | Secret input | Terminal or stdin, bytes | Yes (`add`, `set`) | Valid per BR-07 |
 | Terminal answer | `/dev/tty` line, bytes | Yes (terminal delegation, FR-27) | A line ends at its LF or, after at least one byte, at end of input; at most 1023 bytes, LF not counted (FR-73); a longer line is discarded up to its LF (FR-78) |
@@ -1072,7 +1078,7 @@ your user account: they can change the configuration or start `ssh` with nyckel 
 | E-06 | `ssh -V` output contains no `OpenSSH_<major>.<minor>` | Exit 6, stderr quotes the first line of the output |
 | E-07 | OpenSSH version below 8.4 | Exit 6, stderr states the found version and the minimum 8.4 |
 | E-08 | `ssh -V` has not exited after 5 s | nyckel kills the child, exits 6 |
-| E-09 | Entry does not exist at pre-flight: the `--pass` entry, the entry of the matched rule, or the default entry. Changed in 3.0: native entries only; a 1Password entry is not looked up at pre-flight (BR-45 e, A-59) | Exit 3, stderr names the entry; target not started; `explain` and `--dry-run` report `entry status: not found` (BR-36) |
+| E-09 | Entry does not exist at pre-flight: the `--pass` entry, or the entry of the matched rule (changed in 3.6). Changed in 3.0: native entries only; a 1Password entry is not looked up at pre-flight (BR-45 e, A-59) | Exit 3, stderr names the entry; target not started; `explain` and `--dry-run` report `entry status: not found` (BR-36) |
 | E-10 | Native backend (changed in 3.0: never for a 1Password entry, BR-45 e) locked and unlock not completed, or access denied (pre-flight, `explain`, management). Covers: the operator cancels or denies; interaction is not possible (macOS returns `errSecInteractionNotAllowed`; on Linux the unlock prompt completes as dismissed or cannot be created; see A-17 for a provider that waits instead); the operator denies access to the item (macOS `errSecAuthFailed` or `errSecUserCanceled`) | Exit 4, stderr line; nothing changed in the backend; target not started |
 | E-11 | Native backend unavailable (pre-flight, `explain`, management; for `op` see E-73, E-74). Linux: no D-Bus session bus, a `DBUS_SESSION_BUS_ADDRESS` that fails BR-23 (FR-74), no `org.freedesktop.secrets` service, or D-Bus error `org.freedesktop.DBus.Error.NoReply` / `org.freedesktop.DBus.Error.Timeout`. macOS: any keychain error other than item-not-found and the errors of E-10 | Exit 5, stderr names the backend |
 | E-12 | Target program not found (exec, or the lookup of FR-170 with `--dry-run`) | Exit 127, stderr line `nyckel: <program>: not found` |
@@ -1081,7 +1087,7 @@ your user account: they can change the configuration or start `ssh` with nyckel 
 | E-15 | Askpass, native entry (changed in 3.0; a 1Password entry: E-75 to E-78): entry not found at prompt time (deleted after the wrapper pre-flight, in any wrapper mode, for example while a long generic-mode command runs) | Abort with reason `entry not found` |
 | E-16 | Askpass, native entry: backend locked and unlock not completed, or access denied (E-10 definitions) | Abort with reason `backend locked or access denied` |
 | E-17 | Askpass, native entry: backend unavailable (E-11 definitions) | Abort with reason `backend unavailable` |
-| E-18 | Askpass: `NYCKEL_ENTRY` violates BR-42 (changed in 3.0; was BR-02), for example `op://Infra/router` (2 segments) | Abort with reason `invalid entry name`, the entry shown in display form (BR-13 a, BR-21); backend not read. When BR-32 a applies (generic mode, mapping mode with a matched rule), the host check runs first: an invalid name is bound to no destination, so the prompt is delegated (E-59), unless a release record exists or its lookup fails (BR-32 g) |
+| E-18 | Askpass: `NYCKEL_ENTRY` violates BR-42 (changed in 3.0; was BR-02), for example `op://Infra/router` (2 segments). Exception (3.6): the marker `?` of a pick run (BR-70) | Abort with reason `invalid entry name`, the entry shown in display form (BR-13 a, BR-21); backend not read. When BR-32 a applies (generic mode, mapping mode with a matched rule), the host check runs first: an invalid name is bound to no destination, so the prompt is delegated (E-59), unless a release record exists or its lookup fails (BR-32 g) |
 | E-19 | Askpass: release record cannot be created (directory not writable, disk full, BR-10 b ownership/permission/symbolic-link violation, current boot ID unreadable (BR-18)) | Abort with reason `cannot record attempt`; backend not read (fail closed) (FR-58, FR-107) |
 | E-20 | Askpass: writing to stdout fails (pipe closed; EPIPE per C-11) | Secret buffer zeroed, stderr line, exit 1 |
 | E-21 | Askpass: original askpass program cannot be started | Stderr line, no stdout, exit 1; no terminal fallback |
@@ -1115,12 +1121,12 @@ your user account: they can change the configuration or start `ssh` with nyckel 
 | E-49 | The only argument is `add`, `set` or `rm` (no entry name) and FR-01 does not apply (`NYCKEL_ENTRY` unset or empty) | Usage message of BR-38 with the reason `<command> takes exactly one entry name`, exit 2; no backend access, no prompt written, no input read (FR-113 to FR-115). With `NYCKEL_ENTRY` non-empty the argument is a prompt instead (BR-12, SC-103) |
 | E-50 | Arguments violate BR-26: no argument or only nyckel options, a nyckel option given twice, nyckel options before `-h`, `--help`, `-V`, `--version`, `add`, `set`, `rm`, `ls` or `fill`, `--dry-run` with `explain`, or `explain` without a following argument | Usage message of BR-38, exit 2; no program started, config file not read, no backend access (FR-123) |
 | E-51 | `--` as the first argument after the nyckel options (generic mode without `--pass`, A-36) | Usage message of BR-38 with the reason `generic mode needs --pass <entry>`, exit 2; no program started (FR-123, FR-124) |
-| E-52 | Mapping mode (bare or proxy form), `explain` or `--dry-run` in mapping mode: no rule matches the destination and there is no default entry, including a missing config file and no location (BR-25). Changed in 2.1 (contract change 11) | Pass-through (BR-40, FR-188 to FR-192): `ssh` started with the ssh arguments and the environment unchanged; no backend access; nothing written to stdout or stderr without `-v`. `explain` and `--dry-run` report `rule: none (pass-through)` and `entry: none` and exit 0 (FR-152, FR-157). Before 2.1: exit 9 with a `no entry for` line |
+| E-52 | Mapping mode (bare or proxy form), `explain` or `--dry-run` in mapping mode: no rule matches the destination including a missing config file and no location (BR-25). Changed in 2.1 (contract change 11) and 3.6. A pick run (3.6, BR-69) does not pass through | Pass-through (BR-40, FR-188 to FR-192): `ssh` started with the ssh arguments and the environment unchanged; no backend access; nothing written to stdout or stderr without `-v`. `explain` and `--dry-run` report `rule: none (pass-through)` and `entry: none` and exit 0 (FR-152, FR-157). Before 2.1: exit 9 with a `no entry for` line |
 | E-53 | `ssh -G` fails (BR-27 d): cannot be started, exits non-zero or by a signal, writes more than 1 MiB to stdout, or prints no `user` or `hostname` line or an empty value | Exit 11; stderr line `nyckel: cannot resolve the destination with ssh -G: <cause>` (cause per BR-27 d); no backend access, target not started (FR-128). Not for an `ssh -G` that exits 0 without `user` and `hostname` lines in the pre-flight: that passes through (BR-27 e, E-69) |
 | E-54 | `ssh -G` has not exited after 5 s | Child killed with SIGKILL and reaped; exit 11 with cause `timed out` (FR-128) |
 | E-55 | Config file cannot be opened (permission denied, I/O error), or the opened file is not a regular file, is owned by a user other than the operator and root, or is writable by group or others (BR-28 b) | Exit 10, BR-28 g line; file not used (FR-137, FR-138) |
 | E-56 | The opened config file cannot be read (I/O error) or is longer than 65536 bytes (BR-28 c) | Exit 10, BR-28 g line (FR-137, FR-138) |
-| E-57 | Config file content is not UTF-8, not TOML, or violates the schema: unknown key or table, wrong value type, `match` empty, longer than 255 bytes or containing a control character, `entry` or `default` violating BR-02, or starting with `op://` and violating BR-43 (changed in 3.0, FR-215), more than 1000 rules, a CIDR rule that is not a valid address range, has an invalid prefix length or has host bits set beyond the prefix length (BR-28 d to f, BR-39 a, b; FR-197, FR-198) | Exit 10, BR-28 g line with the line number where known and without any value from the file (FR-137, FR-138) |
+| E-57 | Config file content is not UTF-8, not TOML, or violates the schema: unknown key or table, wrong value type, `match` empty, longer than 255 bytes or containing a control character, `entry` violating BR-02, or starting with `op://` and violating BR-43 (changed in 3.0, FR-215), the top-level key `default` (3.6, BR-67), more than 1000 rules, a CIDR rule that is not a valid address range, has an invalid prefix length or has host bits set beyond the prefix length (BR-28 d to f, BR-39 a, b; FR-197, FR-198). Also (3.6) an `unmatched` that violates BR-68 (E-109) | Exit 10, BR-28 g line with the line number where known and without any value from the file (FR-137, FR-138) |
 | E-58 | Generic mode, also with `--dry-run`: no rule names the `--pass` entry, including a missing config file | Exit 9; stderr line `nyckel: entry '<entry>' is bound to no host in <path>`, or `nyckel: entry '<entry>' is bound to no host: no config file location` when BR-25 yields no location; no backend access, target not started (FR-141) |
 | E-59 | Askpass, generic mode or mapping mode with a matched rule: the destination of R was determined and the entry is not bound to it (BR-32 c), including an invalid `NYCKEL_ENTRY` and, in mapping mode, a destination that differs from the wrapper's (A-40); not when a release record for R exists (BR-32 g) | Stderr line of FR-145; prompt delegated (FR-25, FR-27); backend not read, no release record (FR-147, FR-30); exit status of the delegation. If FR-87 applies, exit 1 without the line (E-44) |
 | E-60 | Askpass, generic mode or mapping mode with a matched rule: R's arguments cannot be read, or R is no longer the parent process after the read (BR-33) | Stderr line of FR-146 with the cause of BR-32 d; prompt delegated; backend not read (FR-146, FR-147) |
@@ -1945,9 +1951,8 @@ Scenario SC-112: A single-argument mapping invocation under NYCKEL_ENTRY runs as
   Then orig-askpass records argv[1] = "myhost", nyckel stdout = "orig-answer\n" and exit status = 0
   And fake-ssh records no invocation and the fake backend operation count = 0
 
-Scenario Outline SC-113: The first matching rule, then the default, selects the entry (FR-126, FR-139, BR-29, BR-30)
+Scenario Outline SC-113: The first matching rule selects the entry (FR-126, BR-29, BR-30)
   Given the fake backend holds the entries "router", "lan", "rootpw", "other", "ad" and "fallback", fake-ssh is configured with no prompts, and the config file is
-    default = "fallback"
     [[host]]
     match = "admin@10.0.0.*"
     entry = "router"
@@ -1963,6 +1968,9 @@ Scenario Outline SC-113: The first matching rule, then the default, selects the 
     [[host]]
     match = "alice@corp@h"
     entry = "ad"
+    [[host]]
+    match = "*"
+    entry = "fallback"
   And fake-ssh's -G table maps the destination argument "t" to user <user> and hostname <hostname>
   When the operator runs "nyckel t"
   Then the connecting fake-ssh records NYCKEL_ENTRY = <entry>
@@ -1974,10 +1982,10 @@ Scenario Outline SC-113: The first matching rule, then the default, selects the 
     | "root"       | "10.0.1.9"  | "rootpw"   |                                          |
     | "Root"       | "10.0.0.7"  | "other"    | user compared case-sensitively           |
     | "alice@corp" | "h"         | "ad"       | user containing "@"                      |
-    | "nobody"     | "x.example" | "fallback" | no rule matches: default                 |
+    | "nobody"     | "x.example" | "fallback" | only the last rule, "*", matches     |
     | "admin"      | "10.0.0.7.attacker.example" | "router" | counter-example: "*" also matches dots (A-38 h) |
 
-Scenario Outline SC-114: No rule and no default: pass-through (FR-121, FR-188, FR-189, FR-190, BR-14, BR-29, BR-40, E-52; changed in 2.1)
+Scenario Outline SC-114: No rule: pass-through (FR-121, FR-188, FR-189, FR-190, BR-14, BR-29, BR-40, E-52; changed in 2.1)
   Given the config file holds only the rule match = "admin@other", entry = "router", fake-ssh is configured with no prompts, and SSH_ASKPASS is unset in the operator environment
   When the operator runs "nyckel <args>"
   Then fake-ssh records one -G invocation with argv[1..] = ["-G"] followed by <ssh args>
@@ -2017,7 +2025,7 @@ Scenario Outline SC-116: Config file checks (FR-134, FR-137, FR-138, FR-194, BR-
     | a rule with match = ""                                                         | exit 10                                |
     | a rule with match = "admin@\th"                                                | exit 10                                |
     | a rule with entry = "bad name"                                                 | exit 10                                |
-    | default = 5                                                                    | exit 10                                |
+    | default = 5                                                                    | exit 10, stderr contains "'default' was removed" |
     | 1001 rules match = "x<N>", entry = "router" (shorter than 64 KiB)              | exit 10                                |
     | the rule admin@h -> router, mode 0400                                          | connecting fake-ssh started            |
     | a symbolic link to a mode-0600 file with the rule admin@h -> router            | connecting fake-ssh started            |
@@ -2040,8 +2048,8 @@ Scenario SC-118: --pass ignores the config file and runs no ssh -G (FR-132, FR-1
   Then the first run starts fake-ssh with NYCKEL_ENTRY = "router" and the second run exits 0
   And fake-ssh records no -G invocation in either run
 
-Scenario SC-119: An explicit entry wins over a matching rule and the default (FR-132, BR-29, A-31)
-  Given the config file defines default = "fallback" and the rule match = "admin@h", entry = "lan"
+Scenario SC-119: An explicit entry wins over the matching rules (FR-132, BR-29, A-31)
+  Given the config file holds the rules match = "admin@h", entry = "lan" and match = "*", entry = "fallback"
   When the operator runs "nyckel --pass router admin@h"
   Then fake-ssh records NYCKEL_ENTRY = "router" and the fake backend exists count for "lan" and for "fallback" = 0
 
@@ -2078,25 +2086,22 @@ Scenario SC-122: The ssh -G child reads the null device and its output stays pri
   Then fake-ssh records that the stdin of its -G invocation is the null device
   And nyckel stdout does not contain "MARKER-G"
 
-Scenario SC-123: The default entry is the only entry tried, without a host check (FR-139, FR-140, FR-143, C-04, BR-11, A-31)
-  Given the config file defines default = "fallback" and no rule matches "admin@h", and the fake backend holds "fallback" (secret "wrong-pw"), "router" and "other"
-  And fake-ssh asks "admin@h's password: " once and then exits 255
-  When the operator runs "nyckel admin@h"
-  Then the observed exit status = 255 and fake-ssh ran askpass exactly once
-  And the fake backend read count for "fallback" = 1 and for "router" and "other" = 0
-  And fake-ssh's environment has no NYCKEL_BINDING and fake-ssh records exactly one -G invocation, the wrapper's (no host check for the default entry, A-31)
+SC-123: retired in 3.6 (FR-139 retired).
 ```
 
 explain, --dry-run and -v (v0.2)
 ```
 Scenario SC-124: explain reports the selected entry without reading it (FR-122, FR-150, FR-151, FR-152, FR-153, BR-36)
   Given the config file <P> holds these lines, starting at line 1:
-    default = "fallback"
+    # example
     (empty line)
     # rules
     [[host]]
     match = "admin@h"
     entry = "router"
+    [[host]]
+    match = "*"
+    entry = "fallback"
   When the operator runs "nyckel explain -p 2222 admin@h"
   Then stdout = "destination: admin@h\nrule: <P>:4 admin@h\nentry: router\nhost check: each password prompt\nbackend: test\nentry status: exists\n" and exit status = 0
   And the fake backend exists count = 1 and read count = 0
@@ -2108,8 +2113,8 @@ Scenario Outline SC-125: explain outcomes (FR-152, BR-14, BR-36, BR-40, E-09, E-
   Then exit status = <code> and stdout = <stdout>
   Examples:
     | <setup>                                                                          | <code> | <stdout>                                                                                           |
-    | config: default = "fallback" only; the fake backend also holds "fallback"        | 0      | "destination: admin@h\nrule: default\nentry: fallback\nhost check: none (default entry)\nbackend: test\nentry status: exists\n"       |
-    | config: one rule match = "admin@x", entry = "router"; no default                 | 0      | "destination: admin@h\nrule: none (pass-through)\nentry: none\n" (exit 9 and "rule: none" before 2.1) |
+    | config: one rule (line 1) match = "*", entry = "fallback"; the fake backend also holds "fallback"        | 0      | "destination: admin@h\nrule: <P>:1 *\nentry: fallback\nhost check: each password prompt\nbackend: test\nentry status: exists\n"       |
+    | config: one rule match = "admin@x", entry = "router"                 | 0      | "destination: admin@h\nrule: none (pass-through)\nentry: none\n" (exit 9 and "rule: none" before 2.1) |
     | config: one rule (line 1) match = "admin@h", entry = "nosuch"                    | 3      | "destination: admin@h\nrule: <P>:1 admin@h\nentry: nosuch\nhost check: each password prompt\nbackend: test\nentry status: not found\n" |
     | config: one rule (line 1) admin@h -> router; fake backend locked, unlock cancelled | 4      | "destination: admin@h\nrule: <P>:1 admin@h\nentry: router\nhost check: each password prompt\nbackend: test\nentry status: locked\n"  |
     | config: one rule (line 1) admin@h -> router; fake backend unavailable             | 5      | "destination: admin@h\nrule: <P>:1 admin@h\nentry: router\nhost check: each password prompt\nbackend: test\nentry status: unavailable\n" |
@@ -2134,7 +2139,7 @@ Scenario SC-127: --dry-run stops at a failing step (FR-157, BR-14, BR-36, E-09)
 Scenario SC-128: -v logs the pre-flight steps on stderr (FR-158, FR-159, FR-162, BR-35 a)
   Given the config file holds the rule match = "admin@h", entry = "router", and fake-ssh is configured with no prompts
   When the operator runs "nyckel -v admin@h"
-  Then the wrapper's stderr has lines starting with "nyckel: debug: ssh: ", "nyckel: debug: config: <P>: 1 rules, no default", "nyckel: debug: destination: admin@h", "nyckel: debug: rule: <P>:1 admin@h", "nyckel: debug: entry: router", "nyckel: debug: host check: each password prompt" and "nyckel: debug: exec: ", in this order
+  Then the wrapper's stderr has lines starting with "nyckel: debug: ssh: ", "nyckel: debug: config: <P>: 1 rules", "nyckel: debug: destination: admin@h", "nyckel: debug: rule: <P>:1 admin@h", "nyckel: debug: entry: router", "nyckel: debug: host check: each password prompt" and "nyckel: debug: exec: ", in this order
   And the connecting fake-ssh records NYCKEL_VERBOSE = "1"
 
 Scenario SC-129: -v in askpass mode logs decisions, never values (FR-161, FR-162, FR-163, FR-175, FR-176, BR-35 b, BR-09)
@@ -2168,14 +2173,14 @@ Scenario Outline SC-132: Generic mode refuses an entry that no rule names (FR-14
   Examples: <config> = the config file holds only the rule match = "admin@h", entry = "other" | there is no config file
 
 Scenario Outline SC-133: Binding data reaches generic mode and mapping mode with a matched rule only (FR-142, FR-143, FR-168, BR-34)
-  Given the config file holds default = "fallback" and the rule match = "*@h", entry = "router", the fake backend also holds "fallback", and NYCKEL_BINDING = "stale" in the operator environment
+  Given the config file holds the rules match = "*@h", entry = "router" and match = "*", entry = "fallback", the fake backend also holds "fallback", and NYCKEL_BINDING = "stale" in the operator environment
   When the operator runs "<command>"
   Then <outcome>
   Examples:
     | <command>                                  | <outcome>                                                                 |
     | "nyckel --pass router -- scp f h:/tmp/"  | fake-scp records a non-empty NYCKEL_BINDING that differs from "stale"   |
     | "nyckel admin@h"                         | fake-ssh records a non-empty NYCKEL_BINDING that differs from "stale"   |
-    | "nyckel admin@other"                     | fake-ssh's environment has no NYCKEL_BINDING (default entry)            |
+    | "nyckel admin@other"                     | fake-ssh records NYCKEL_BINDING = "1\nrouter\t*@h\nfallback\t*"        |
     | "nyckel --pass router h"                 | fake-ssh's environment has no NYCKEL_BINDING                            |
 
 Scenario Outline SC-134: Host check in generic mode (FR-144, FR-145, FR-147, FR-30, BR-04 g, BR-31, BR-32, E-59)
@@ -2353,7 +2358,6 @@ Scenario Outline SC-152: Generic-mode refusals and the catch-all rule, as the do
   Examples:
     | <config>                                                  | <command>                                                     | <outcome>                                                       |
     | holds only the rule match = "admin@good.example", entry = "router" | "nyckel --pass other -- ssh-runner admin@good.example" | exit 9 and ssh-runner was not started                        |
-    | holds only default = "router"                             | "nyckel --pass router -- ssh-runner admin@good.example"     | exit 9 and ssh-runner was not started                           |
     | holds only the rule match = "*", entry = "router"         | "nyckel --pass router -- ssh-runner admin@evil.example"     | fake-ssh records the answer "canary-7f3a9c"                     |
 
 Scenario Outline SC-156 [unit (design)]: Release-record lookup before the host check (FR-166, FR-167, FR-185, FR-184, BR-32 g, BR-24, E-67)
@@ -2458,8 +2462,8 @@ Scenario Outline SC-163: Pre-flight failures never pass through (FR-195, FR-205,
     | (none)      | no config file; no "ssh" on PATH                                                              | "admin@h"  | 6      | "ssh"                                                       |
     | (none)      | the rule match = "admin@h", entry = "nosuch"                                                  | "admin@h"  | 3      | "nosuch"                                                    |
     | --dry-run   | the rule match = "admin@h", entry = "nosuch"                                                  | "admin@h"  | 3      | "nosuch"                                                    |
-    | (none)      | the config file holds only default = "nosuch" (no rule)                                       | "admin@h"  | 3      | "nosuch"                                                    |
-    | --dry-run   | the config file holds only default = "nosuch" (no rule)                                       | "admin@h"  | 3      | "nosuch"                                                    |
+    | (none)      | the config file holds only the rule match = "*", entry = "nosuch"                              | "admin@h"  | 3      | "nosuch"                                                    |
+    | --dry-run   | the config file holds only the rule match = "*", entry = "nosuch"                              | "admin@h"  | 3      | "nosuch"                                                    |
 
 Scenario Outline SC-164: -v in pass-through (FR-158, FR-191, FR-192, BR-35 a, A-50)
   Given <config>, fake-ssh is configured with no prompts, NYCKEL_VERBOSE is unset in the operator environment, and <S> is the path of the fake-ssh executable on PATH
@@ -2468,11 +2472,11 @@ Scenario Outline SC-164: -v in pass-through (FR-158, FR-191, FR-192, BR-35 a, A-
   And the connecting fake-ssh's environment has no NYCKEL_VERBOSE and no SSH_ASKPASS
   Examples:
     | <config>                                                                    | <lines>                                                                                                                                                                                                 |
-    | the config file holds only the rule match = "admin@other", entry = "router" | "nyckel: debug: ssh: ", "nyckel: debug: config: <P>: 1 rules, no default", "nyckel: debug: destination: admin@h", "nyckel: debug: rule: none (pass-through)", "nyckel: debug: entry: none", "nyckel: debug: exec: <S> admin@h" |
+    | the config file holds only the rule match = "admin@other", entry = "router" | "nyckel: debug: ssh: ", "nyckel: debug: config: <P>: 1 rules", "nyckel: debug: destination: admin@h", "nyckel: debug: rule: none (pass-through)", "nyckel: debug: entry: none", "nyckel: debug: exec: <S> admin@h" |
     | there is no config file                                                     | "nyckel: debug: ssh: ", "nyckel: debug: config: <P>: not found", "nyckel: debug: rule: none (pass-through)", "nyckel: debug: entry: none", "nyckel: debug: exec: <S> admin@h" |
 
 Scenario Outline SC-165: explain and --dry-run report pass-through (FR-151, FR-152, FR-156, FR-157, BR-36, BR-40, E-52, E-68, E-69)
-  Given the config file <P> holds at line 1 the rule match = "admin@x", entry = "router", and no default, and <S> is the path of the fake-ssh executable on PATH
+  Given the config file <P> holds at line 1 the rule match = "admin@x", entry = "router", and <S> is the path of the fake-ssh executable on PATH
   When the operator runs "nyckel <args>"
   Then exit status = 0 and stdout = <report>
   And no connecting fake-ssh was started, and the fake backend operation count = 0
@@ -2484,7 +2488,7 @@ Scenario Outline SC-165: explain and --dry-run report pass-through (FR-151, FR-1
     | "--dry-run --ssh"                   | "rule: none (pass-through)\nentry: none\ncommand: <S>\n"                                         |
     | "explain -V"                        | "rule: none (pass-through)\nentry: none\n"                                                      |
 
-Scenario SC-166: Without rules and default, mapping mode skips ssh -G and explain does not (FR-194, FR-150, BR-14, BR-40 a)
+Scenario SC-166: Without rules, mapping mode skips ssh -G and explain does not (FR-194, FR-150, BR-14, BR-40 a)
   Given the config file holds only the line "# no rules", and fake-ssh is configured with no prompts
   When the operator runs "nyckel admin@h", and then "nyckel explain admin@h"
   Then the first run starts a connecting fake-ssh with argv[1..] = ["admin@h"], and fake-ssh records no -G invocation during the first run
@@ -2722,15 +2726,17 @@ Scenario Outline SC-178: An invalid reference after --pass is a usage error (FR-
     | "--pass op://Infra/router/admin/x/password"         | "router/admin/x"                          |
     | "--pass <a reference of 513 bytes>"                 | that reference                            |
 
-Scenario Outline SC-188: Rules and the default select 1Password references (FR-209, FR-210, FR-212, FR-143, FR-168, BR-29, BR-34, BR-44, DN-12)
+Scenario Outline SC-188: Rules select 1Password references (FR-209, FR-210, FR-212, FR-168, BR-29, BR-34, BR-44, DN-12)
   Given the fake backend holds "router", fake-ssh is configured with no prompts, and the config file is
-    default = "op://Private/fallback/password"
     [[host]]
     match = "admin@h"
     entry = "op://Infra/router/password"
     [[host]]
     match = "root@h"
     entry = "router"
+    [[host]]
+    match = "*"
+    entry = "op://Private/fallback/password"
   When the operator runs "nyckel <dest>"
   Then the connecting fake-ssh records NYCKEL_ENTRY = <entry> and <binding>
   And fake-op records <v> "version" invocations and no "read" invocation, and the fake backend exists count = <e>
@@ -2738,7 +2744,7 @@ Scenario Outline SC-188: Rules and the default select 1Password references (FR-2
     | <dest>    | <entry>                            | <binding>                                                                         | <v> | <e> |
     | "admin@h" | "op://Infra/router/password"       | NYCKEL_BINDING = "1\nop://Infra/router/password\tadmin@h"                       | 1   | 0   |
     | "root@h"  | "router"                           | NYCKEL_BINDING = "1\nop://Infra/router/password\tadmin@h\nrouter\troot@h"       | 0   | 1   |
-    | "bob@x"   | "op://Private/fallback/password"   | no NYCKEL_BINDING (default entry, FR-143)                                       | 1   | 0   |
+    | "bob@x"   | "op://Private/fallback/password"   | NYCKEL_BINDING = "1\nop://Infra/router/password\tadmin@h\nrouter\troot@h\nop://Private/fallback/password\t*" | 1   | 0   |
 
 Scenario Outline SC-189: References are compared byte for byte (BR-43 f, BR-31, FR-141, E-58)
   Given the config file holds only the rule match = "*", entry = "op://Infra/router/password"
@@ -2757,7 +2763,7 @@ Scenario Outline SC-190: Invalid references in the config file (FR-215, FR-137, 
   Examples:
     | <content>                                                      | <value>                     | <n> | <reason>                                      |
     | "[[host]]\nmatch = \"admin@h\"\nentry = \"op://Infra/router\"\n" | "op://Infra/router"       | 3   | 'entry' is not a valid 1Password reference    |
-    | "default = \"op://Infra/ x/password\"\n"                       | "op://Infra/ x"             | 1   | 'default' is not a valid 1Password reference  |
+    | "[[host]]\nentry = \"op://Infra/ x/password\"\nmatch = \"*\"\n" | "op://Infra/ x"             | 2   | 'entry' is not a valid 1Password reference    |
     | "[[host]]\nmatch = \"admin@h\"\nentry = \"op:/Infra/r/p\"\n"   | "op:/Infra/r/p"             | 3   | 'entry' is not a valid entry name             |
   And with entry = "op://Infra/router/password" in the first row's file, "nyckel admin@h" starts a connecting fake-ssh (FR-209)
 
@@ -2970,7 +2976,7 @@ Scenario Outline SC-194: add, set and rm refuse 1Password references (FR-236, FR
   And under the pty harness, "nyckel set op://Infra/router/password" exits 2 and the terminal shows no "Secret for" prompt
 
 Scenario SC-195: ls lists the native entries only and starts no op (FR-34, FR-239, A-66)
-  Given the fake backend holds only "router", and the config file holds default = "op://Private/fallback/password" and the rule match = "admin@h", entry = "op://Infra/router/password"
+  Given the fake backend holds only "router", and the config file holds the rules match = "admin@h", entry = "op://Infra/router/password" and match = "*", entry = "op://Private/fallback/password"
   When the operator runs "nyckel ls"
   Then stdout = "router\n", exit status = 0, and fake-op records no invocation
 
@@ -3125,7 +3131,7 @@ Scenario SC-202: A 1Password entry with real OpenSSH and the fake op (FR-209, FR
 
 ### Non-Functional Requirements
 - NFR-01 [Should]: Wrapper pre-exec overhead (process start to exec of the target, backend unlocked, no operator prompt) p95 <= 150 ms over 50 consecutive runs on the macOS development machine with the native Keychain backend.
-- NFR-02 [Should]: Askpass release latency without a host check (plain wrapper mode with `--pass`, or the default entry in mapping mode; process start to exit 0 after the release, backend unlocked, no access prompt) p95 <= 150 ms over 50 consecutive runs on the macOS development machine with the native Keychain backend.
+- NFR-02 [Should]: Askpass release latency without a host check (plain wrapper mode with `--pass`; process start to exit 0 after the release, backend unlocked, no access prompt) p95 <= 150 ms over 50 consecutive runs on the macOS development machine with the native Keychain backend.
 - NFR-03 [Must]: The canary check of SC-66 finds 0 occurrences outside releases.
 - NFR-04 [Must] (changed in 3.0: no real `op`): The fake-backend test suite passes on macOS and on Linux CI runners with network access disabled, with no native keychain or Secret Service configured, no SSH server running and no real `op` reachable (NFR-20); the 1Password scenarios use the fake `op`. The suite is every test not marked native (NFR-13), E2E (NFR-11, NFR-14) or Linux-only.
 - NFR-05 [Must]: A release build (`cargo build --release` with default features) contains no fake backend. The fake backend exists only with the cargo feature `test-backend`. A release binary started with `NYCKEL_TEST_BACKEND` set uses the native backend.
@@ -3142,7 +3148,7 @@ Scenario SC-202: A 1Password entry with real OpenSSH and the fake op (FR-209, FR
 - NFR-16 [Should] (the host check at the prompt is measured by NFR-17): Mapping-mode pre-exec overhead (process start to exec of `ssh`, including `ssh -V`, the config file and `ssh -G`; backend unlocked, no operator prompt) p95 <= 200 ms over 50 consecutive runs on the macOS development machine with the native Keychain backend, a config file of 100 rules of which only the last matches, and an OpenSSH client configuration without `Match exec` and without hostname canonicalisation.
 - NFR-17 [Should]: Askpass release latency with the host check (generic mode, and mapping mode with a matched rule; process start to exit 0 after the release, including the release-record lookup, the argument read and `ssh -G`) p95 <= 200 ms over 50 consecutive runs under the conditions of NFR-16.
 - NFR-18 [Should] (including the warning check of FR-171): `explain` run time (process start to exit 0) p95 <= 200 ms over 50 consecutive runs under the conditions of NFR-16, with no unlock dialog.
-- NFR-19 [Should] (A-44; budget of NFR-16): Pass-through pre-exec overhead (process start to exec of `ssh`, including `ssh -V`, the config file and `ssh -G`; no backend access) p95 <= 200 ms over 50 consecutive runs on the macOS development machine, with a config file of 100 rules of which none matches the destination and no `default`, and an OpenSSH client configuration without `Match exec` and without hostname canonicalisation.
+- NFR-19 [Should] (A-44; budget of NFR-16): Pass-through pre-exec overhead (process start to exec of `ssh`, including `ssh -V`, the config file and `ssh -G`; no backend access) p95 <= 200 ms over 50 consecutive runs on the macOS development machine, with a config file of 100 rules of which none matches the destination, and an OpenSSH client configuration without `Match exec` and without hostname canonicalisation. Applies to pick runs too (3.6).
 - NFR-20 [Must] (A-75; owner instruction 2026-12-13): Every automated test (unit, integration, harness self-test, E2E and native CI) starts every process with an environment whose `PATH` the test sets explicitly, after clearing the inherited environment, so that `op` resolves to the fake `op` or to nothing: 0 starts of a real `op`, and 0 accesses to the operator's keychain or 1Password, per test run. A test that needs a program from a directory that also holds a real `op` (Homebrew's `ssh` in `/opt/homebrew/bin` on the development Mac, NFR-12) reaches it through a symbolic link in a sandbox directory and never puts that directory on `PATH`.
 - NFR-21 [Must] (A-75; extended in the audit pass): Every `PATH` value that a test, the sandbox, a test helper (`ssh-runner --set PATH=`, a direct `Command::env("PATH", ...)`) or the E2E harness gives to a process is checked by the test harness before that process starts: every directory on it that holds an entry named `op` lies inside the test's own sandbox directory. Otherwise the test fails without starting the process (SC-201).
 - NFR-22 [Must] (A-73, A-74; changed to [Must] in the audit pass, to be confirmed at Gate A): Operator demonstration on the owner's Mac (macOS, the real `op` 2.x, the 1Password desktop app with the CLI integration on, a dedicated 1Password test item that holds the password of the E2E user `admin`, the E2E server container), run before Gate C of v0.3 and recorded in the release checklist. It records: (1) `nyckel --pass <reference of the test item> -p 2201 admin@localhost true` exits 0 and the sshd-pw log has exactly one "Accepted password for admin"; (2) the number of authorisation prompts for two consecutive runs of (1) from the same terminal tab within 10 minutes, and for one run from a new tab; (3) with the prompt dismissed: the abort line `1Password read failed: ...` with `op`'s text, ssh ended by SIGTERM, and no "Failed password" line in the sshd-pw log; (4) with 1Password locked and the unlock dismissed: the abort line; (5) during the read no text from `op` appears on the terminal and `op` consumes no typed input (A-64); (6) a run without a controlling terminal, as a Git GUI application starts it through `GIT_SSH_COMMAND='nyckel --ssh'`, with these actions per outcome: (6a) a prompt appears and the read succeeds: recorded in A-73, no change; (6b) the read fails at once with an `op` error: A-73 and the README section of BR-48 state that 1Password entries need a terminal context, not release-blocking; (6c) no prompt and the read ends at the read timeout: same as (6b), and the README names the 60 s wait; (6d) `op` writes to or reads from a terminal: counts as a failure of (5); (7) `explain` and `--dry-run` with the reference cause no authorisation prompt; (8) the first line of `op --version` has the form of BR-45 b (A-60); (9) the measurement of NFR-23; (10) with `OP_FORMAT=json` and with `OP_DEBUG=true` in the environment, `op read --no-newline <reference>` writes the same stdout bytes as without them (A-63, C-27). A failure of (1), (3), (5), (7) or (8) blocks the v0.3 release (item 8 added in the audit pass, A-74). A changed stdout in (10) goes to the owner before the release, who decides whether BR-47 removes that variable. The observations update A-60, A-63, A-64 and A-73.
@@ -3204,7 +3210,7 @@ Scenario SC-202: A 1Password entry with real OpenSSH and the fake op (FR-209, FR
 | FR-130, FR-131 | test (fake): SC-122, SC-137 |
 | FR-132, FR-133 | test (fake): SC-118, SC-119, SC-139 |
 | FR-134 to FR-138, BR-25, BR-28 | test (fake): SC-114 to SC-116, SC-118, SC-120, SC-138, SC-169 (CIDR rows of BR-28 g); test (unit (design)): SC-117 |
-| FR-139, FR-140 | test (fake): SC-113, SC-123 |
+| FR-140 | test (fake): SC-113 |
 | FR-141 to FR-143, FR-168, BR-31, BR-34 | test (fake): SC-110, SC-123, SC-132, SC-133, SC-135, SC-138, SC-139, SC-144, SC-152, SC-171 (CIDR rule in the binding data), SC-172; test (E2E): SC-155; test (unit): encoding round trip and rejection of malformed binding data (DN-12), SC-174 (CIDR rules) |
 | FR-144 to FR-149, FR-166, FR-167, FR-184, FR-185, E-67, BR-04 g, BR-32, BR-33 | test (fake): SC-134 to SC-139, SC-144 to SC-147; test (unit (design)): SC-140, SC-156 (E-60: the arguments of a live ssh process of the same user are always readable, C-20 and DN-11, so E-60 has no deterministic integration test); test (E2E): SC-142, SC-154, SC-155; inspection: the host check completes before the release-record creation and the backend read (FR-148) |
 | BR-30 | test (unit): SC-141, SC-168 (d) |
@@ -3271,10 +3277,10 @@ These notes record mechanisms chosen while specifying the behaviour above. They 
 - [Won't, v0.2] An option or environment variable that changes the config file location - the fixed location of BR-25 suffices (A-37).
 - [Won't, v0.2] OpenSSH-style conditions in rules (`Match`, negation `!`, pattern lists) - an earlier rule gives the exception, first match wins (A-33).
 - [Won't, v0.2] Rules on the port, on the alias typed on the command line or on `HostKeyAlias` - the destination is user and hostname only (A-34).
-- [Won't, v0.2; for 1Password in scope since v0.3] A backend per rule - since 3.0 a rule's `entry` (and `default`) can be a 1Password reference, which selects the 1Password backend for that rule (FR-209, FR-210, BR-44); other backends per rule stay out with the rest of item 13.
+- [Won't, v0.2; for 1Password in scope since v0.3] A backend per rule - since 3.0 a rule's `entry` can be a 1Password reference, which selects the 1Password backend for that rule (FR-209, FR-210, BR-44); other backends per rule stay out with the rest of item 13.
 - [Won't, v0.2] Shell completion of hosts from the config file - nice-to-have with item 16.
 - [Won't, v0.2] `explain` for a generic-mode command (which hosts a command would reach) - `--dry-run` lists the binding rules instead (A-37).
-- [Won't, v0.2] A host check in plain wrapper mode with `--pass`, and for the default entry in mapping mode - the destination is the one the operator gave, and the default entry is unbound by design (A-05, A-31, A-42).
+- [Won't, v0.2] A host check in plain wrapper mode with `--pass` - the destination is the one the operator gave (A-05, A-42).
 - [Won't, v0.2] Generic mode without `--pass` (entry selection per ssh process) - A-36.
 - [Won't, v0.2] A `--host` option for ad-hoc binding - config rules only (A-30).
 - [Won't, v0.2] More than one debug level (`-vv`) - A-25.
